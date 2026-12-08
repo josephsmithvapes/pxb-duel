@@ -102,6 +102,8 @@ export function loadGripSet(): GripSet {
   try { const s = localStorage.getItem(BOT_GRIP_KEY_V5); if (s) return { all: null, clips: {}, ...JSON.parse(s) }; } catch { /* storage unavailable */ }
   return { all: null, clips: {} };
 }
+/** where the trigger hand and the support hand sit on the marker (marker space, right-handed form) */
+export const BOT_HAND_ANCHORS_KEY = 'pxb.bothandanchors.v1';
 export function saveGripSet(g: GripSet) { try { localStorage.setItem(BOT_GRIP_KEY_V5, JSON.stringify(g)); } catch { /* ignore */ } }
 const I_PQ = (): PQ => ({ pos: [0, 0, 0], quat: [0, 0, 0, 1] });
 const cloneGrip = (g: BotGrip): BotGrip => JSON.parse(JSON.stringify(g));
@@ -173,6 +175,18 @@ export class BotBody {
       const t = new THREE.Object3D(); t.name = sd + 'HandTarget';
       t.position.copy(this.gripPts[sd]); t.quaternion.copy(gq.clone().multiply(this.hand[sd].getWorldQuaternion(new THREE.Quaternion())));
       gun.add(t); this.targets[sd] = t;
+    }
+    // hand anchor points put the PALM on the grip: the hand bone sits at the wrist, so back off by the wrist->palm offset
+    {
+      const gw = gun.matrixWorld.clone().invert();
+      for (const sd of ['R', 'L'] as const) {
+        const hb = this.hand[sd], mid = B(char, (sd === 'R' ? 'Right' : 'Left') + 'HandMiddle1');
+        const palmW = hb.getWorldPosition(new THREE.Vector3()).lerp(mid.getWorldPosition(new THREE.Vector3()), 0.6);
+        const wristW = hb.getWorldPosition(new THREE.Vector3());
+        const off = wristW.sub(palmW); // world vector palm -> wrist
+        const grip = this.gripPts[sd].clone().applyMatrix4(gun.matrixWorld); // grip point in world
+        this.targets[sd].position.copy(grip.add(off).applyMatrix4(gw));
+      }
     }
     this.auto = {
       anchor: 'R', gun: { pos: gun.position.toArray(), quat: gun.quaternion.toArray() },
@@ -364,8 +378,48 @@ export class BotBody {
     this.goal = null;
   }
   resetBone(name: string | null) { if (!this.g.bones) return; if (name) delete this.g.bones[name]; else this.g.bones = {}; this.goal = null; }
+  /** the hand anchor points: saved ones, else the automatic grip's */
+  handAnchors(): { trigger: PQ; support: PQ } {
+    try { const s = localStorage.getItem(BOT_HAND_ANCHORS_KEY); if (s) return JSON.parse(s); } catch { /* storage unavailable */ }
+    return { trigger: this.auto.target.R, support: this.auto.target.L };
+  }
+  /** a hand's anchor point on the marker for the current anchor (a left-hand anchor uses the mirrored points) */
+  private spotFor(sd: 'R' | 'L'): THREE.Matrix4 {
+    const ha = this.handAnchors(), role = sd === this.g.anchor ? ha.trigger : ha.support;
+    const m = new THREE.Matrix4().compose(new THREE.Vector3().fromArray(role.pos), new THREE.Quaternion().fromArray(role.quat), new THREE.Vector3(1, 1, 1));
+    if (sd === 'R') return m;
+    // right-handed points -> left hand: Mlat · t · S(LeftHand)
+    const Mlat = new THREE.Matrix4().makeScale(-1, 1, 1);
+    return Mlat.clone().multiply(m).multiply(this.S['mixamorigLeftHand'] ?? new THREE.Matrix4());
+  }
+  /** snap both hands onto their anchor points on the marker; the marker stays where it is */
+  formHands() {
+    const G = this.W(this.gun);
+    const A = this.g.anchor, O = A === 'R' ? 'L' : 'R';
+    const hw = G.clone().multiply(this.spotFor(A)), p = new THREE.Vector3(), q = new THREE.Quaternion(); hw.decompose(p, q, new THREE.Vector3());
+    this.handMoved(A, p, q);
+    const t = new THREE.Vector3(), tq = new THREE.Quaternion(); this.spotFor(O).decompose(t, tq, new THREE.Vector3());
+    this.g.target[O] = { pos: t.toArray(), quat: tq.toArray() };
+    this.g.other.on = true; if (this.g.other.w < 0.05) this.g.other.w = 1;
+    this.syncObjects(); this.goal = null;
+  }
+  /** save where the hands sit on the marker now as the anchor points FORM HANDS uses */
+  saveHandAnchors() {
+    const G = this.W(this.gun).invert();
+    const A = this.g.anchor, O = A === 'R' ? 'L' : 'R';
+    const rel = (sd: 'R' | 'L') => {
+      const m = G.clone().multiply(this.W(this.hand[sd]));
+      const p = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(p, q, new THREE.Vector3());
+      let r = new THREE.Matrix4().compose(p, q, new THREE.Vector3(1, 1, 1));
+      // store in right-handed form: a left hand's point goes back through the mirror
+      if (sd === 'L') r = new THREE.Matrix4().makeScale(-1, 1, 1).multiply(r).multiply((this.S['mixamorigLeftHand'] ?? new THREE.Matrix4()).clone().invert());
+      r.decompose(p, q, new THREE.Vector3());
+      return { pos: p.toArray(), quat: q.toArray() };
+    };
+    try { localStorage.setItem(BOT_HAND_ANCHORS_KEY, JSON.stringify({ trigger: rel(A), support: rel(O) })); } catch { /* ignore */ }
+  }
   /** put the non-anchor hand back on the marker's grip */
-  snapOther() { const o = this.g.anchor === 'R' ? 'L' : 'R'; this.g.target[o].pos = this.gripPts[o].toArray(); this.syncObjects(); this.goal = null; }
+  snapOther() { const o = this.g.anchor === 'R' ? 'L' : 'R'; const t = new THREE.Vector3(), q = new THREE.Quaternion(); this.spotFor(o).decompose(t, q, new THREE.Vector3()); this.g.target[o] = { pos: t.toArray(), quat: q.toArray() }; this.syncObjects(); this.goal = null; }
   resetHand(sd: 'R' | 'L') { this.g.delta[sd] = I_PQ(); this.syncObjects(); this.goal = null; }
 
   /** A clip played on the other side: left and right bones swap and the body reflects across its middle. */

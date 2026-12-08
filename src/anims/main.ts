@@ -73,7 +73,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
 
   // ---- GRIP: full settings per clip ----
   heading('GRIP SETTINGS');
-  el('div', { className: 'hint', textContent: 'Settings for the clip that is playing. ANCHOR picks the hand the marker rides in. MARKER, RIGHT HAND and LEFT HAND each move only themselves. PAUSE holds a pose. Save for this clip, or as the default for every clip without its own.' });
+  el('div', { className: 'hint', textContent: 'Settings for the clip that is playing. ANCHOR picks the hand the marker rides in. MARKER, RIGHT HAND and LEFT HAND each move only themselves. Place the marker, then FORM HANDS snaps both hands onto the grip and front grip. PAUSE holds a pose. Save for this clip, or as the default.' });
   const scopeInfo = el('div', { className: 'hint' });
   // anchor
   const arow = el('div', { className: 'row2' });
@@ -125,6 +125,10 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   const pauseBtn = el('button', { textContent: 'PAUSE' }, grow);
   modeBtn.onclick = () => { const r = gizmo.getMode() === 'translate'; gizmo.setMode(r ? 'rotate' : 'translate'); modeBtn.textContent = r ? 'ROTATE' : 'MOVE'; };
   pauseBtn.onclick = () => { paused = !paused; pauseBtn.classList.toggle('on', paused); pauseBtn.textContent = paused ? 'PLAY' : 'PAUSE'; };
+  const frow = el('div', { className: 'row2' });
+  el('button', { textContent: 'FORM HANDS', className: 'on', title: 'snap both hands onto the grip and front grip; the marker stays put', onclick: () => body!.formHands() }, frow);
+  el('button', { textContent: 'SET HAND ANCHORS', title: 'save where the hands sit on the marker now as the FORM HANDS points', onclick: (e: MouseEvent) => { body!.saveHandAnchors(); flash(e.target as HTMLButtonElement, 'SET'); } }, frow);
+  el('button', { textContent: 'AUTO ANCHORS', title: 'go back to the built-in hand anchor points', onclick: (e: MouseEvent) => { localStorage.removeItem('pxb.bothandanchors.v1'); flash(e.target as HTMLButtonElement, 'RESET'); } }, frow);
   const grow1 = el('div', { className: 'row2' });
   el('button', { textContent: 'SNAP OTHER HAND', onclick: () => body!.snapOther() }, grow1);
   el('button', { textContent: 'RESET R', onclick: () => body!.resetHand('R') }, grow1);
