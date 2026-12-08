@@ -8,7 +8,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { HandRig, loadSavedAnchors, saveAnchors, type Side, type Anchor } from '../client/handrig';
+import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type Anchor } from '../client/handrig';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $('c') as HTMLCanvasElement;
@@ -38,6 +38,9 @@ addEventListener('resize', resize); resize();
 
 let rig: HandRig | null = null;
 let side: Side = 'R';
+let jointKey = 'Index1';
+const jointDot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 12, 10), new THREE.MeshBasicMaterial({ color: 0xffd23f, depthTest: false }));
+jointDot.renderOrder = 11;
 const handles: Record<Side, THREE.Object3D> = { R: new THREE.Object3D(), L: new THREE.Object3D() };
 const gizmo = new TransformControls(camera, canvas);
 gizmo.setSize(0.8);
@@ -70,6 +73,7 @@ function syncUI() {
   ($('on') as HTMLInputElement).checked = a.on;
   document.querySelectorAll<HTMLButtonElement>('#sideSeg button').forEach((b) => b.classList.toggle('on', b.dataset.side === side));
   gizmo.attach(handles[side]);
+  syncJoint();
 }
 const status = (t: string) => { $('status').textContent = t; setTimeout(() => { if ($('status').textContent === t) $('status').textContent = ''; }, 2500); };
 
@@ -89,6 +93,54 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', 
   const gp = rig.gun.getWorldPosition(new THREE.Vector3());
   orbit.target.copy(gp); camera.position.copy(gp).add(new THREE.Vector3(0.75, 0.22, 0.55)); orbit.update();
   syncUI();
+});
+
+// --- knuckle controls ---
+const jgrid = $('jointGrid');
+for (const f of FINGER_NAMES) {
+  const lab = document.createElement('span'); lab.textContent = f.toUpperCase(); jgrid.append(lab);
+  for (const n of [1, 2, 3]) {
+    const b = document.createElement('button'); b.textContent = String(n); b.dataset.key = f + n;
+    b.addEventListener('click', () => { jointKey = f + n; syncJoint(); });
+    jgrid.append(b);
+  }
+}
+function jointVals(): [number, number, number] {
+  const a = rig!.anchors[side];
+  return a.joints?.[jointKey] ?? [0, 0, 0];
+}
+function setJoint(v: [number, number, number], key = jointKey) {
+  const a = rig!.anchors[side];
+  a.joints = a.joints ?? {};
+  if (v[0] === 0 && v[1] === 0 && v[2] === 0) delete a.joints[key]; else a.joints[key] = v;
+}
+function syncJoint() {
+  if (!rig) return;
+  const v = jointVals();
+  ($('jb') as HTMLInputElement).value = String(v[0]); $('jbV').textContent = String(v[0]);
+  ($('js') as HTMLInputElement).value = String(v[1]); $('jsV').textContent = String(v[1]);
+  ($('jt') as HTMLInputElement).value = String(v[2]); $('jtV').textContent = String(v[2]);
+  $('jointName').textContent = jointKey.slice(0, -1).toUpperCase() + ' ' + jointKey.slice(-1) + ' · BEND';
+  const joints = rig.anchors[side].joints ?? {};
+  jgrid.querySelectorAll<HTMLButtonElement>('button').forEach((b) => { b.classList.toggle('on', b.dataset.key === jointKey); b.classList.toggle('set', !!joints[b.dataset.key!]); });
+  const bone = rig.joint(side, jointKey);
+  if (bone) { bone.add(jointDot); jointDot.position.set(0, 0, 0); }
+}
+(['jb', 'js', 'jt'] as const).forEach((id, axis) => {
+  ($(id) as HTMLInputElement).addEventListener('input', (e) => {
+    if (!rig) return;
+    const v = [...jointVals()] as [number, number, number];
+    v[axis] = parseFloat((e.target as HTMLInputElement).value);
+    setJoint(v); $(id + 'V').textContent = String(v[axis]); rig.solve(); syncJoint();
+  });
+});
+$('jReset').addEventListener('click', () => { if (!rig) return; setJoint([0, 0, 0]); rig.solve(); syncJoint(); });
+$('jFinger').addEventListener('click', () => {
+  // copy this joint's bend to the finger's other two knuckles (handy for a quick wrap)
+  if (!rig) return;
+  const v = jointVals(), f = jointKey.slice(0, -1);
+  for (const n of [1, 2, 3]) { const k = f + n; const cur = rig.anchors[side].joints?.[k] ?? [0, 0, 0]; setJoint([v[0], cur[1], cur[2]], k); }
+  rig.solve(); syncJoint(); status('Bend copied across the ' + f.toLowerCase());
 });
 
 // --- UI ---
@@ -127,4 +179,4 @@ function loop() {
   renderer.render(scene, view === 'fp' ? fpCam : camera);
 }
 loop();
-(window as unknown as { __ed: unknown }).__ed = { get rig() { return rig; }, handles, gizmo };
+(window as unknown as { __ed: unknown }).__ed = { get rig() { return rig; }, handles, gizmo, orbit, camera };

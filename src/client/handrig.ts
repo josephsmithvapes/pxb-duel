@@ -15,7 +15,12 @@ export interface Anchor {
   thumb: number; // degrees added to the thumb
   on: boolean; // false = hand lets go (e.g. left hand during a pod swap)
   sign?: number; // which way 'curl' bends the fingers on this rig (+1 / -1)
+  /** per-knuckle extra rotation in degrees: [bend, spread, twist], keyed like 'Index1'..'Thumb3' */
+  joints?: Record<string, [number, number, number]>;
 }
+
+export const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'] as const;
+export const JOINT_KEYS = FINGER_NAMES.flatMap((f) => [1, 2, 3].map((n) => f + n));
 export type Anchors = Record<Side, Anchor>;
 
 export const ANCHOR_KEY = 'pxb.anchors.v1';
@@ -154,12 +159,22 @@ export class HandRig {
 
   private applyFingers(side: Side) {
     const arm = this.arms[side], a = this.anchors[side], sgn = a.sign ?? this.curlSign[side];
-    const rot = (b: THREE.Bone, deg: number) => {
-      b.quaternion.copy(arm.fingerRest.get(b)!).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(deg * sgn)));
+    const e = new THREE.Euler(), q = new THREE.Quaternion(), D = THREE.MathUtils.degToRad;
+    // bend (local X, same axis as curl), twist (along the bone, local Y), spread (local Z)
+    const rot = (b: THREE.Bone, key: string, curlDeg: number) => {
+      const j = a.joints?.[key] ?? [0, 0, 0];
+      e.set(D((curlDeg + j[0]) * sgn), D(j[2]), D(j[1] * sgn), 'XYZ');
+      b.quaternion.copy(arm.fingerRest.get(b)!).multiply(q.setFromEuler(e));
     };
-    for (const f of ['Middle', 'Ring', 'Pinky']) arm.fingers[f].forEach((b, k) => rot(b, a.curl * [1, 1.1, 0.8][k]));
-    arm.fingers.Index.forEach((b, k) => rot(b, a.index * [1, 1.1, 0.8][k]));
-    arm.fingers.Thumb.forEach((b, k) => rot(b, a.thumb * [0.6, 1, 1][k]));
+    for (const f of ['Middle', 'Ring', 'Pinky']) arm.fingers[f].forEach((b, k) => rot(b, f + (k + 1), a.curl * [1, 1.1, 0.8][k]));
+    arm.fingers.Index.forEach((b, k) => rot(b, 'Index' + (k + 1), a.index * [1, 1.1, 0.8][k]));
+    arm.fingers.Thumb.forEach((b, k) => rot(b, 'Thumb' + (k + 1), a.thumb * [0.6, 1, 1][k]));
     arm.hand.updateMatrixWorld(true);
+  }
+
+  /** The bone for a knuckle key like 'Index2' (for highlighting in the editor). */
+  joint(side: Side, key: string): THREE.Bone | undefined {
+    const f = key.slice(0, -1), n = parseInt(key.slice(-1), 10) - 1;
+    return this.arms[side].fingers[f]?.[n];
   }
 }

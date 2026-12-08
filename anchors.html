@@ -25,6 +25,11 @@
   .btns { display: flex; gap: 6px; margin-top: 8px; }
   .btns button.primary { background: var(--red); border-color: var(--red); color: #fff; }
   h2 { font-size: 13px; letter-spacing: .2em; margin: 14px 0 2px; color: var(--dim); font-weight: 700; }
+  #jointGrid { display: grid; grid-template-columns: 58px repeat(3, 1fr); gap: 3px; margin: 6px 0; font-size: 11px; font-weight: 700; letter-spacing: .1em; align-items: center; }
+  #jointGrid button { padding: 6px 0; font: 700 11px 'Barlow Condensed', system-ui; border: 1px solid #ece8e144; background: transparent; color: var(--bone); }
+  #jointGrid button.on { background: var(--bone); color: var(--ink); }
+  #jointGrid button.set { border-color: var(--ally); color: var(--ally); }
+  #jointGrid button.on.set { color: var(--ink); }
   #status { font-family: 'Barlow', system-ui; font-size: 11px; color: var(--ally); min-height: 14px; margin-top: 6px; }
   a { color: var(--ally); }
   @media (max-width: 700px) { #panel { width: 230px; padding: 10px; } }
@@ -43,6 +48,15 @@
     <label><span>INDEX / TRIGGER</span><span class="v" id="indexV">0</span><input type="range" id="index" min="-40" max="70" step="1" value="0" /></label>
     <label><span>THUMB</span><span class="v" id="thumbV">0</span><input type="range" id="thumb" min="-40" max="60" step="1" value="0" /></label>
     <div class="btns"><button id="flip">FLIP CURL DIR</button><button id="resetHand">RESET HAND</button></div>
+    <h2>KNUCKLES</h2>
+    <div class="hint">Pick a joint: 1 = base knuckle, 2 = middle, 3 = tip.</div>
+    <div id="jointGrid"></div>
+    <div id="jointCtl">
+      <label><span id="jointName">INDEX 1 · BEND</span><span class="v" id="jbV">0</span><input type="range" id="jb" min="-90" max="110" step="1" value="0" /></label>
+      <label><span>SPREAD</span><span class="v" id="jsV">0</span><input type="range" id="js" min="-45" max="45" step="1" value="0" /></label>
+      <label><span>TWIST</span><span class="v" id="jtV">0</span><input type="range" id="jt" min="-60" max="60" step="1" value="0" /></label>
+      <div class="btns"><button id="jReset">RESET JOINT</button><button id="jFinger">BEND WHOLE FINGER</button></div>
+    </div>
     <h2>SAVE</h2>
     <div class="btns"><button class="primary" id="save">SAVE FOR GAME</button><button id="resetAll">RESET ALL</button></div>
     <div class="btns"><button id="copy">COPY JSON</button><button id="download">DOWNLOAD</button></div>
