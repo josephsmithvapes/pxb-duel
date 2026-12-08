@@ -1,63 +1,184 @@
 // Player movement simulation. Deterministic and render-free so the server can run
 // the same code for prediction / reconciliation later.
-import { resolveCircle, rayToCover, PLAYER_RADIUS, FIELD } from './field';
+//
+// Three modes:
+//  free  - walk / sprint / kneel / slide anywhere
+//  run   - committed sprint (and slide) to a bunker you aimed at and pressed MOUNT on
+//  cover - tucked behind that bunker; the move stick now peeks: sideways = out an edge
+//          (how far you push = how much of you shows), up = over the top, let go = snap back
+import { resolveCircle, rayToCover, PLAYER_RADIUS, FIELD, BUNKERS } from './field';
+import { mountSpot, peekTarget, COVER, type MountSpot } from './cover';
 
 export interface PlayerInput {
   moveX: number; moveY: number; yawDelta: number; pitchDelta: number;
   sprint: boolean; lean: number; popUp: number; stance: boolean; fire: boolean;
+  mount: boolean; // pressed this step
+  mountTarget: number; // bunker index the crosshair picked, -1 if none
+  oppX: number; oppZ: number; // where the opponent is, so we tuck in on the safe side
 }
 
 export type Stance = 'stand' | 'kneel';
+export type Mode = 'free' | 'run' | 'cover';
 
 export interface PlayerState {
   x: number; z: number; yaw: number; pitch: number;
+  mode: Mode;
   stance: Stance;
   eyeH: number; // current eye height (smoothed)
-  lean: number; // current lean -1..1 (smoothed)
-  leanOffset: number; // metres the head is shifted sideways (after cover clamp)
+  lean: number; // -1..1 visual lean (camera roll, viewmodel)
+  leanOffset: number; // free-mode head offset sideways (after cover clamp)
   popUp: number;
   sprinting: boolean; sprintLock: number;
-  slide: number; // seconds of slide left
-  slideDirX: number; slideDirZ: number;
-  speed: number; // current horizontal speed (for bob / spread)
+  slide: number; slideDirX: number; slideDirZ: number;
+  speed: number;
+  // cover
+  spot: MountSpot | null;
+  lateral: number; // metres along the cover face from the tucked spot
+  rise: number; // 0..1 over the top
+  peekSide: number; // -1 camera-left, 0 tucked, 1 camera-right
+  offSideT: number; // time spent peeking out of the weak (left) side
+  canFire: boolean;
+  exposed: number; // 0..1 rough exposure, for HUD / audio
+  backHold: number;
+  runStall: number; runLast: number;
 }
 
 export const TUNING = {
   walk: 4.0, kneelWalk: 1.7, sprint: 6.8, slideStart: 8.2, slideTime: 0.65,
   sprintCommit: 0.45,
   eyeStand: 1.62, eyeKneel: 1.0, eyeSlide: 0.82,
-  leanDist: 0.42, leanOutTime: 0.12, leanBackTime: 0.08, // snap back faster than pop out
+  leanDist: 0.42, leanOutTime: 0.12, leanBackTime: 0.08,
   popUpTime: 0.12,
+  runSpeed: 7.0, runSlideDist: 1.6,
 };
 
 export function newPlayer(side: 1 | -1): PlayerState {
   return {
-    x: 0, z: FIELD.startZ * side, yaw: side === 1 ? 0 : Math.PI, pitch: 0, stance: 'stand',
+    x: 0, z: FIELD.startZ * side, yaw: side === 1 ? 0 : Math.PI, pitch: 0, mode: 'free', stance: 'stand',
     eyeH: TUNING.eyeStand, lean: 0, leanOffset: 0, popUp: 0, sprinting: false, sprintLock: 0,
     slide: 0, slideDirX: 0, slideDirZ: 0, speed: 0,
+    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0,
+    runStall: 0, runLast: 0,
   };
 }
 
 const approach = (v: number, target: number, rate: number, dt: number) =>
   v < target ? Math.min(target, v + rate * dt) : Math.max(target, v - rate * dt);
+const expo = (v: number, target: number, rate: number, dt: number) => target + (v - target) * Math.exp(-rate * dt);
+
+function startRun(s: PlayerState, i: PlayerInput) {
+  s.spot = mountSpot(i.mountTarget, s.x, s.z, i.oppX, i.oppZ);
+  s.mode = 'run'; s.sprinting = true; s.slide = 0; s.lateral = 0; s.rise = 0;
+  s.runStall = 0; s.runLast = Math.hypot(s.spot.x - s.x, s.spot.z - s.z);
+}
 
 export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
   s.yaw += i.yawDelta;
   s.pitch = Math.max(-1.45, Math.min(1.45, s.pitch + i.pitchDelta));
 
-  // forward is -Z at yaw 0
+  // MOUNT: aimed at a (different) bunker -> run to it; in cover with nothing aimed -> step off
+  if (i.mount) {
+    if (i.mountTarget >= 0 && !(s.mode === 'cover' && s.spot?.bunker === i.mountTarget)) startRun(s, i);
+    else if (s.mode === 'cover') leaveCover(s);
+  }
+
+  if (s.mode === 'run') stepRun(s, i, dt);
+  else if (s.mode === 'cover') stepCover(s, i, dt);
+  else stepFree(s, i, dt);
+}
+
+function leaveCover(s: PlayerState) {
+  s.mode = 'free'; s.stance = s.spot && s.spot.eye < 1.2 ? 'kneel' : 'stand';
+  s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0;
+}
+
+function stepRun(s: PlayerState, _i: PlayerInput, dt: number) {
+  const sp = s.spot!;
+  const b = BUNKERS[sp.bunker];
+  // outward normal of the face we're tucking behind
+  const ux = (sp.x - b.x) * sp.tx + (sp.z - b.z) * sp.tz;
+  let nx = sp.x - b.x - sp.tx * ux, nz = sp.z - b.z - sp.tz * ux;
+  const nd0 = Math.hypot(nx, nz) || 1; nx /= nd0; nz /= nd0;
+  const faceDist = nd0; // centre -> spot along the normal
+  const dist = Math.hypot(sp.x - s.x, sp.z - s.z);
+  let tx = sp.x, tz = sp.z;
+  // still on the wrong side of the bunker? go round the nearer edge first
+  const side = (s.x - b.x) * nx + (s.z - b.z) * nz;
+  if (side < faceDist - 0.35 && dist > 1.2) {
+    const u = (s.x - b.x) * sp.tx + (s.z - b.z) * sp.tz;
+    const half = Math.max(Math.abs(sp.uMin + ux), Math.abs(sp.uMax + ux));
+    const edge = (u >= 0 ? 1 : -1) * (half + PLAYER_RADIUS + 0.55);
+    tx = b.x + nx * faceDist + sp.tx * edge; tz = b.z + nz * faceDist + sp.tz * edge;
+  }
+  const dx = tx - s.x, dz = tz - s.z, d = Math.hypot(dx, dz) || 1;
+  const sliding = dist < TUNING.runSlideDist && tx === sp.x;
+  const speed = sliding ? Math.max(2.2, TUNING.runSpeed * (dist / TUNING.runSlideDist)) : TUNING.runSpeed;
+  const step = Math.min(d, speed * dt);
+  const ox = s.x, oz = s.z;
+  [s.x, s.z] = resolveCircle(s.x + (dx / d) * step, s.z + (dz / d) * step, PLAYER_RADIUS);
+  const moved = Math.hypot(s.x - ox, s.z - oz);
+  s.speed = speed; s.sprinting = !sliding; s.slide = sliding ? 0.2 : 0;
+  s.eyeH = approach(s.eyeH, sliding ? Math.min(sp.eye, TUNING.eyeSlide + 0.1) : TUNING.eyeStand, 6, dt);
+  s.lean = expo(s.lean, 0, 20, dt); s.leanOffset = 0; s.canFire = true; s.exposed = 1;
+
+  // arrive, or give up if something is in the way
+  const nd = Math.hypot(sp.x - s.x, sp.z - s.z);
+  if (nd < 0.12) {
+    s.x = sp.x; s.z = sp.z; s.mode = 'cover'; s.sprinting = false; s.slide = 0; s.speed = 0; s.lateral = 0; return;
+  }
+  if (moved < step * 0.35) s.runStall += dt; else s.runStall = 0; // blocked by something
+  s.runLast = nd;
+  if (s.runStall > 0.5) { s.mode = 'free'; s.spot = null; s.sprinting = false; s.slide = 0; }
+}
+
+function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
+  const sp = s.spot!;
+  // stick is relative to where you're looking: push toward camera-right peeks camera-right
+  const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
+  const flip = rx * sp.tx + rz * sp.tz >= 0 ? 1 : -1;
+  const stickX = Math.max(-1, Math.min(1, i.moveX + i.lean)); // lean keys / bumpers also work
+  const target = peekTarget(stickX * flip, sp.uMin, sp.uMax);
+  const out = Math.abs(target) > Math.abs(s.lateral);
+  const rate = out ? COVER.outRate : COVER.backRate;
+  const next = expo(s.lateral, target, rate, dt);
+  const maxStep = COVER.maxSpeed * dt * (Math.abs(target - s.lateral) > 0.8 ? 1 : 3); // long glides are capped, short peeks snap
+  s.lateral += Math.max(-maxStep, Math.min(maxStep, next - s.lateral));
+
+  // over the top (low bunkers only)
+  const wantRise = sp.topEye > 0 ? Math.max(0, Math.min(1, (i.moveY + i.popUp - 0.35) / 0.45)) : 0;
+  s.rise = expo(s.rise, wantRise, wantRise > s.rise ? 1 / TUNING.popUpTime : 1 / 0.07, dt);
+  s.eyeH = expo(s.eyeH, sp.eye + (sp.topEye ? (sp.topEye - sp.eye) * s.rise : 0), 14, dt);
+
+  // pull the stick back and hold to step off
+  if (i.moveY < -0.7) { s.backHold += dt; if (s.backHold > 0.25) { leaveCover(s); s.backHold = 0; return; } } else s.backHold = 0;
+
+  [s.x, s.z] = resolveCircle(sp.x + sp.tx * s.lateral, sp.z + sp.tz * s.lateral, PLAYER_RADIUS);
+
+  // how far past the edge are we (camera-relative side)?
+  const pastR = s.lateral - (sp.uMax - 0.2), pastL = (sp.uMin + 0.2) - s.lateral;
+  const sideOut = pastR > 0 ? 1 : pastL > 0 ? -1 : 0;
+  const camSide = sideOut * flip; // +1 = camera-right
+  s.peekSide = camSide;
+  const amount = Math.max(0, Math.max(pastR, pastL)) / 0.6;
+  s.exposed = Math.min(1, Math.max(amount, s.rise));
+  s.lean = expo(s.lean, camSide * Math.min(1, amount * 1.4), 18, dt);
+  s.leanOffset = 0; s.speed = Math.abs(next - s.lateral) / Math.max(dt, 1e-4) * 0.3; s.sprinting = false; s.slide = 0;
+  // right-handed: peeking out the left side costs a quick hand switch before you can shoot
+  s.offSideT = camSide < 0 ? s.offSideT + dt : 0;
+  s.canFire = !(camSide < 0 && s.offSideT < COVER.offSideDelay);
+}
+
+function stepFree(s: PlayerState, i: PlayerInput, dt: number) {
   const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw);
   const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
   const mag = Math.min(1, Math.hypot(i.moveX, i.moveY));
+  s.canFire = true; s.exposed = 1; s.peekSide = 0;
 
-  // --- sprint: committed once started ---
   if (s.slide <= 0) {
     if (i.sprint && i.moveY > 0.3 && Math.abs(s.lean) < 0.2) { if (!s.sprinting) s.sprintLock = TUNING.sprintCommit; s.sprinting = true; s.stance = 'stand'; }
     else if (s.sprintLock <= 0 || mag < 0.1) s.sprinting = false;
     s.sprintLock -= dt;
   }
-
-  // --- stance / slide ---
   if (i.stance) {
     if (s.sprinting && s.slide <= 0) {
       s.slide = TUNING.slideTime; s.sprinting = false;
@@ -68,7 +189,7 @@ export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
 
   let vx: number, vz: number;
   if (s.slide > 0) {
-    const t = s.slide / TUNING.slideTime; // 1 -> 0
+    const t = s.slide / TUNING.slideTime;
     const sp = 1.5 + (TUNING.slideStart - 1.5) * t * t;
     vx = s.slideDirX * sp; vz = s.slideDirZ * sp;
     s.slide -= dt;
@@ -82,16 +203,14 @@ export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
   s.speed = Math.hypot(vx, vz);
   [s.x, s.z] = resolveCircle(s.x + vx * dt, s.z + vz * dt, PLAYER_RADIUS);
 
-  // --- lean: fast out, faster back ---
+  // free-mode lean (keys / bumpers) still works out in the open
   const target = s.sprinting || s.slide > 0 ? 0 : Math.max(-1, Math.min(1, i.lean));
-  const out = Math.abs(target) > Math.abs(s.lean) && Math.sign(target || s.lean) === Math.sign(s.lean || target);
-  s.lean = approach(s.lean, target, (out ? 1 / TUNING.leanOutTime : 1 / TUNING.leanBackTime), dt);
+  const out = Math.abs(target) > Math.abs(s.lean);
+  s.lean = approach(s.lean, target, out ? 1 / TUNING.leanOutTime : 1 / TUNING.leanBackTime, dt);
   s.popUp = approach(s.popUp, s.stance === 'kneel' && s.slide <= 0 ? i.popUp : 0, 1 / TUNING.popUpTime, dt);
-
   const baseEye = s.slide > 0 ? TUNING.eyeSlide : s.stance === 'kneel' ? TUNING.eyeKneel + (TUNING.eyeStand - TUNING.eyeKneel) * s.popUp : TUNING.eyeStand;
   s.eyeH = approach(s.eyeH, baseEye, 6, dt);
 
-  // head can't lean through cover: clamp by the nearest bunker taller than the head
   const want = s.lean * TUNING.leanDist;
   if (Math.abs(want) > 1e-4) {
     const dir = Math.sign(want);

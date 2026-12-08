@@ -11,6 +11,7 @@ export interface InputState {
   lean: number; // -1 left .. 1 right (analog depth)
   popUp: number; // 0..1, rise up over cover
   stance: boolean; // pressed this frame (cycle stand/kneel, or slide while sprinting)
+  mount: boolean; // pressed this frame
 }
 
 const LOOK_TOUCH = 0.0055; // rad per px
@@ -26,13 +27,16 @@ export class Input {
   private peek = { id: -1, ox: 0, oy: 0, lean: 0, up: 0 };
   private fireTouch = -1;
   private stancePressed = false;
+  private mountPressed = false;
   private padStancePrev = false;
+  private padMountPrev = false;
   touchActive = false;
   sensitivity = 1;
 
   constructor(canvas: HTMLCanvasElement) {
     addEventListener('keydown', (e) => {
       if (!this.keys.has(e.code) && e.code === 'KeyC') this.stancePressed = true;
+      if (!this.keys.has(e.code) && e.code === 'Space') this.mountPressed = true;
       this.keys.add(e.code);
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
@@ -49,9 +53,10 @@ export class Input {
     const stickEl = document.getElementById('stick')!;
     const knob = document.getElementById('knob')!;
     const fireEl = document.getElementById('fire')!;
-    const peekEl = document.getElementById('peek')!;
-    const peekKnob = document.getElementById('peekKnob')!;
+    const peekEl = document.getElementById('peek') ?? document.createElement('div');
+    const peekKnob = document.getElementById('peekKnob') ?? document.createElement('div');
     const stanceEl = document.getElementById('stance')!;
+    const mountEl = document.getElementById('mount')!;
     const opts = { passive: false } as AddEventListenerOptions;
 
     const isUI = (e: TouchEvent) => {
@@ -73,6 +78,7 @@ export class Input {
           this.updatePeek(t.clientX, t.clientY, peekKnob);
         }
         else if (el && (el === stanceEl || stanceEl.contains(el))) { this.stancePressed = true; }
+        else if (el && (el === mountEl || mountEl.contains(el))) { this.mountPressed = true; mountEl.classList.add('on'); setTimeout(() => mountEl.classList.remove('on'), 140); }
         else if (t.clientX < innerWidth * 0.45 && this.stick.id < 0) {
           this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
           stickEl.style.display = 'block';
@@ -136,8 +142,9 @@ export class Input {
     let fire = this.mouseFire || k('KeyF') || this.fireTouch >= 0;
     let sprint = k('ShiftLeft') || k('ShiftRight');
     let lean = (k('KeyE') ? 1 : 0) - (k('KeyQ') ? 1 : 0);
-    let popUp = k('Space') ? 1 : 0;
+    let popUp = 0;
     let stance = this.stancePressed;
+    let mount = this.mountPressed;
 
     if (this.stick.id >= 0) {
       moveX = this.stick.x; moveY = this.stick.y;
@@ -161,9 +168,12 @@ export class Input {
       const st = b(1); // B
       if (st && !this.padStancePrev) stance = true;
       this.padStancePrev = st;
+      const mt = b(0); // A
+      if (mt && !this.padMountPrev) mount = true;
+      this.padMountPrev = mt;
     }
 
-    this.mouseDX = this.mouseDY = 0; this.touchLookDX = this.touchLookDY = 0; this.stancePressed = false;
-    return { moveX, moveY, lookX: lookX * this.sensitivity, lookY: lookY * this.sensitivity, fire, sprint, lean, popUp, stance };
+    this.mouseDX = this.mouseDY = 0; this.touchLookDX = this.touchLookDY = 0; this.stancePressed = false; this.mountPressed = false;
+    return { moveX, moveY, lookX: lookX * this.sensitivity, lookY: lookY * this.sensitivity, fire, sprint, lean, popUp, stance, mount };
   }
 }

@@ -11,9 +11,11 @@ npm run dev      # open the printed Network URL on your phone (same Wi-Fi)
 ```
 
 ## Controls
-- **Phone:** left thumb moves (push to the edge to sprint) · drag right side to look · hold PEEK and slide left/right to lean, up to rise over cover · KNEEL (while sprinting: slide)
-- **Keyboard:** WASD · mouse · Q/E lean · Space rise · Shift sprint · C kneel/slide · click or F to fire · R reset
-- **Controller:** sticks · R2 fire · L1/R1 lean · Y rise · L3 sprint · B kneel/slide
+**Cover system:** aim at a bunker (it highlights, a marker shows where you'll tuck in on the side away from your opponent) and press MOUNT. You sprint and slide in, committed. In cover the move stick peeks: sideways = out that edge (push further = show more), up = over the top on low bunkers, let go = snap back, hold back = step off. Peeking out your weak (left) side costs a short hand switch before you can fire.
+
+- **Phone:** left thumb moves / peeks · drag right side to look · MOUNT above FIRE · KNEEL (while sprinting: slide)
+- **Keyboard:** WASD move / peek · mouse look · Space mount · Shift sprint · C kneel/slide · click or F fire · R reset
+- **Controller:** left stick move / peek · R2 fire · A mount · L3 sprint · B kneel/slide
 
 ## Viewmodel tuning
 Tap ⚙ in game to move/rotate/scale the arms and marker. Values save on the device; "Copy values" gives the numbers to bake in.

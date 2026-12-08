@@ -10,6 +10,8 @@ import { Paint, BALL } from './paint';
 import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
+import { BUNKERS } from '../shared/field';
+import { mountSpot } from '../shared/cover';
 import { Sfx } from './sfx';
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
@@ -39,6 +41,7 @@ let shots = 0, cooldown = 0, started = false;
 const $ = (id: string) => document.getElementById(id)!;
 const hitsEl = $('hits'), accEl = $('acc'), accBar = $('accBar'), fpsEl = $('fps'), stanceTxt = $('stanceTxt'), feedEl = $('feed'), hitmark = $('hitmark');
 const stanceChips = Array.from(document.querySelectorAll<HTMLElement>('#stanceBar div'));
+const mountBtn = $('mount'), mountTxt = $('mountTxt'), coverHint = $('coverHint');
 const crossParts = { l: document.querySelector<HTMLElement>('#cross .l')!, r: document.querySelector<HTMLElement>('#cross .r')!, t: document.querySelector<HTMLElement>('#cross .t')!, b: document.querySelector<HTMLElement>('#cross .b')! };
 const updateStats = () => {
   hitsEl.textContent = String(bot.hits);
@@ -144,6 +147,52 @@ function fireBall() {
   shots++; updateStats(); vm.fired(); sfx.shot();
 }
 
+// --- cover targeting: the bunker under (or near) the crosshair ---
+const bunkerIndex = new Map<THREE.Object3D, number>();
+world.solids.forEach((m) => { const b = m.userData.bunker; if (b) bunkerIndex.set(m, BUNKERS.indexOf(b)); });
+const marker = new THREE.Group();
+{
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.26, 0.34, 4), new THREE.MeshBasicMaterial({ color: 0x3fe0c5, transparent: true, opacity: 0.9, depthWrite: false }));
+  ring.rotation.x = -Math.PI / 2; ring.rotation.z = Math.PI / 4; ring.position.y = 0.02;
+  const pin = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.22, 4), new THREE.MeshBasicMaterial({ color: 0x3fe0c5 }));
+  pin.rotation.x = Math.PI; pin.position.y = 0.55;
+  marker.add(ring, pin); marker.visible = false; world.scene.add(marker);
+}
+const targetRay = new THREE.Raycaster();
+let target = -1, lastHighlighted: THREE.Mesh | null = null;
+function pickTarget(): number {
+  if (player.mode === 'run') return -1;
+  camera.getWorldDirection(tmpV);
+  targetRay.set(camera.position, tmpV); targetRay.far = 32;
+  const cur = player.mode === 'cover' ? player.spot?.bunker ?? -1 : -1;
+  const hit = targetRay.intersectObjects(world.solids, false).find((h) => bunkerIndex.has(h.object) && bunkerIndex.get(h.object) !== cur);
+  if (hit) return bunkerIndex.get(hit.object)!;
+  // forgiving cone so you don't need pixel aim to pick cover on a phone
+  const fx = tmpV.x, fz = tmpV.z, fl = Math.hypot(fx, fz) || 1;
+  let best = -1, bestA = THREE.MathUtils.degToRad(9);
+  BUNKERS.forEach((b, i) => {
+    if (i === cur) return;
+    const dx = b.x - player.x, dz = b.z - player.z, d = Math.hypot(dx, dz);
+    if (d > 32 || d < 0.5) return;
+    const a = Math.acos(Math.max(-1, Math.min(1, (dx * fx + dz * fz) / (d * fl))));
+    if (a < bestA) { bestA = a; best = i; }
+  });
+  return best;
+}
+function showTarget() {
+  const mesh = target >= 0 ? world.solids.find((m) => bunkerIndex.get(m) === target) ?? null : null;
+  if (mesh !== lastHighlighted) {
+    if (lastHighlighted) (lastHighlighted.material as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
+    lastHighlighted = mesh;
+  }
+  if (mesh) (mesh.material as THREE.MeshStandardMaterial).emissive.setRGB(0.05, 0.22 + 0.08 * Math.sin(performance.now() / 160), 0.2);
+  const spot = player.mode === 'run' ? player.spot : target >= 0 ? mountSpot(target, player.x, player.z, bot.group.position.x, bot.group.position.z) : null;
+  marker.visible = !!spot;
+  if (spot) { marker.position.set(spot.x, 0, spot.z); marker.children[1].position.y = 0.55 + Math.sin(performance.now() / 200) * 0.06; }
+  mountBtn.classList.toggle('ready', target >= 0);
+  mountTxt.textContent = target >= 0 ? 'MOUNT' : player.mode === 'cover' ? 'LEAVE' : 'MOUNT';
+}
+
 // --- main loop: fixed 60 Hz simulation, render every frame ---
 const STEP = 1 / 60;
 let acc = 0, last = performance.now(), fpsT = 0, frames = 0;
@@ -157,13 +206,14 @@ function frame(now: number) {
     let first = true;
     acc += dt;
     while (acc >= STEP) {
-      const pi: PlayerInput = { moveX: i.moveX, moveY: i.moveY, yawDelta: first ? -i.lookX : 0, pitchDelta: first ? i.lookY : 0, sprint: i.sprint, lean: i.lean, popUp: i.popUp, stance: first && i.stance, fire: i.fire };
+      const pi: PlayerInput = { moveX: i.moveX, moveY: i.moveY, yawDelta: first ? -i.lookX : 0, pitchDelta: first ? i.lookY : 0, sprint: i.sprint, lean: i.lean, popUp: i.popUp, stance: first && i.stance, fire: i.fire,
+        mount: first && i.mount, mountTarget: target, oppX: bot.group.position.x, oppZ: bot.group.position.z };
       stepPlayer(player, pi, STEP);
       first = false; acc -= STEP;
     }
-    if (first) { player.yaw -= i.lookX; player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch + i.lookY)); if (i.stance) stepPlayer(player, { moveX: 0, moveY: 0, yawDelta: 0, pitchDelta: 0, sprint: false, lean: i.lean, popUp: i.popUp, stance: true, fire: false }, 0); }
+    if (first) { player.yaw -= i.lookX; player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch + i.lookY)); if (i.stance || i.mount) stepPlayer(player, { moveX: 0, moveY: 0, yawDelta: 0, pitchDelta: 0, sprint: false, lean: i.lean, popUp: i.popUp, stance: i.stance, fire: false, mount: i.mount, mountTarget: target, oppX: bot.group.position.x, oppZ: bot.group.position.z }, 0); }
     cooldown -= dt;
-    if (i.fire && cooldown <= 0) { fireBall(); cooldown = 1 / BALL.rof; }
+    if (i.fire && cooldown <= 0 && player.canFire) { fireBall(); cooldown = 1 / BALL.rof; }
   }
 
   const [ex, ey, ez] = eyePosition(player);
@@ -173,12 +223,15 @@ function frame(now: number) {
   if (ov) { camera.position.fromArray(ov.p); camera.lookAt(ov.t[0], ov.t[1], ov.t[2]); }
   camera.updateMatrixWorld();
   vm.camera.quaternion.identity(); vm.camera.position.set(0, 0, 0);
+  if (started) { target = pickTarget(); showTarget(); }
 
   paint.update(dt);
   bot.update(dt, player.x, player.z);
-  vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0);
-  const stanceText = player.slide > 0 ? 'SLIDE' : player.sprinting ? 'SPRINT' : player.stance === 'kneel' ? (player.popUp > 0.5 ? 'RISE' : 'KNEEL') : 'STAND';
-  for (const c of stanceChips) c.classList.toggle('on', c.dataset.s === stanceText);
+  vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire);
+  const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
+  for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', c.dataset.s === 'PEEK' && state === 'PEEK' && !player.canFire); }
+  const hint = player.mode === 'cover' ? (!player.canFire ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'STICK ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'A / D PEEK · W TOP · HOLD S LEAVE') : '') : '';
+  coverHint.textContent = hint; coverHint.classList.toggle('on', !!hint);
   stanceTxt.textContent = player.stance === 'kneel' ? 'STAND' : 'KNEEL';
   // crosshair opens up with spread
   const gap = 4 + spreadDeg() * 5;

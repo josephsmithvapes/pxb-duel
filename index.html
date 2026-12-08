@@ -64,7 +64,14 @@
   #fire { right: max(24px, env(safe-area-inset-right)); bottom: max(26px, env(safe-area-inset-bottom)); width: 98px; height: 98px; border-radius: 50%; background: radial-gradient(circle, #ff465533 0 55%, #0f192388 56%); border: 2px solid var(--red); box-shadow: 0 0 0 5px #ff465522; }
   #fire svg { width: 40px; height: 40px; }
   #fire.on { background: radial-gradient(circle, #ff4655cc 0 55%, #0f1923aa 56%); transform: scale(.96); }
-  #stance { right: calc(max(24px, env(safe-area-inset-right)) + 112px); bottom: calc(max(26px, env(safe-area-inset-bottom)) + 92px); width: 58px; height: 58px; background: #0f1923aa; border: 1px solid #ece8e166; }
+  #mount { right: max(24px, env(safe-area-inset-right)); bottom: calc(max(26px, env(safe-area-inset-bottom)) + 112px); width: 74px; height: 62px; background: #0f1923aa; border: 1px solid #ece8e166; }
+  #mount.ready { border-color: var(--ally); color: var(--ally); background: #3fe0c522; }
+  #mount.on { background: var(--ally); color: var(--ink); }
+  #coverHint { position: absolute; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 28px); left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 700; letter-spacing: .16em; color: var(--bone); background: #0f192399; padding: 3px 10px; display: none; white-space: nowrap; }
+  #coverHint.on { display: block; }
+  body.touch #coverHint { bottom: auto; top: calc(max(10px, env(safe-area-inset-top)) + 92px); }
+  #stanceBar div.warn { background: var(--red); color: #fff; }
+  #stance { right: calc(max(24px, env(safe-area-inset-right)) + 112px); bottom: max(34px, env(safe-area-inset-bottom)); width: 58px; height: 58px; background: #0f1923aa; border: 1px solid #ece8e166; }
   #peek { right: calc(max(24px, env(safe-area-inset-right)) + 112px); bottom: max(30px, env(safe-area-inset-bottom)); width: 132px; height: 60px; background: #0f1923aa; border: 1px solid #ece8e166; }
   #peek .chev { position: absolute; top: 50%; transform: translateY(-50%); font-size: 13px; color: var(--bone-dim); }
   #peek .chev.l { left: 8px; } #peek .chev.r { right: 8px; } #peek .chev.u { top: 9px; left: 50%; transform: translateX(-50%); }
@@ -135,15 +142,16 @@
       <div class="score clip"><b id="acc">0%</b><span>ACCURACY</span><div class="bar"><i id="accBar"></i></div></div>
     </div>
     <div id="feed"></div>
-    <div id="stanceBar"><div data-s="STAND" class="on">STAND</div><div data-s="KNEEL">KNEEL</div><div data-s="RISE">RISE</div><div data-s="SPRINT">SPRINT</div><div data-s="SLIDE">SLIDE</div></div>
+    <div id="stanceBar"><div data-s="MOVE" class="on">MOVE</div><div data-s="RUN">RUN</div><div data-s="COVER">COVER</div><div data-s="PEEK">PEEK</div><div data-s="TOP">TOP</div></div>
+    <div id="coverHint"></div>
     <div id="fps"></div>
     <div id="escHint">ESC · MENU &amp; SETTINGS</div>
   </div>
 
   <div id="stick"><div id="knob"></div></div>
-  <div class="ctl clip" id="peek">
-    <span class="chev l">◀</span><span class="chev u">▲</span><span class="chev r">▶</span>
-    <div id="peekKnob"></div><label>PEEK</label>
+  <div class="ctl clip" id="mount">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20V9l8-5 8 5v11"/><path d="M9 20v-6h6v6"/></svg>
+    <span id="mountTxt">MOUNT</span>
   </div>
   <div class="ctl clip" id="stance">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/><path d="M4 20h16"/></svg>
@@ -167,16 +175,16 @@
       <div class="card clip"><h3>PHONE</h3>
         <p><span class="k">LEFT THUMB</span>Move · push to edge to sprint</p>
         <p><span class="k">RIGHT SIDE</span>Drag to look</p>
-        <p><span class="k">PEEK</span>Slide ◀ ▶ to lean · ▲ to rise</p>
-        <p><span class="k">KNEEL</span>While sprinting: slide</p></div>
+        <p><span class="k">MOUNT</span>Aim at a bunker, tap to run into it</p>
+        <p><span class="k">IN COVER</span>Stick ◀ ▶ peek · ▲ over top · hold ▼ leave</p></div>
       <div class="card clip"><h3>KEYBOARD</h3>
         <p><span class="k">WASD</span>Move · <span class="k">SHIFT</span>Sprint</p>
-        <p><span class="k">Q / E</span>Lean · <span class="k">SPACE</span>Rise</p>
+        <p><span class="k">SPACE</span>Mount · <span class="k">A / D</span>Peek in cover</p>
         <p><span class="k">C</span>Kneel / slide · <span class="k">R</span>Reset</p>
         <p><span class="k">CLICK</span>Fire</p></div>
       <div class="card clip"><h3>CONTROLLER</h3>
         <p><span class="k">R2</span>Fire · <span class="k">L3</span>Sprint</p>
-        <p><span class="k">L1 / R1</span>Lean · <span class="k">Y</span>Rise</p>
+        <p><span class="k">A</span>Mount · <span class="k">L STICK</span>Peek in cover</p>
         <p><span class="k">B</span>Kneel / slide</p></div>
     </div>
     <div><span class="btn-wrap"><button id="go" class="btn clip">PLAY</button></span></div>

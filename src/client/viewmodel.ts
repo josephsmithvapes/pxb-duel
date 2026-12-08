@@ -17,6 +17,7 @@ export class Viewmodel {
   loaded = false;
   private swayX = 0; private swayY = 0; private bobT = 0; private kick = 0;
   private sprintBlend = 0;
+  private tuck = 0; private sw = 0;
 
   constructor(fov: number, aspect: number) {
     this.camera = new THREE.PerspectiveCamera(fov, aspect, 0.01, 10);
@@ -41,7 +42,7 @@ export class Viewmodel {
 
   fired() { this.kick = Math.min(1, this.kick + 0.55); }
 
-  update(dt: number, lookDX: number, lookDY: number, speed: number, sprinting: boolean, lean: number, sliding: boolean) {
+  update(dt: number, lookDX: number, lookDY: number, speed: number, sprinting: boolean, lean: number, sliding: boolean, tucked = 0, switching = false) {
     this.mixer?.update(dt);
     const t = this.tune;
     this.pivot.position.set(t.x, t.y, t.z);
@@ -55,17 +56,20 @@ export class Viewmodel {
     const bobAmt = Math.min(1, speed / 7) * (sliding ? 0 : 1);
     this.sprintBlend += ((sprinting ? 1 : 0) - this.sprintBlend) * Math.min(1, dt * 8);
     this.kick = Math.max(0, this.kick - dt * 9);
+    // tucked behind cover the marker is pulled in tight; hand switch dips it to the left
+    this.tuck += (tucked - this.tuck) * Math.min(1, dt * 14);
+    this.sw += ((switching ? 1 : 0) - this.sw) * Math.min(1, dt * 20);
 
     const m = this.motion;
     m.position.set(
-      Math.sin(this.bobT) * 0.012 * bobAmt + this.swayX * 0.05 + this.sprintBlend * 0.04,
-      -Math.abs(Math.cos(this.bobT)) * 0.012 * bobAmt + this.swayY * 0.05 - this.sprintBlend * 0.07 - (sliding ? 0.05 : 0),
-      this.kick * 0.02,
+      Math.sin(this.bobT) * 0.012 * bobAmt + this.swayX * 0.05 + this.sprintBlend * 0.04 - this.tuck * 0.03 - this.sw * 0.08,
+      -Math.abs(Math.cos(this.bobT)) * 0.012 * bobAmt + this.swayY * 0.05 - this.sprintBlend * 0.07 - (sliding ? 0.05 : 0) - this.tuck * 0.06 - this.sw * 0.05,
+      this.kick * 0.02 + this.tuck * 0.05,
     );
     m.rotation.set(
-      this.kick * 0.05 - this.sprintBlend * 0.35,
+      this.kick * 0.05 - this.sprintBlend * 0.35 + this.tuck * 0.25,
       this.swayX * 0.6 + this.sprintBlend * 0.5,
-      lean * -0.12 + this.swayX * 0.4,
+      lean * -0.12 + this.swayX * 0.4 + this.sw * 0.5,
     );
   }
 }

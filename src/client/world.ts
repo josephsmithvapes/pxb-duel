@@ -20,7 +20,7 @@ function toonGradient() {
 const vinyl = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.0, envMapIntensity: 0.9 });
 
 function bunkerMesh(b: Bunker): THREE.Mesh {
-  const m = new THREE.Mesh(bunkerGeometry(b), vinyl);
+  const m = new THREE.Mesh(bunkerGeometry(b), vinyl.clone()); // own material so it can be highlighted
   m.position.set(b.x, 0, b.z);
   m.userData.bunker = b;
   return m;
