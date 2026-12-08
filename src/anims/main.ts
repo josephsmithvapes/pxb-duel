@@ -4,7 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { applyKit, loadKit, TEAMS, DESIGNS, type Kit, type TeamId, type DesignId } from '../client/kits';
+import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -28,6 +28,8 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/player_f.glb', (
   const kh = document.createElement('div'); kh.className = 'grp'; kh.textContent = 'KIT'; list.append(kh);
   for (const t of Object.keys(TEAMS) as TeamId[]) { const b = document.createElement('button'); b.textContent = TEAMS[t].label; b.onclick = () => { kit = { ...kit, team: t }; applyKit(g.scene, kit); }; list.append(b); }
   for (const d of Object.keys(DESIGNS) as DesignId[]) { const b = document.createElement('button'); b.textContent = DESIGNS[d].label; b.onclick = () => { kit = { ...kit, design: d }; applyKit(g.scene, kit); }; list.append(b); }
+  for (const d of Object.keys(PANTS_DESIGNS) as PantsDesignId[]) { const b = document.createElement('button'); b.textContent = 'PANTS ' + PANTS_DESIGNS[d].label; b.onclick = () => { kit = { ...kit, pants: d }; applyKit(g.scene, kit); }; list.append(b); }
+  COMBOS.forEach((c, i) => { const b = document.createElement('button'); b.textContent = 'COLOURS ' + c.label; b.onclick = () => { kit = { ...kit, combo: i }; applyKit(g.scene, kit); }; list.append(b); });
   (window as unknown as { __kit: unknown }).__kit = (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); };
   const box = new THREE.Box3().setFromObject(g.scene); info.textContent = `height ${box.getSize(new THREE.Vector3()).y.toFixed(2)} m · ${g.animations.length} clips`;
   mixer = new THREE.AnimationMixer(g.scene);

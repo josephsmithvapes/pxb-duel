@@ -4,7 +4,23 @@ import * as THREE from 'three';
 
 export type TeamId = 'red' | 'blue';
 export type DesignId = 'stripe' | 'chevron' | 'split';
-export interface Kit { team: TeamId; design: DesignId; number: number }
+export type PantsDesignId = 'shards' | 'blocks' | 'bolt' | 'digital';
+export interface Kit { team: TeamId; design: DesignId; number: number; pants: PantsDesignId; combo: number }
+export const PANTS_DESIGNS: Record<PantsDesignId, { label: string; code: number }> = {
+  shards: { label: 'SHARDS', code: 0 },
+  blocks: { label: 'BLOCKS', code: 1 },
+  bolt: { label: 'BOLT', code: 2 },
+  digital: { label: 'DIGITAL', code: 3 },
+};
+/** Pants colour combos [base, second, third]; the first follows your team. */
+export const COMBOS: { label: string; c: [number, number, number] | null }[] = [
+  { label: 'TEAM', c: null },
+  { label: 'NEON', c: [0x111214, 0x39ff14, 0xf2f2f2] },
+  { label: 'BUBBLEGUM', c: [0xf2f2f2, 0xff2d95, 0x141414] },
+  { label: 'EMBER', c: [0x3a3d42, 0xff6a13, 0x101010] },
+  { label: 'VAPOR', c: [0x14a3a8, 0x7b2bff, 0xf5f5f5] },
+  { label: 'PATRIOT', c: [0x0f1f4d, 0xd7263d, 0xf4f4f4] },
+];
 
 export const TEAMS: Record<TeamId, { label: string; primary: number; secondary: number; accent: number }> = {
   red: { label: 'RED', primary: 0xc8102e, secondary: 0xf2f2f2, accent: 0x121212 },
@@ -18,8 +34,8 @@ export const DESIGNS: Record<DesignId, { label: string; code: number }> = {
 
 const KIT_KEY = 'pxb.kit.v1';
 export function loadKit(): Kit {
-  try { const s = localStorage.getItem(KIT_KEY); if (s) return { team: 'red', design: 'stripe', number: 7, ...JSON.parse(s) }; } catch { /* storage unavailable */ }
-  return { team: 'red', design: 'stripe', number: 7 };
+  try { const s = localStorage.getItem(KIT_KEY); if (s) return { team: 'red', design: 'stripe', number: 7, pants: 'shards', combo: 0, ...JSON.parse(s) }; } catch { /* storage unavailable */ }
+  return { team: 'red', design: 'stripe', number: 7, pants: 'shards', combo: 0 };
 }
 export function saveKit(k: Kit) { try { localStorage.setItem(KIT_KEY, JSON.stringify(k)); } catch { /* ignore */ } }
 export const otherTeam = (t: TeamId): TeamId => (t === 'red' ? 'blue' : 'red');
@@ -41,6 +57,7 @@ function partOf(name: string) {
   if (/Jersey_Sleeve/.test(name)) return 1;
   if (/Jersey_Cuff/.test(name)) return 2;
   if (/Jersey_Text/.test(name)) return 3;
+  if (/Pants/.test(name)) return 4;
   return 0;
 }
 
@@ -48,8 +65,42 @@ const GLSL = /* glsl */ `
 uniform vec3 uPrimary; uniform vec3 uSecondary; uniform vec3 uAccent;
 uniform float uDesign; uniform float uPart; uniform sampler2D uNumber;
 varying vec3 vRest;
+float h21(vec2 q) { return fract(sin(dot(q, vec2(127.1, 311.7))) * 43758.5453); }
+vec3 pick3(float i, vec3 a, vec3 b, vec3 c) { return i < 0.5 ? a : (i < 1.5 ? b : c); }
+vec3 pantsColour(vec3 p) {
+  // large geometric designs; uDesign carries the pants design here
+  float ax = abs(p.x);
+  if (uDesign < 0.5) {
+    // SHARDS: a lattice of big triangles in three colours
+    vec2 q = vec2(p.x * 7.0 + (p.z > 0.0 ? 0.0 : 0.5), p.y * 5.0);
+    vec2 cell = floor(q); vec2 f = fract(q);
+    float up = step(1.0, f.x + f.y);
+    float i = floor(h21(cell + up * 17.0) * 3.0);
+    return pick3(i, uPrimary, uSecondary, uAccent);
+  } else if (uDesign < 1.5) {
+    // BLOCKS: each leg its own colour, a hip yoke and a knee band
+    vec3 c = p.x > 0.0 ? uPrimary : uSecondary;
+    c = mix(c, uAccent, step(0.27, p.y) * step(p.y, 0.33));
+    c = mix(c, p.x > 0.0 ? uSecondary : uPrimary, step(0.53, p.y));
+    return c;
+  } else if (uDesign < 2.5) {
+    // BOLT: a zigzag down the outside of each leg
+    float zz = abs(fract(p.y * 7.0) - 0.5) * 2.0;
+    float centre = 0.095 + 0.035 * zz;
+    float d = abs(ax - centre);
+    vec3 c = uPrimary;
+    c = mix(c, uAccent, step(d, 0.026));
+    c = mix(c, uSecondary, step(d, 0.016));
+    return c;
+  }
+  // DIGITAL: big pixel camo, two scales layered
+  vec2 a = floor(vec2(p.x, p.y) * vec2(16.0, 14.0)), b = floor(vec2(p.x, p.y) * vec2(6.0, 5.0));
+  float k = h21(b) * 0.6 + h21(a) * 0.4;
+  return k < 0.45 ? uPrimary : (k < 0.72 ? uSecondary : uAccent);
+}
 vec3 kitColour() {
   vec3 p = vRest; float ax = abs(p.x);
+  if (uPart > 3.5) return pantsColour(p);
   if (uPart > 2.5) return uAccent;                // sleeve lettering
   if (uPart > 1.5) return uAccent;                // cuffs
   vec3 c = uPrimary;
@@ -140,6 +191,12 @@ export function applyKit(root: THREE.Object3D, kit: Kit) {
       u.uPrimary.value.set(t.primary); u.uSecondary.value.set(t.secondary); u.uAccent.value.set(t.accent);
       u.uDesign.value = DESIGNS[kit.design].code;
       if (u.uNumber.value.userData.n !== kit.number) { u.uNumber.value.dispose(); u.uNumber.value = numberTexture(kit.number); u.uNumber.value.userData.n = kit.number; }
+      m.castShadow = true;
+    } else if (/^Pants/.test(m.name)) {
+      const u = kitMaterial(m);
+      const c = COMBOS[kit.combo]?.c ?? [t.primary, t.secondary, t.accent];
+      u.uPrimary.value.set(c[0]); u.uSecondary.value.set(c[1]); u.uAccent.value.set(c[2]);
+      u.uDesign.value = PANTS_DESIGNS[kit.pants].code;
       m.castShadow = true;
     } else if (m.name === 'Body' || /Body/.test(m.name)) hideCoveredSkin(m, true);
   });

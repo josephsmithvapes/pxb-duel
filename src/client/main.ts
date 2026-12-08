@@ -4,7 +4,7 @@ import '@fontsource/barlow-condensed/700.css';
 import '@fontsource/barlow-condensed/800.css';
 import '@fontsource/barlow/500.css';
 import * as THREE from 'three';
-import { loadKit, saveKit, otherTeam, TEAMS, DESIGNS, type TeamId, type DesignId } from './kits';
+import { loadKit, saveKit, otherTeam, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type TeamId, type DesignId, type PantsDesignId } from './kits';
 import { buildWorld, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
 import { Paint, BALL, MuzzlePuffs, solveLaunch } from './paint';
@@ -40,7 +40,7 @@ const paint = new Paint(world.scene, [...world.solids, world.ground]);
 paint.weather(world.solids, world.ground); // old dried paint so the field looks played on
 // practice bot tucks behind the far temple nearest the middle
 const bot = new PeekBot(world.scene, -2.56, -10.1);
-bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100 };
+bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0 };
 paint.targets.push(bot);
 const sfx = new Sfx();
 const puffs = new MuzzlePuffs(world.scene);
@@ -192,9 +192,11 @@ function buildTunePanel() {
   nl.append(nn, ni);
   const refresh = () => {
     saveKit(kit);
-    bot.setKit({ team: otherTeam(kit.team), design: bot.kit.design, number: (kit.number + 11) % 100 });
+    bot.setKit({ ...bot.kit, team: otherTeam(kit.team), number: (kit.number + 11) % 100 });
     trow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.team ? 'primary' : ''));
     drow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.design ? 'primary' : ''));
+    prow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.pants ? 'primary' : ''));
+    crow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === String(kit.combo) ? 'primary' : ''));
   };
   for (const id of Object.keys(TEAMS) as TeamId[]) {
     const b = document.createElement('button'); b.textContent = TEAMS[id].label; b.dataset.v = id;
@@ -204,8 +206,19 @@ function buildTunePanel() {
     const b = document.createElement('button'); b.textContent = DESIGNS[id].label; b.dataset.v = id;
     b.addEventListener('click', () => { kit = { ...kit, design: id }; refresh(); }); drow.append(b);
   }
+  const prow = document.createElement('div'); prow.className = 'row';
+  const crow = document.createElement('div'); crow.className = 'row'; crow.style.flexWrap = 'wrap';
+  for (const id of Object.keys(PANTS_DESIGNS) as PantsDesignId[]) {
+    const b = document.createElement('button'); b.textContent = PANTS_DESIGNS[id].label; b.dataset.v = id;
+    b.addEventListener('click', () => { kit = { ...kit, pants: id }; refresh(); }); prow.append(b);
+  }
+  COMBOS.forEach((cb, i) => {
+    const b = document.createElement('button'); b.textContent = cb.label; b.dataset.v = String(i);
+    b.addEventListener('click', () => { kit = { ...kit, combo: i }; refresh(); }); crow.append(b);
+  });
   ni.addEventListener('change', () => { kit = { ...kit, number: Math.max(0, Math.min(99, parseInt(ni.value) || 0)) }; refresh(); });
-  panel.append(kh, trow, drow, nl);
+  const ph = document.createElement('h2'); ph.textContent = 'PANTS'; ph.style.marginTop = '10px';
+  panel.append(kh, trow, drow, nl, ph, prow, crow);
   refresh();
 }
 

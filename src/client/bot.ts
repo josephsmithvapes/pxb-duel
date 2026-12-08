@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { segmentCapsule, type HitTarget } from './paint';
 import { BUNKERS } from '../shared/field';
-import { applyKit, DESIGNS, type Kit, type DesignId } from './kits';
+import { applyKit, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
@@ -122,7 +122,7 @@ export class PeekBot implements HitTarget {
   }
   private char: BotBody | null = null;
   /** what she wears: the other team's kit (set by the game) */
-  kit: Kit = { team: 'blue', design: 'chevron', number: 23 };
+  kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
 
@@ -146,7 +146,8 @@ export class PeekBot implements HitTarget {
           this.offset = 0; this.target = 0; this.out = false; this.timer = 1;
           // back in with the next design in her team's set
           const ds = Object.keys(DESIGNS) as DesignId[];
-          this.setKit({ ...this.kit, design: ds[(ds.indexOf(this.kit.design) + 1) % ds.length] });
+          const ps = Object.keys(PANTS_DESIGNS) as PantsDesignId[];
+          this.setKit({ ...this.kit, design: ds[(ds.indexOf(this.kit.design) + 1) % ds.length], pants: ps[(ps.indexOf(this.kit.pants) + 1) % ps.length] });
         }
       } else {
         // strafe out / back, aim while out, rifle idle while tucked
