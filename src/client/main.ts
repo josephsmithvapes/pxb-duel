@@ -50,6 +50,12 @@ vm.load('models/viewmodel.glb').catch((e) => console.error('viewmodel', e));
 const input = new Input(canvas);
 const paint = new Paint(world.scene, [...world.solids, world.ground]);
 const dof = new DepthOfField(renderer);
+/** focus effects: how strong, and when they come on (settings) */
+const FOCUS_KEY = 'pxb.focus.v1';
+type FocusSet = { dofAmt: number; dofBand: number; dofWhen: 'out' | 'peek' | 'cover' | 'off'; tunAmt: number; tunWhen: 'fight' | 'peek' | 'always-fight' | 'off'; fightWin: number };
+const focusSet: FocusSet = { dofAmt: 1, dofBand: 0.22, dofWhen: 'out', tunAmt: 7, tunWhen: 'fight', fightWin: 1.2 };
+try { Object.assign(focusSet, JSON.parse(localStorage.getItem(FOCUS_KEY) || '{}')); } catch { /* ignore */ }
+const saveFocus = () => { try { localStorage.setItem(FOCUS_KEY, JSON.stringify(focusSet)); } catch { /* ignore */ } };
 const aids = new TuckAids(world.scene, world.solids);
 const threat: THREE.Vector3[] = [];
 let settleU: number | undefined, sinceFire = 99;
@@ -355,6 +361,35 @@ function buildTunePanel() {
   const showV = () => { vv.textContent = vr.value + ' fps'; vr.style.setProperty('--p', ((+vr.value - 250) / 100 * 100) + '%'); };
   vr.addEventListener('input', () => { setVelocity(+vr.value); showV(); }); showV();
   vl.append(vn, vv, vr); vl.style.marginTop = '14px'; panel.append(vl);
+  // focus effects: strength sliders and when each one comes on
+  const fh = document.createElement('h2'); fh.textContent = 'FOCUS'; fh.style.marginTop = '14px'; panel.append(fh);
+  const fhint = document.createElement('div'); fhint.className = 'hint'; panel.append(fhint);
+  const explain = () => {
+    const d = { out: 'when you are fully peeked out (marker up, not a quick look) or up over the top', peek: 'whenever you look or peek out, quick looks included', cover: 'the whole time you are in cover', off: 'never' }[focusSet.dofWhen];
+    const t = { fight: `when fully peeked out and either of you fired in the last ${focusSet.fightWin.toFixed(1)} s`, peek: 'whenever you are fully peeked out', 'always-fight': `in a round, any time either of you fired in the last ${focusSet.fightWin.toFixed(1)} s, peeked or not`, off: 'never' }[focusSet.tunWhen];
+    fhint.textContent = `Depth of field comes on ${d}. Tunnel comes on ${t}. Focus sits at her distance.`;
+  };
+  const slider = (label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void, fmt: (v: number) => string) => {
+    const l = document.createElement('label'); const n = document.createElement('span'); n.textContent = label;
+    const v = document.createElement('span'); v.className = 'val';
+    const r = document.createElement('input'); r.type = 'range'; r.min = String(min); r.max = String(max); r.step = String(step); r.value = String(get());
+    const show = () => { v.textContent = fmt(+r.value); r.style.setProperty('--p', ((+r.value - min) / (max - min)) * 100 + '%'); };
+    r.addEventListener('input', () => { set(+r.value); show(); saveFocus(); }); show();
+    l.append(n, v, r); panel.append(l);
+  };
+  const choice = <T extends string>(label: string, opts: [T, string][], get: () => T, set: (v: T) => void) => {
+    const t = document.createElement('div'); t.className = 'hint'; t.textContent = label; panel.append(t);
+    const row = document.createElement('div'); row.className = 'row';
+    const btns = opts.map(([v, txt]) => { const b = document.createElement('button'); b.textContent = txt; b.addEventListener('click', () => { set(v); saveFocus(); btns.forEach((x, i) => x.classList.toggle('primary', opts[i][0] === v)); explain(); }); row.append(b); return b; });
+    btns.forEach((x, i) => x.classList.toggle('primary', opts[i][0] === get())); panel.append(row);
+  };
+  slider('DEPTH OF FIELD', 0, 2, 0.05, () => focusSet.dofAmt, (v) => { focusSet.dofAmt = v; }, (v) => Math.round(v * 100) + '%');
+  slider('IN-FOCUS BAND', 0.05, 0.6, 0.01, () => focusSet.dofBand, (v) => { focusSet.dofBand = v; }, (v) => '±' + Math.round(v * 100) + '%');
+  choice('DEPTH OF FIELD ON:', [['out', 'PEEKED OUT'], ['peek', 'ANY PEEK'], ['cover', 'IN COVER'], ['off', 'OFF']], () => focusSet.dofWhen, (v) => { focusSet.dofWhen = v; });
+  slider('TUNNEL', 0, 10, 0.5, () => focusSet.tunAmt, (v) => { focusSet.tunAmt = v; }, (v) => v.toFixed(1));
+  choice('TUNNEL ON:', [['fight', 'PEEK FIGHT'], ['peek', 'PEEKED OUT'], ['always-fight', 'ANY FIGHT'], ['off', 'OFF']], () => focusSet.tunWhen, (v) => { focusSet.tunWhen = v; });
+  slider('GUNFIGHT LASTS', 0.4, 4, 0.1, () => focusSet.fightWin, (v) => { focusSet.fightWin = v; explain(); }, (v) => v.toFixed(1) + ' s');
+  explain();
   const bh = document.createElement('h2'); bh.textContent = 'BOT'; bh.style.marginTop = '14px';
   const brow = document.createElement('div'); brow.className = 'row';
   for (const d of Object.keys(DIFFICULTY) as Difficulty[]) { const b = document.createElement('button'); b.textContent = DIFFICULTY[d].label; b.className = 'diff'; b.dataset.d = d; b.addEventListener('click', () => setDiff(d)); brow.append(b); }
@@ -568,10 +603,15 @@ function frame(now: number) {
   // focus: depth of field when fully peeked out, tunnel focus on top once it's a gunfight
   {
     sinceFire += dt;
-    const out = started && player.mode === 'cover' && !player.looking && (player.peekSide !== 0 || player.rise > 0.5) && player.exposed > 0.85;
-    const fight = out && (sinceFire < 1.2 || bot.sinceShot < 1.2);
+    const F = focusSet, cover = started && player.mode === 'cover';
+    const fullOut = cover && !player.looking && (player.peekSide !== 0 || player.rise > 0.5) && player.exposed > 0.85;
+    const anyPeek = cover && (player.peekLock !== 0 || player.lookTimer > 0 || player.rise > 0.3);
+    const fight = sinceFire < F.fightWin || bot.sinceShot < F.fightWin;
+    const dofOn = F.dofWhen === 'out' ? fullOut : F.dofWhen === 'peek' ? anyPeek : F.dofWhen === 'cover' ? cover : false;
+    const tunOn = F.tunWhen === 'fight' ? fullOut && fight : F.tunWhen === 'peek' ? fullOut : F.tunWhen === 'always-fight' ? started && round === 'live' && fight : false;
     const ease = (v: number, t: number, r: number) => v + (t - v) * Math.min(1, dt * r);
-    dof.amount = ease(dof.amount, out ? 1 : 0, 6); dof.tunnel = ease(dof.tunnel, fight ? 1 : 0, 5);
+    dof.amount = ease(dof.amount, dofOn ? 1 : 0, 6); dof.tunnel = ease(dof.tunnel, tunOn ? 1 : 0, 5);
+    dof.dofStrength = F.dofAmt; dof.dofBand = F.dofBand; dof.tunnelStrength = F.tunAmt;
     dof.focus = Math.max(4, camera.position.distanceTo(bot.group.position) * 1.0);
   }
   puffs.update(dt);
