@@ -36,10 +36,30 @@ function reach(upper: THREE.Bone, fore: THREE.Bone, hand: THREE.Bone, target: TH
 /** Damped spring on a loose-fabric bone: the tail lags, swings and settles; animations never key these bones. */
 class Spring {
   private tail = new THREE.Vector3(); private prev = new THREE.Vector3(); private init = false;
-  constructor(public bone: THREE.Bone, private tip: THREE.Object3D, private rest: THREE.Quaternion) {}
+  /** gear (pod pack, pods) is heavier than cloth: its own feel, and the pack also bounces up and down */
+  private tune = { stiff: 1, damp: 1, max: 0.85, bounce: false };
+  restPos = new THREE.Vector3(); private bo = 0; private bv = 0; private lastY = NaN; private lastVy = 0;
+  constructor(public bone: THREE.Bone, private tip: THREE.Object3D, public rest: THREE.Quaternion) {
+    this.restPos.copy(bone.position);
+    if (/^spr_Pack/.test(bone.name)) this.tune = { stiff: 1.6, damp: 0.55, max: 0.4, bounce: true };
+    else if (/^spr_Pod/.test(bone.name)) this.tune = { stiff: 1.3, damp: 0.45, max: 0.3, bounce: false };
+  }
   step(dt: number, stiff: number, damp: number, grav: number) {
     const b = this.bone;
-    b.quaternion.copy(this.rest); b.updateMatrixWorld(true);
+    stiff *= this.tune.stiff; damp *= this.tune.damp;
+    b.quaternion.copy(this.rest); b.position.copy(this.restPos); b.updateMatrixWorld(true);
+    if (this.tune.bounce && dt > 0) {
+      // vertical bounce: the pack lags the hips' up-down motion on a stiff spring (a few cm at most)
+      const y = b.getWorldPosition(new THREE.Vector3()).y;
+      const vy = Number.isNaN(this.lastY) ? 0 : (y - this.lastY) / dt; this.lastY = y;
+      const acc = (vy - this.lastVy) / dt; this.lastVy = vy;
+      this.bv += (-380 * this.bo - 14 * this.bv - Math.max(-60, Math.min(60, acc))) * dt;
+      this.bo = Math.max(-0.035, Math.min(0.035, this.bo + this.bv * dt));
+      if (b.parent) {
+        const w = b.getWorldPosition(new THREE.Vector3()); w.y += this.bo;
+        b.position.copy(b.parent.worldToLocal(w)); b.updateMatrixWorld(true);
+      }
+    }
     const head = b.getWorldPosition(new THREE.Vector3()), restTail = this.tip.getWorldPosition(new THREE.Vector3());
     const L = head.distanceTo(restTail); if (L < 1e-5) return;
     if (!this.init || this.tail.distanceTo(restTail) > L * 6) { this.tail.copy(restTail); this.prev.copy(restTail); this.init = true; }
@@ -50,7 +70,7 @@ class Spring {
     // keep the length; don't let the cloth fold through the body
     const restDir = restTail.clone().sub(head).normalize();
     let cur = this.tail.clone().sub(head).normalize();
-    const ang = restDir.angleTo(cur), MAX = 0.85;
+    const ang = restDir.angleTo(cur), MAX = this.tune.max;
     if (ang > MAX) cur = restDir.clone().lerp(cur, MAX / ang).normalize();
     this.tail.copy(head).addScaledVector(cur, L);
     aimBone(b, restTail, this.tail);
@@ -71,6 +91,10 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
 export type BotMoves = Record<BotState, { clip: string; speed: number }>;
 /** peeks to her left play the right-side moves mirrored (marker switches hands, like first person) */
 export const BOT_MIRROR_KEY = 'pxb.botmirror.v1';
+/** where the pod pack sits on her (its bone's rest, in hips space) and its size; set in Bot Setup */
+export const BOT_PACK_KEY = 'pxb.botpack.v1';
+export type PackFit = { p: number[]; q: number[]; s: number };
+export function loadPackFit(): PackFit | null { try { return JSON.parse(localStorage.getItem(BOT_PACK_KEY) || 'null'); } catch { return null; } }
 export function loadAutoMirror(): boolean { try { return localStorage.getItem(BOT_MIRROR_KEY) !== 'off'; } catch { return true; } }
 export function saveAutoMirror(on: boolean) { try { localStorage.setItem(BOT_MIRROR_KEY, on ? 'on' : 'off'); } catch { /* ignore */ } }
 export function loadBotMoves(): BotMoves {
@@ -206,6 +230,7 @@ export class BotBody {
       }
       if (bn.isBone && /Hand(Thumb|Index|Middle|Ring|Pinky)[123]$/.test(bn.name)) (/LeftHand/.test(bn.name) ? this.fingersL : this.fingersR).push(bn);
     });
+    this.applyPackFit(loadPackFit());
     this.gripSet = loadGripSet();
     this.setGrip(this.gripFor('idle'), true);
     this.play('idle', 0);
@@ -290,7 +315,33 @@ export class BotBody {
     else this.goal = cloneGrip(g);
   }
   /** pick up saved grip settings (e.g. saved in Bot Setup in another tab) */
-  reloadGrips() { this.gripSet = loadGripSet(); this.setGrip(this.gripFor(this.currentClip())); }
+  reloadGrips() { this.gripSet = loadGripSet(); this.setGrip(this.gripFor(this.currentClip())); this.applyPackFit(loadPackFit()); }
+  /** the pod pack's spring bone (the pods hang off it) */
+  get pack() { return this.springs.find((sp) => sp.bone.name === 'spr_Pack') ?? null; }
+  private packDefault: PackFit | null = null;
+  /** place the pack: rest position/rotation in hips space and size. null = as built */
+  applyPackFit(f: PackFit | null) {
+    const sp = this.pack; if (!sp) return;
+    if (!this.packDefault) this.packDefault = { p: sp.restPos.toArray(), q: sp.rest.toArray(), s: 1 };
+    const g = f ?? this.packDefault;
+    sp.restPos.fromArray(g.p); sp.rest.fromArray(g.q); sp.bone.scale.setScalar(g.s);
+    sp.bone.position.copy(sp.restPos); sp.bone.quaternion.copy(sp.rest);
+  }
+  packFit(): PackFit { const sp = this.pack!; return { p: sp.restPos.toArray(), q: sp.rest.toArray(), s: sp.bone.scale.x }; }
+  /** where the pack sits right now, as built (without its swing) */
+  packRestWorld(pos: THREE.Vector3, quat: THREE.Quaternion) {
+    const sp = this.pack; if (!sp || !sp.bone.parent) return false;
+    const m = new THREE.Matrix4().compose(sp.restPos, sp.rest, new THREE.Vector3(1, 1, 1)).premultiply(sp.bone.parent.matrixWorld);
+    m.decompose(pos, quat, new THREE.Vector3()); return true;
+  }
+  /** drag the pack: put its rest where this world transform is */
+  packMoved(pos: THREE.Vector3, quat: THREE.Quaternion) {
+    const sp = this.pack; if (!sp || !sp.bone.parent) return;
+    sp.bone.parent.updateMatrixWorld(true);
+    const inv = sp.bone.parent.matrixWorld.clone().invert();
+    const m = new THREE.Matrix4().compose(pos, quat, new THREE.Vector3(1, 1, 1)).premultiply(inv);
+    const s = new THREE.Vector3(); m.decompose(sp.restPos, sp.rest, s);
+  }
   /** editor: stop easing toward the saved grip so live edits stick */
   hold() { this.goal = null; }
   /** copy of the live grip, for saving */

@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -81,7 +81,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   anchorBtns.R.onclick = () => body!.swapAnchor('R'); anchorBtns.L.onclick = () => body!.swapAnchor('L');
   // handles
   const trow = el('div', { className: 'row2' });
-  type Edit = 'gun' | 'R' | 'L' | 'bone';
+  type Edit = 'gun' | 'R' | 'L' | 'bone' | 'pack';
   let editing: Edit | null = null;
   const proxy = { R: new THREE.Object3D(), L: new THREE.Object3D() }; scene.add(proxy.R, proxy.L);
   const editBtns = {} as Record<Edit, HTMLButtonElement>;
@@ -100,6 +100,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   gizmo.addEventListener('objectChange', () => {
     if (editing === 'gun') body!.markerMoved(spotsBefore);
     else if (editing === 'bone') body!.boneRotated(boneSel.value, bproxy.quaternion);
+    else if (editing === 'pack') body!.packMoved(pproxy.position, pproxy.quaternion);
     else if (editing) body!.handMoved(editing, proxy[editing].position, proxy[editing].quaternion);
   });
   // body bones: pick one, then POSE BONE to rotate it (e.g. lift the chin toward where she's shooting)
@@ -120,6 +121,22 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   el('button', { textContent: 'RESET BONE', onclick: () => body!.resetBone(boneSel.value) }, brow2);
   el('button', { textContent: 'RESET ALL', onclick: () => body!.resetBone(null) }, brow2);
   boneSel.onchange = () => { if (editing === 'bone') { const bn = body!.poseBones[boneSel.value]; orbit.target.copy(bn.getWorldPosition(new THREE.Vector3())); orbit.update(); } };
+  // gear: where the pod pack sits on her
+  const packRow = el('div', { className: 'move' });
+  el('div', { className: 'lbl', textContent: 'POD PACK' }, packRow);
+  const pproxy = new THREE.Object3D(); scene.add(pproxy);
+  const packRow2 = el('div', { className: 'row2' }, packRow);
+  editBtns.pack = el('button', { textContent: 'MOVE PACK', onclick: () => {
+    editing = editing === 'pack' ? null : 'pack';
+    for (const [kk, bt] of Object.entries(editBtns)) bt.classList.toggle('on', kk === editing);
+    if (!editing) { gizmo.detach(); return; }
+    body!.packRestWorld(pproxy.position, pproxy.quaternion);
+    gizmo.attach(pproxy); orbit.target.copy(pproxy.position); orbit.update();
+  } }, packRow2);
+  const psize = el('input', { type: 'range', min: '0.5', max: '1.6', step: '0.02', value: String(body.pack ? body.pack.bone.scale.x : 1) }, packRow);
+  psize.oninput = () => { const f = body!.packFit(); f.s = +psize.value; body!.applyPackFit(f); };
+  el('button', { textContent: 'SAVE PACK', onclick: (e: MouseEvent) => { try { localStorage.setItem(BOT_PACK_KEY, JSON.stringify(body!.packFit())); } catch { /* ignore */ } flash(e.target as HTMLButtonElement, 'SAVED'); } }, packRow2);
+  el('button', { textContent: 'RESET PACK', onclick: () => { try { localStorage.removeItem(BOT_PACK_KEY); } catch { /* ignore */ } body!.applyPackFit(null); psize.value = '1'; body!.packRestWorld(pproxy.position, pproxy.quaternion); } }, packRow2);
   const grow = el('div', { className: 'row2' });
   const modeBtn = el('button', { textContent: 'MOVE' }, grow);
   const pauseBtn = el('button', { textContent: 'PAUSE' }, grow);
@@ -199,6 +216,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     otherBtn.textContent = (g.anchor === 'R' ? 'LEFT' : 'RIGHT') + ' HAND ON MARKER: ' + (g.other.on ? 'ON' : 'OFF'); otherBtn.classList.toggle('on', g.other.on);
     for (const sl of sliders) { const v = sl.get(); if (document.activeElement !== sl.r) sl.r.value = String(v); sl.v.textContent = v.toFixed(2); }
     for (const sd of ['R', 'L'] as const) if (!(dragging && editing === sd)) { body.hand[sd].getWorldPosition(proxy[sd].position); body.hand[sd].getWorldQuaternion(proxy[sd].quaternion); }
+    if (!(dragging && editing === 'pack')) body.packRestWorld(pproxy.position, pproxy.quaternion);
     if (!(dragging && editing === 'bone')) { const bn = body.poseBones[boneSel.value]; if (bn) { bn.getWorldPosition(bproxy.position); bn.getWorldQuaternion(bproxy.quaternion); } }
   };
 
