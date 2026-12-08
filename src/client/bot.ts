@@ -185,7 +185,13 @@ export class BotBody {
   }
 
   /** lean: -1..1 in world terms along `side` (unit, horizontal): tilt the upper body out past the edge */
+  /** bones changed after the mixer this frame, with their clip values, so the next frame starts clean
+   *  (clips that don't key a bone leave our changes in place, and they would pile up) */
+  private touched = new Map<THREE.Object3D, THREE.Quaternion>();
+  private touch(b: THREE.Object3D) { if (!this.touched.has(b)) this.touched.set(b, b.quaternion.clone()); }
   update(dt: number, flinch: number, flash: number, lean = 0, side?: THREE.Vector3) {
+    for (const [b, q] of this.touched) b.quaternion.copy(q);
+    this.touched.clear();
     this.mixer.update(dt);
     if (side && Math.abs(lean) > 0.001) {
       const up = new THREE.Vector3(0, 1, 0), axis = new THREE.Vector3().crossVectors(up, side).normalize();
@@ -193,6 +199,7 @@ export class BotBody {
       const share = [0.35, 0.35, 0.3, -0.25];
       this.root.updateMatrixWorld(true);
       this.spines.forEach((b, i) => {
+        this.touch(b);
         const qw = new THREE.Quaternion().setFromAxisAngle(axis, lean * 0.8 * share[i]);
         const bw = b.getWorldQuaternion(new THREE.Quaternion());
         const pw = b.parent!.getWorldQuaternion(new THREE.Quaternion()).invert();
@@ -207,6 +214,7 @@ export class BotBody {
       const side = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld); // her left
       for (const sd of ['L'] as const) { // the right hand holds the marker; only the left reaches
         const S = 'Left', tgt = this.targets[sd];
+        this.touch(this.arm.LeftArm); this.touch(this.arm.LeftForeArm); this.touch(this.arm.LeftHand);
         const pole = a[S + 'ForeArm'].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, -0.35, 0)).addScaledVector(side, 0.25);
         reach(a[S + 'Arm'], a[S + 'ForeArm'], a[S + 'Hand'], tgt.getWorldPosition(new THREE.Vector3()), pole, w);
         const cur = a[S + 'Hand'].getWorldQuaternion(new THREE.Quaternion()).slerp(tgt.getWorldQuaternion(new THREE.Quaternion()), w);
@@ -218,9 +226,10 @@ export class BotBody {
     const curlE = new THREE.Euler();
     for (const [list, amt, sgn] of [[this.fingersR, this.curl.R, 1], [this.fingersL, this.curl.L, -1]] as const) {
       if (!amt) continue;
-      for (const f of list) { const thumb = /Thumb/.test(f.name); curlE.set(0, 0, sgn * amt * (thumb ? 0.5 : 1.3)); f.quaternion.multiply(new THREE.Quaternion().setFromEuler(curlE)); }
+      for (const f of list) { this.touch(f); const thumb = /Thumb/.test(f.name); curlE.set(0, 0, sgn * amt * (thumb ? 0.5 : 1.3)); f.quaternion.multiply(new THREE.Quaternion().setFromEuler(curlE)); }
     }
     // a quick flinch on top of whatever is playing
+    if (this.spine && flinch > 0) this.touch(this.spine);
     if (this.spine && flinch > 0) this.spine.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-flinch * 0.35, 0, 0)));
     for (const m of this.mats) m.emissive.setRGB(flash, flash * 0.3, flash * 0.6);
     // loose fabric last, after everything that moves the body
