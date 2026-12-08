@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, loadBotMoves, saveGripSet, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, loadBotMoves, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -41,17 +41,22 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   let kit: Kit = loadKit(); applyKit(g.scene, kit);
   const clips = body.clipNames();
   info.textContent = `${clips.length} clips`;
-  const nice = (c: string) => c.replace(/^m_/, '★ ').replace(/_/g, ' ').toUpperCase();
+  const nice = (c: string) => (c.endsWith('~M') ? '⇋ ' : '') + c.replace(/~M$/, '').replace(/^m_/, '★ ').replace(/_/g, ' ').toUpperCase();
 
   // ---- MOVES: which clip the bot plays for each thing she does ----
   heading('BOT MOVES');
   el('div', { className: 'hint', textContent: 'Pick the clip for each move. ★ = your custom clips. Saved moves apply in the game after a refresh.' });
   const moves = loadBotMoves();
+  let autoMirror = loadAutoMirror();
+  const amBtn = el('button', {});
+  const showAm = () => { amBtn.textContent = 'AUTO-MIRROR HER LEFT SIDE: ' + (autoMirror ? 'ON' : 'OFF'); amBtn.classList.toggle('on', autoMirror); };
+  amBtn.onclick = () => { autoMirror = !autoMirror; saveAutoMirror(autoMirror); showAm(); }; showAm();
+  el('div', { className: 'hint', textContent: 'ON: peeking out to her left plays the right-side moves mirrored, so the marker switches to her left hand. ⇋ = mirrored clip.' });
   for (const k of Object.keys(BOT_STATES) as BotState[]) {
     const box = el('div', { className: 'move' });
     el('div', { className: 'lbl', textContent: BOT_STATES[k].label }, box);
     const sel = el('select', {}, box);
-    for (const c of clips) el('option', { value: c, textContent: nice(c), selected: c === moves[k].clip }, sel);
+    for (const c of [...clips, ...clips.map((x) => x + '~M')]) el('option', { value: c, textContent: nice(c), selected: c === moves[k].clip }, sel);
     const sp = el('input', { type: 'range', min: '0.3', max: '2', step: '0.05', value: String(moves[k].speed) }, box);
     const spv = el('span', { className: 'val', textContent: moves[k].speed.toFixed(2) + '×' }, box);
     const prev = () => { body!.play(moves[k].clip, 0.15, moves[k].speed, k === 'death'); };
@@ -175,8 +180,12 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   heading('ALL CLIPS');
   el('div', { className: 'hint', textContent: '● = has its own grip settings' });
   const clipBtns = new Map<string, HTMLButtonElement>();
-  for (const c of clips) clipBtns.set(c, el('button', { textContent: nice(c), onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) }));
-  setInterval(() => { for (const [c, b] of clipBtns) b.textContent = (body!.hasOwnGrip(c) ? '● ' : '') + nice(c); }, 500);
+  for (const c of clips) {
+    const row = el('div', { className: 'row2' });
+    clipBtns.set(c, el('button', { style: 'flex: 1 1 70%; text-align: left', onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) }, row));
+    clipBtns.set(c + '~M', el('button', { style: 'flex: 0 0 64px', title: 'play mirrored', onclick: () => body!.play(c + '~M', 0.2, 1, /death/.test(c)) }, row));
+  }
+  setInterval(() => { for (const [c, b] of clipBtns) b.textContent = (body!.hasOwnGrip(c) ? '● ' : '') + (c.endsWith('~M') ? '⇋' : nice(c)); }, 500);
   body.play(moves.aim.clip, 0, moves.aim.speed);
 
   (window as unknown as { __an: unknown }).__an = { play: (n: string) => body!.play(n), clips, camera, orbit, body, gizmo, kit: (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); } };

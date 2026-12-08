@@ -67,12 +67,21 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   death: { label: 'HIT / ELIMINATED', clip: 'death_from_the_front', speed: 1 },
 };
 export type BotMoves = Record<BotState, { clip: string; speed: number }>;
+/** peeks to her left play the right-side moves mirrored (marker switches hands, like first person) */
+export const BOT_MIRROR_KEY = 'pxb.botmirror.v1';
+export function loadAutoMirror(): boolean { try { return localStorage.getItem(BOT_MIRROR_KEY) !== 'off'; } catch { return true; } }
+export function saveAutoMirror(on: boolean) { try { localStorage.setItem(BOT_MIRROR_KEY, on ? 'on' : 'off'); } catch { /* ignore */ } }
 export function loadBotMoves(): BotMoves {
   const d = Object.fromEntries(Object.entries(BOT_STATES).map(([k, v]) => [k, { clip: v.clip, speed: v.speed }])) as BotMoves;
   try { const s = localStorage.getItem(BOT_MOVES_KEY); if (s) Object.assign(d, JSON.parse(s)); } catch { /* storage unavailable */ }
   return d;
 }
 type PQ = { pos: number[]; quat: number[] };
+const MIRROR_SUFFIX = '~M';
+const counterpart = (n: string) => (/Left/.test(n) ? n.replace('Left', 'Right') : /Right/.test(n) ? n.replace('Right', 'Left') : n);
+/** rotation matrix of a quaternion */
+const RM = (q: THREE.Quaternion) => new THREE.Matrix4().makeRotationFromQuaternion(q);
+const toQ = (m: THREE.Matrix4) => new THREE.Quaternion().setFromRotationMatrix(m);
 /**
  * Full grip settings for a clip:
  * - anchor: which hand the marker rides in
@@ -114,8 +123,26 @@ export class BotBody {
       const m = o as THREE.Mesh;
       if (m.isMesh) { m.frustumCulled = false; m.castShadow = true; const mat = (m.material as THREE.MeshStandardMaterial).clone(); m.material = mat; this.mats.push(mat); }
     });
+    // mirror data from the rest pose: for every bone, the reflection that maps its counterpart's frame onto it
+    {
+      char.updateMatrixWorld(true);
+      const ci = char.matrixWorld.clone().invert(), Mx = new THREE.Matrix4().makeScale(-1, 1, 1);
+      const rot: Record<string, THREE.Matrix4> = {}; const pos: Record<string, THREE.Vector3> = {};
+      char.traverse((o) => { if ((o as THREE.Bone).isBone) { this.restLocal[o.name] = o.quaternion.clone(); const m = ci.clone().multiply(o.matrixWorld); const p = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(p, q, new THREE.Vector3()); rot[o.name] = RM(q); pos[o.name] = p; this.boneParent[o.name] = o.parent?.name ?? ''; } });
+      for (const n of Object.keys(rot)) { const c = counterpart(n); if (rot[c]) this.S[n] = Mx.clone().multiply(rot[c]).invert().multiply(rot[n]); }
+      // how symmetric the rig is: worst mismatch between a bone and its mirrored counterpart (metres)
+      let err = 0; for (const n of Object.keys(pos)) { const c = counterpart(n); if (pos[c]) err = Math.max(err, pos[n].distanceTo(pos[c].clone().multiply(new THREE.Vector3(-1, 1, 1)))); }
+      this.mirrorErr = err;
+      const arm = char.getObjectByName('mixamorigHips')?.parent;
+      if (arm) {
+        arm.updateMatrixWorld(true); this.armSpace = ci.clone().multiply(arm.matrixWorld);
+        // the hips' parent isn't a bone: its "mirror" is the reflection seen from the armature's frame
+        const aq = new THREE.Quaternion(); this.armSpace.decompose(new THREE.Vector3(), aq, new THREE.Vector3()); const A = RM(aq);
+        this.S[arm.name] = A.clone().invert().multiply(Mx).multiply(A);
+      }
+    }
     this.mixer = new THREE.AnimationMixer(char);
-    for (const c of gltf.animations) this.actions.set(c.name, this.mixer.clipAction(c));
+    for (const c of gltf.animations) { this.clips.set(c.name, c); this.actions.set(c.name, this.mixer.clipAction(c)); }
     for (const n of ['death_from_the_front', 'death_from_front_headshot', 'death_from_the_back']) {
       const a = this.actions.get(n); if (a) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
     }
@@ -170,6 +197,13 @@ export class BotBody {
   targets = {} as Record<'R' | 'L', THREE.Object3D>;
   gripPts!: Record<'R' | 'L', THREE.Vector3>;
   hand!: Record<'R' | 'L', THREE.Bone>;
+  /** per bone: (Mx · counterpart frame)^-1 · own frame, from the rest pose */
+  S: Record<string, THREE.Matrix4> = {};
+  mirrorErr = 0;
+  private boneParent: Record<string, string> = {};
+  private restLocal: Record<string, THREE.Quaternion> = {};
+  private armSpace = new THREE.Matrix4();
+  private clips = new Map<string, THREE.AnimationClip>();
   poseBones: Record<string, THREE.Bone> = {};
   /** each posable bone's local rotation from the clip this frame (before offsets) */
   private clipLocal: Record<string, THREE.Quaternion> = {};
@@ -187,11 +221,48 @@ export class BotBody {
   private springs: Spring[] = [];
   private fingersL: THREE.Bone[] = []; private fingersR: THREE.Bone[] = [];
   currentClip() { return this.cur?.getClip().name ?? ''; }
-  clipNames() { return [...this.actions.keys()]; }
+  clipNames() { return [...this.clips.keys()].filter((n) => !this.isMirror(n)); }
   hasOwnGrip(clip: string) { return !!this.gripSet.clips[clip]; }
+  /** ready a mirrored clip so it can be played */
+  ensureClip(name: string) { if (this.isMirror(name) && !this.actions.has(name)) this.mirrorClip(this.mirrorName(name)); }
 
-  /** the grip in force for a clip: its own settings, else the all-clips grip, else automatic */
-  gripFor(clip: string): BotGrip { return cloneGrip(this.gripSet.clips[clip] ?? this.gripSet.all ?? this.auto); }
+  /** the grip in force for a clip: its own settings; a mirrored clip mirrors its source's grip; else the default, else automatic */
+  gripFor(clip: string): BotGrip {
+    const own = this.gripSet.clips[clip]; if (own) return cloneGrip(own);
+    if (this.isMirror(clip)) return this.mirrorGrip(this.gripFor(this.mirrorName(clip)));
+    return cloneGrip(this.gripSet.all ?? this.auto);
+  }
+  /** the same grip on the other side of her body (works with mirrored clips) */
+  mirrorGrip(g: BotGrip): BotGrip {
+    const S = (n: string) => this.S['mixamorig' + n] ?? new THREE.Matrix4();
+    const Mlat = new THREE.Matrix4().makeScale(-1, 1, 1); // the marker's own left/right
+    const handS = { R: S('RightHand'), L: S('LeftHand') }, Sc = S('Spine2');
+    const mat = (x: PQ) => new THREE.Matrix4().compose(new THREE.Vector3().fromArray(x.pos), new THREE.Quaternion().fromArray(x.quat), new THREE.Vector3(1, 1, 1));
+    const pq = (m: THREE.Matrix4): PQ => { const p = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(p, q, new THREE.Vector3()); return { pos: p.toArray(), quat: q.toArray() }; };
+    const other = (sd: 'R' | 'L') => (sd === 'R' ? 'L' : 'R') as 'R' | 'L';
+    const A2 = other(g.anchor);
+    const out: BotGrip = cloneGrip(g);
+    out.anchor = A2;
+    // marker in the new anchor hand: S^-1 · T · Mlat
+    out.gun = pq(handS[A2].clone().invert().multiply(mat(g.gun)).multiply(Mlat));
+    for (const sd of ['R', 'L'] as const) {
+      const o = other(sd);
+      // hand spot on the marker: Mlat · t · S(hand)
+      out.target[o] = pq(Mlat.clone().multiply(mat(g.target[sd])).multiply(handS[o]));
+      // hand offset from the clip, in chest space: reflect with the chest's mirror
+      const d = mat(g.delta[sd]);
+      out.delta[o] = pq(Sc.clone().multiply(d).multiply(Sc));
+    }
+    out.curlR = g.curlL; out.curlL = g.curlR;
+    if (g.bones) {
+      out.bones = {};
+      for (const [n, q] of Object.entries(g.bones)) {
+        const c = counterpart(n), Sb = S(c);
+        out.bones[c] = toQ(Sb.clone().invert().multiply(RM(new THREE.Quaternion().fromArray(q))).multiply(Sb)).toArray();
+      }
+    }
+    return out;
+  }
   autoGrip(): BotGrip { return cloneGrip(this.auto); }
   /** switch to a grip: instant, or eased over a few frames (anchor changes are always instant) */
   setGrip(g: BotGrip, instant = false) {
@@ -297,7 +368,46 @@ export class BotBody {
   snapOther() { const o = this.g.anchor === 'R' ? 'L' : 'R'; this.g.target[o].pos = this.gripPts[o].toArray(); this.syncObjects(); this.goal = null; }
   resetHand(sd: 'R' | 'L') { this.g.delta[sd] = I_PQ(); this.syncObjects(); this.goal = null; }
 
+  /** A clip played on the other side: left and right bones swap and the body reflects across its middle. */
+  private mirrorClip(name: string): THREE.AnimationClip | null {
+    const src = this.clips.get(name); if (!src) return null;
+    const tracks: THREE.KeyframeTrack[] = [];
+    const I = new THREE.Matrix4();
+    // bones the clip doesn't key hold their rest pose: give them a constant track so the mirror covers every bone
+    const keyed = new Set(src.tracks.filter((t) => t.name.endsWith('.quaternion')).map((t) => t.name.slice(0, -'.quaternion'.length)));
+    const all = [...src.tracks];
+    for (const [n, q] of Object.entries(this.restLocal)) if (!keyed.has(n) && !/^spr_/.test(n)) all.push(new THREE.QuaternionKeyframeTrack(n + '.quaternion', [0], [q.x, q.y, q.z, q.w]));
+    for (const t of all) {
+      const dot = t.name.lastIndexOf('.'); const bone = t.name.slice(0, dot), prop = t.name.slice(dot + 1);
+      const dst = counterpart(bone);
+      if (prop === 'quaternion') {
+        // destination local = S(parent of dst)^-1 · source local · S(dst)
+        const Sc = this.S[dst] ?? I, Sp = this.S[this.boneParent[dst]] ?? I, Spi = Sp.clone().invert();
+        const v = t.values.slice() as Float32Array, q = new THREE.Quaternion();
+        for (let i = 0; i < v.length; i += 4) {
+          q.set(v[i], v[i + 1], v[i + 2], v[i + 3]);
+          const out = toQ(Spi.clone().multiply(RM(q)).multiply(Sc));
+          v[i] = out.x; v[i + 1] = out.y; v[i + 2] = out.z; v[i + 3] = out.w;
+        }
+        tracks.push(new THREE.QuaternionKeyframeTrack(dst + '.quaternion', t.times, v));
+      } else if (prop === 'position') {
+        // offsets live in the parent's frame: reflect them with the parent's mirror (S^-1 of the parent)
+        const Sp = this.S[this.boneParent[dst]] ?? I, Spi = Sp.clone().invert();
+        const v = t.values.slice() as Float32Array, p = new THREE.Vector3();
+        for (let i = 0; i < v.length; i += 3) { p.set(v[i], v[i + 1], v[i + 2]).applyMatrix4(Spi); v[i] = p.x; v[i + 1] = p.y; v[i + 2] = p.z; }
+        tracks.push(new THREE.VectorKeyframeTrack(dst + '.position', t.times, v));
+      } else if (prop === 'scale') {
+        tracks.push(new THREE.VectorKeyframeTrack(dst + '.scale', t.times, t.values.slice()));
+      }
+    }
+    const c = new THREE.AnimationClip(name + MIRROR_SUFFIX, src.duration, tracks);
+    this.clips.set(c.name, c); this.actions.set(c.name, this.mixer.clipAction(c));
+    return c;
+  }
+  isMirror(name: string) { return name.endsWith(MIRROR_SUFFIX); }
+  mirrorName(name: string) { return this.isMirror(name) ? name.slice(0, -MIRROR_SUFFIX.length) : name + MIRROR_SUFFIX; }
   play(name: string, fade = 0.2, speed = 1, once = false) {
+    if (this.isMirror(name) && !this.actions.has(name)) this.mirrorClip(this.mirrorName(name));
     const a = this.actions.get(name); if (!a) return;
     a.timeScale = speed;
     if (once) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
@@ -422,6 +532,7 @@ export class PeekBot implements HitTarget {
   private char: BotBody | null = null;
   /** which clip plays for each thing she does (set in the clip viewer) */
   moves = loadBotMoves();
+  autoMirror = loadAutoMirror();
   /** what she wears: the other team's kit (set by the game) */
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
@@ -457,7 +568,13 @@ export class PeekBot implements HitTarget {
         const facingSign = Math.sign(faceZ - this.group.position.z) || 1;
         const dirX = Math.sign(this.target - this.offset) * facingSign;
         // tucked: rifle idle. Peeking: aim, a quick side-step to the edge, then lean the upper body out
-        const mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
+        // her left side: with auto-mirror, the right-side moves play mirrored (marker in the other hand)
+        const herLeft = Math.sign(this.target || this.offset) * facingSign > 0;
+        let mv: { clip: string; speed: number };
+        if (this.autoMirror && (this.out || moving) && herLeft) {
+          const base = this.moves[this.out ? 'aim' : 'strafeR'];
+          mv = { clip: base.clip.endsWith('~M') ? base.clip.slice(0, -2) : base.clip + '~M', speed: base.speed };
+        } else mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
         this.char.play(mv.clip, 0.12, mv.speed);
       }
       this.lean += ((this.out && this.dead <= 0 ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
