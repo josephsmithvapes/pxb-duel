@@ -44,34 +44,51 @@ const hitsEl = $('hits'), accEl = $('acc'), accBar = $('accBar'), fpsEl = $('fps
 const stanceChips = Array.from(document.querySelectorAll<HTMLElement>('#stanceBar div'));
 const mountBtn = $('mount'), mountTxt = $('mountTxt'), coverHint = $('coverHint');
 const gauge = $('gauge') as HTMLCanvasElement, g2 = gauge.getContext('2d')!;
-/** Top-down cover gauge, as seen from where you're looking: bunker, your body, your head, exposure. */
+/**
+ * Cover zones: a small icon of the bunker you're on, split into four zones with gaps —
+ * left edge, right edge, top, and bottom (step off). The zone you push toward lights up.
+ */
+function bunkerPath(kind: string, x: number, y: number, w: number, h: number) {
+  g2.beginPath();
+  if (kind === 'temple') { g2.moveTo(x + w * 0.18, y); g2.lineTo(x + w * 0.82, y); g2.lineTo(x + w, y + h); g2.lineTo(x, y + h); }
+  else if (kind === 'dorito') { g2.moveTo(x + w / 2, y); g2.lineTo(x + w, y + h); g2.lineTo(x, y + h); }
+  else if (kind === 'tube') { g2.ellipse(x + w / 2, y + h / 2, w / 2, h / 2, 0, 0, Math.PI * 2); }
+  else { const r = Math.min(w, h) * 0.18; g2.roundRect(x, y, w, h, r); }
+  g2.closePath();
+}
 function drawGauge() {
   const sp = player.spot;
   const on = player.mode === 'cover' && !!sp;
   gauge.classList.toggle('on', on);
   if (!on || !sp) return;
+  const kind = BUNKERS[sp.bunker].kind;
   const W = gauge.width, H = gauge.height;
   g2.clearRect(0, 0, W, H);
-  const rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
-  const flip = rx * sp.tx + rz * sp.tz >= 0 ? 1 : -1; // draw left/right as you see it
-  const span = Math.max(1.6, (sp.uMax - sp.uMin) + 1.4);
-  const k = (W - 20) / span, cx = W / 2 - ((sp.uMax + sp.uMin) / 2) * k * flip;
-  const X = (u: number) => cx + u * k * flip;
-  // bunker
-  g2.fillStyle = 'rgba(236,232,225,0.85)';
-  const x0 = Math.min(X(sp.uMin), X(sp.uMax)), x1 = Math.max(X(sp.uMin), X(sp.uMax));
-  g2.fillRect(x0, 8, x1 - x0, 14);
-  // body and head
-  const ex = player.exposed;
-  const col = ex > 0.05 ? `rgb(255,${Math.round(180 - 110 * ex)},${Math.round(150 - 80 * ex)})` : '#3fe0c5';
-  const bx = X(player.lateral), hx = X(player.lateral + player.head);
-  g2.fillStyle = '#0f1923cc'; g2.beginPath(); g2.arc(bx, 38, 11, 0, Math.PI * 2); g2.fill();
-  g2.strokeStyle = '#3fe0c5'; g2.lineWidth = 2; g2.stroke();
-  g2.strokeStyle = col; g2.lineWidth = 3; g2.beginPath(); g2.moveTo(bx, 38); g2.lineTo(hx, 30 - player.rise * 20); g2.stroke();
-  g2.fillStyle = col; g2.beginPath(); g2.arc(hx, 30 - player.rise * 20, 5.5, 0, Math.PI * 2); g2.fill();
-  // exposure bar
-  g2.fillStyle = 'rgba(236,232,225,0.2)'; g2.fillRect(10, H - 6, W - 20, 3);
-  g2.fillStyle = col; g2.fillRect(10, H - 6, (W - 20) * ex, 3);
+  // icon size per bunker shape
+  const iw = kind === 'brick' ? 92 : kind === 'tube' ? 40 : 54, ih = kind === 'brick' ? 34 : kind === 'tube' ? 40 : 48;
+  const x0 = (W - iw) / 2, y0 = (H - ih) / 2;
+  const gap = 3, topBand = ih * 0.3, botBand = ih * 0.22;
+  const active = player.rise > 0.3 || player.peekLock === 2 ? 'top'
+    : player.backHold > 0 ? 'bottom'
+    : player.peekLock === 1 || player.peekLock === -1 || player.lookTimer > 0 ? (player.lookCam > 0 ? 'right' : 'left') : '';
+  const zones: [string, number, number, number, number, number, number][] = [
+    // name, clip x, y, w, h, explode dx, dy
+    ['top', x0 - 4, y0 - 4, iw + 8, topBand + 4, 0, -gap],
+    ['left', x0 - 4, y0 + topBand, iw / 2 + 4, ih - topBand - botBand, -gap, 0],
+    ['right', x0 + iw / 2, y0 + topBand, iw / 2 + 4, ih - topBand - botBand, gap, 0],
+    ['bottom', x0 - 4, y0 + ih - botBand, iw + 8, botBand + 4, 0, gap],
+  ];
+  for (const [name, cx, cy, cw, ch, dx, dy] of zones) {
+    const avail = name !== 'top' || sp.topEye > 0;
+    const lit = name === active;
+    g2.save();
+    g2.beginPath(); g2.rect(cx + dx + (name === 'left' ? -gap / 2 : name === 'right' ? gap / 2 : 0), cy + dy + (name === 'top' ? -gap / 2 : name === 'bottom' ? gap / 2 : 0), cw - (name === 'left' || name === 'right' ? gap / 2 : 0), ch - (name === 'top' || name === 'bottom' ? gap / 2 : 0)); g2.clip();
+    bunkerPath(kind, x0 + dx, y0 + dy, iw, ih);
+    g2.fillStyle = lit ? (player.looking ? 'rgba(236,232,225,0.75)' : '#ece8e1') : avail ? 'rgba(160,168,176,0.45)' : 'rgba(120,128,136,0.15)';
+    g2.fill();
+    if (lit && !player.looking && player.exposed > 0.05) { g2.strokeStyle = '#ff4655'; g2.lineWidth = 2; g2.stroke(); }
+    g2.restore();
+  }
 }
 const crossParts = { l: document.querySelector<HTMLElement>('#cross .l')!, r: document.querySelector<HTMLElement>('#cross .r')!, t: document.querySelector<HTMLElement>('#cross .t')!, b: document.querySelector<HTMLElement>('#cross .b')! };
 const updateStats = () => {
@@ -269,13 +286,20 @@ function frame(now: number) {
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
   {
     const kind = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;
-    const action = player.mode !== 'cover' ? 'rest' : player.rise > 0.5 ? 'top' : player.peekSide > 0 ? 'peekR' : player.peekSide < 0 ? 'peekL' : 'rest';
-    vm.setPose(kind, action);
+    if (player.mode === 'cover' && player.looking) {
+      // quick look: blend look start -> look out as the head comes out
+      const S = player.lookCam > 0 ? 'R' : 'L';
+      const f = Math.min(1, Math.abs(player.head) / 0.34);
+      vm.setPose(kind, `look${S}in` as const, `look${S}out` as const, f);
+    } else {
+      const action = player.mode !== 'cover' ? 'rest' : player.rise > 0.5 ? 'top' : player.peekSide > 0 ? 'peekR' : player.peekSide < 0 ? 'peekL' : 'rest';
+      vm.setPose(kind, action);
+    }
   }
   vm.solveHands();
-  const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
+  const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.looking ? 'LOOK' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', c.dataset.s === 'PEEK' && state === 'PEEK' && !player.canFire); }
-  const hint = player.mode === 'cover' ? (!player.canFire ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'STICK ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'A / D PEEK · W TOP · HOLD S LEAVE') : '') : '';
+  const hint = player.mode === 'cover' ? (!player.canFire ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'TAP ◀ ▶ LOOK · HOLD ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'TAP A / D LOOK · HOLD A / D PEEK · W TOP · HOLD S LEAVE') : '') : '';
   coverHint.textContent = hint; coverHint.classList.toggle('on', !!hint);
   drawGauge();
   stanceTxt.textContent = player.stance === 'kneel' ? 'STAND' : 'KNEEL';

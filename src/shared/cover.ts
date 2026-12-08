@@ -66,6 +66,8 @@ export const COVER = {
   maxSpeed: 9, // m/s cap, so long bunkers get you to the edge quickly instead of a slow glide
   riseRate: 9,
   offSideDelay: 0.22, // hand switch before you can shoot out of your weak side
+  lookTap: 0.2, // release the stick within this long = quick look
+  lookHold: 0.3, // how long a tapped quick look stays out
 };
 
 /** Lateral target (m along the tangent) for a stick value -1..1, given the edges. */

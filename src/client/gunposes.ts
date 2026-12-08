@@ -4,8 +4,13 @@
 import * as THREE from 'three';
 import { solveLaunch } from './paint';
 
-export type PoseAction = 'rest' | 'peekR' | 'peekL' | 'top';
-export interface GunPose { pos: [number, number, number]; quat: [number, number, number, number] }
+export type PoseAction = 'rest' | 'peekR' | 'peekL' | 'top' | 'lookRin' | 'lookRout' | 'lookLin' | 'lookLout';
+export const LOOK_ACTIONS: PoseAction[] = ['lookRin', 'lookRout', 'lookLin', 'lookLout'];
+export interface GunPose {
+  pos: [number, number, number]; quat: [number, number, number, number];
+  /** left hand off the marker, in eye space (braced on the bunker) — used by the look poses */
+  hand?: import('./handrig').Anchor;
+}
 export type GunPoses = Record<string, GunPose>;
 
 export const POSE_KEY = 'pxb.gunposes.v1';
@@ -43,7 +48,7 @@ export function barrelLine(gun: THREE.Object3D, barrel: THREE.Mesh) {
  * (aimed at the crosshair CONVERGE m out, including the small lift for drop). Peeks start
  * from the old automatic cant: hopper tipped in toward the cover, marker pulled in.
  */
-export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THREE.Vector3): GunPoses {
+export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THREE.Vector3, leftGripQuat?: THREE.Quaternion): GunPoses {
   const base = { position: gun.position.clone(), quaternion: gun.quaternion.clone() };
   const { tip, back } = barrelLine(gun, barrel);
   const target = new THREE.Vector3(0, 0, -CONVERGE);
@@ -59,5 +64,17 @@ export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THR
   const mid = back.clone().lerp(tip, -0.35); // under the hopper
   const peekR = rotAbout(line, -0.42, mid, rest); peekR.position.x -= 0.05; peekR.position.z += 0.04;
   const peekL = rotAbout(line, 0.42, mid, rest); peekL.position.x -= 0.09; peekL.position.z += 0.04;
-  return { rest: toPose(rest), peekR: toPose(peekR), peekL: toPose(peekL), top: toPose(rest) };
+  // quick look: marker held low in the right hand, left hand flat on the bunker face
+  const low = rotAbout(new THREE.Vector3(1, 0, 0), -0.3, pivot, rest); low.position.y -= 0.035; low.position.z += 0.05; low.position.x += 0.03;
+  // palm turned from facing the front grip (+X) to facing the bunker face ahead (-Z), fingers up
+  const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, -1, 0)));
+  const hq = turn.multiply(leftGripQuat ? leftGripQuat.clone() : new THREE.Quaternion());
+  const handOn = (x: number): import('./handrig').Anchor =>
+    ({ pos: [x, -0.3, -0.36], quat: [hq.x, hq.y, hq.z, hq.w], curl: -25, index: -25, thumb: -10, on: true });
+  const look = (x: number) => ({ ...toPose(low), hand: handOn(x) });
+  return {
+    rest: toPose(rest), peekR: toPose(peekR), peekL: toPose(peekL), top: toPose(rest),
+    // the bunker edge sits 0.30 m to the side when tucked and just behind the eye when out
+    lookRin: look(-0.04), lookRout: look(-0.4), lookLin: look(0.04), lookLout: look(0.4),
+  };
 }

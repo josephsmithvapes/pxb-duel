@@ -70,7 +70,7 @@
   #coverHint { position: absolute; bottom: calc(max(14px, env(safe-area-inset-bottom)) + 28px); left: 50%; transform: translateX(-50%); font-size: 12px; font-weight: 700; letter-spacing: .16em; color: var(--bone); background: #0f192399; padding: 3px 10px; display: none; white-space: nowrap; }
   #coverHint.on { display: block; }
   body.touch #coverHint { bottom: auto; top: calc(max(10px, env(safe-area-inset-top)) + 92px); }
-  #gauge { position: absolute; left: 50%; top: calc(max(10px, env(safe-area-inset-top)) + 62px); transform: translateX(-50%); width: 165px; height: 48px; display: none; background: #0f192399; }
+  #gauge { position: absolute; left: 50%; top: calc(max(10px, env(safe-area-inset-top)) + 62px); transform: translateX(-50%); width: 130px; height: 78px; display: none; }
   #gauge.on { display: block; }
   body.touch #gauge { bottom: auto; top: calc(max(10px, env(safe-area-inset-top)) + 118px); }
   #stanceBar div.warn { background: var(--red); color: #fff; }
@@ -145,9 +145,9 @@
       <div class="score clip"><b id="acc">0%</b><span>ACCURACY</span><div class="bar"><i id="accBar"></i></div></div>
     </div>
     <div id="feed"></div>
-    <div id="stanceBar"><div data-s="MOVE" class="on">MOVE</div><div data-s="RUN">RUN</div><div data-s="COVER">COVER</div><div data-s="PEEK">PEEK</div><div data-s="TOP">TOP</div></div>
+    <div id="stanceBar"><div data-s="MOVE" class="on">MOVE</div><div data-s="RUN">RUN</div><div data-s="COVER">COVER</div><div data-s="LOOK">LOOK</div><div data-s="PEEK">PEEK</div><div data-s="TOP">TOP</div></div>
     <div id="coverHint"></div>
-    <canvas id="gauge" width="220" height="64"></canvas>
+    <canvas id="gauge" width="120" height="72"></canvas>
     <div id="fps"></div>
     <div id="escHint">ESC · MENU &amp; SETTINGS</div>
   </div>
@@ -180,7 +180,7 @@
         <p><span class="k">LEFT THUMB</span>Move · push to edge to sprint</p>
         <p><span class="k">RIGHT SIDE</span>Drag to look</p>
         <p><span class="k">MOUNT</span>Aim at a bunker, tap to run into it</p>
-        <p><span class="k">IN COVER</span>Stick ◀ ▶ peek · ▲ over top · hold ▼ leave</p></div>
+        <p><span class="k">IN COVER</span>Tap ◀ ▶ quick look · hold ◀ ▶ peek &amp; shoot · ▲ over top · hold ▼ leave</p></div>
       <div class="card clip"><h3>KEYBOARD</h3>
         <p><span class="k">WASD</span>Move · <span class="k">SHIFT</span>Sprint</p>
         <p><span class="k">SPACE</span>Mount · <span class="k">A / D</span>Peek in cover</p>

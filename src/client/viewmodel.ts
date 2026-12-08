@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
-import { HandRig, loadSavedAnchors, type Anchors } from './handrig';
+import { HandRig, loadSavedAnchors, blendAnchor, type Anchors, type Anchor } from './handrig';
 import { defaultPoses, loadSavedPoses, poseFor, type GunPoses, type PoseAction } from './gunposes';
 
 export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number; tilt: number }
@@ -71,21 +71,36 @@ export class Viewmodel {
   private afterPose = false;
   // marker poses (rest / peeks, per bunker), set in the anchor editor; the hands follow via IK
   poses: GunPoses | null = null;
-  private poseKind: string | null = null; private poseAction: PoseAction = 'rest';
+  private poseKind: string | null = null; private poseAction: PoseAction = 'rest'; private poseTo: PoseAction | null = null; private poseT = 0;
+  private freeW = 0; private freeHand: Anchor | null = null;
   private curPos = new THREE.Vector3(); private curQuat = new THREE.Quaternion(); private poseInit = false;
   private gripPivot = new THREE.Vector3();
-  setPose(kind: string | null, action: PoseAction) { this.poseKind = kind; this.poseAction = action; }
+  /** Pose to show; with `to` and `t`, blend between two poses (look start -> look out). */
+  setPose(kind: string | null, action: PoseAction, to: PoseAction | null = null, t = 0) { this.poseKind = kind; this.poseAction = action; this.poseTo = to; this.poseT = t; }
 
   private setupPoses() {
     const rig = this.rig!;
     this.gripPivot.copy(new THREE.Vector3(...rig.anchors.R.pos).applyMatrix4(rig.gun.matrix)); // right grip in root space
-    const defs = defaultPoses(rig.gun, this.barrel as THREE.Mesh, this.gripPivot);
+    const lq = rig.gun.quaternion.clone().multiply(new THREE.Quaternion(...rig.anchors.L.quat)); // left grip, root space
+    const defs = defaultPoses(rig.gun, this.barrel as THREE.Mesh, this.gripPivot, lq);
     this.poses = { ...defs, ...(loadSavedPoses() ?? {}) };
   }
 
   private applyPose(dt: number) {
     const rig = this.rig!, p = poseFor(this.poses!, this.poseKind, this.poseAction);
-    const tp = new THREE.Vector3(...p.pos), tq = new THREE.Quaternion(...p.quat);
+    const p2 = this.poseTo ? poseFor(this.poses!, this.poseKind, this.poseTo) : p;
+    const tp = new THREE.Vector3(...p.pos).lerp(new THREE.Vector3(...p2.pos), this.poseT);
+    const tq = new THREE.Quaternion(...p.quat).slerp(new THREE.Quaternion(...p2.quat), this.poseT);
+    // free left hand (braced on the bunker) for the look poses
+    const h1 = p.hand, h2 = p2.hand;
+    if (h1 || h2) {
+      const a = h1 ?? h2!, b = h2 ?? h1!;
+      const hp = new THREE.Vector3(...a.pos).lerp(new THREE.Vector3(...b.pos), this.poseT);
+      const hq = new THREE.Quaternion(...a.quat).slerp(new THREE.Quaternion(...b.quat), this.poseT);
+      this.freeHand = { ...blendAnchor(a, b, this.poseT), pos: [hp.x, hp.y, hp.z], quat: [hq.x, hq.y, hq.z, hq.w] };
+    }
+    this.freeW += ((h1 || h2 ? 1 : 0) - this.freeW) * (1 - Math.exp(-14 * dt));
+    rig.free.L = this.freeHand && this.freeW > 0.001 ? { anchor: this.freeHand, w: this.freeW } : null;
     if (!this.poseInit) { this.curPos.copy(tp); this.curQuat.copy(tq); this.poseInit = true; }
     const k = 1 - Math.exp(-16 * dt);
     this.curPos.lerp(tp, k); this.curQuat.slerp(tq, k);

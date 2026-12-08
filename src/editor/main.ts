@@ -9,7 +9,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type Anchor } from '../client/handrig';
-import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, type GunPoses, type PoseAction } from '../client/gunposes';
+import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, LOOK_ACTIONS, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker, BunkerKind } from '../shared/field';
 
@@ -49,12 +49,19 @@ let jointKey = 'Index1';
 const jointDot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 12, 10), new THREE.MeshBasicMaterial({ color: 0xffd23f, depthTest: false }));
 jointDot.renderOrder = 11;
 const handles: Record<Side, THREE.Object3D> = { R: new THREE.Object3D(), L: new THREE.Object3D() };
+const freeHandle = new THREE.Object3D(); // left hand on the bunker (eye space) in look poses
 const gizmo = new TransformControls(camera, canvas);
 gizmo.setSize(0.8);
 scene.add(gizmo.getHelper());
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !(e as unknown as { value: boolean }).value; });
 gizmo.addEventListener('objectChange', () => {
   if (!rig) return;
+  if (editing === 'L' && isLook()) {
+    const a = currentAnchor('L');
+    a.pos = [freeHandle.position.x, freeHandle.position.y, freeHandle.position.z];
+    a.quat = [freeHandle.quaternion.x, freeHandle.quaternion.y, freeHandle.quaternion.z, freeHandle.quaternion.w];
+    freeHandSync(); rig.solve(); syncPoseUI(); return;
+  }
   if (editing === 'G') { poses[poseKey()] = { pos: [rig.gun.position.x, rig.gun.position.y, rig.gun.position.z], quat: [rig.gun.quaternion.x, rig.gun.quaternion.y, rig.gun.quaternion.z, rig.gun.quaternion.w] }; syncPoseUI(); }
   else writeHandle(side);
   rig.solve();
@@ -68,6 +75,23 @@ function mark(color: number) {
   return g;
 }
 
+const isLook = () => LOOK_ACTIONS.includes(poseAction);
+/** The anchor the hand controls edit: the left hand's bunker anchor in a look pose, else the marker anchor. */
+function currentAnchor(s: Side = side): Anchor {
+  if (s === 'L' && isLook()) {
+    const key = poseKey();
+    const cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction);
+    if (!poses[key] || poses[key] === defaults[key] || !poses[key].hand) poses[key] = structuredClone(cur);
+    return poses[key].hand!;
+  }
+  return rig!.anchors[s];
+}
+function freeHandSync() {
+  if (!rig) return;
+  const p = poses.rest ? poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction) : null;
+  rig.free.L = p?.hand ? { anchor: p.hand, w: 1 } : null;
+  if (p?.hand) { freeHandle.position.set(...p.hand.pos); freeHandle.quaternion.set(...p.hand.quat); }
+}
 function readHandle(s: Side) {
   const a = rig!.anchors[s], h = handles[s];
   h.position.set(...a.pos); h.quaternion.set(...a.quat);
@@ -80,14 +104,18 @@ function writeHandle(s: Side) {
 
 function syncUI() {
   if (!rig) return;
-  const a = rig.anchors[side];
+  const a = editing === 'G' ? rig.anchors[side] : currentAnchor();
   for (const k of ['curl', 'index', 'thumb'] as const) { ($(k) as HTMLInputElement).value = String(a[k]); $(k + 'V').textContent = String(a[k]); }
   ($('on') as HTMLInputElement).checked = a.on;
   document.querySelectorAll<HTMLButtonElement>('#sideSeg button').forEach((b) => b.classList.toggle('on', b.dataset.side === editing));
   $('poseBox').style.display = editing === 'G' ? 'block' : 'none';
   $('handBox').style.display = editing === 'G' ? 'none' : 'block';
-  for (const s2 of ['R', 'L'] as Side[]) handles[s2].visible = editing !== 'G';
-  gizmo.attach(editing === 'G' ? rig.gun : handles[side]);
+  const look = isLook();
+  for (const s2 of ['R', 'L'] as Side[]) handles[s2].visible = editing !== 'G' && !(s2 === 'L' && look);
+  freeHandle.visible = look && editing === 'L';
+  gizmo.attach(editing === 'G' ? rig.gun : editing === 'L' && look ? freeHandle : handles[side]);
+  $('handCtx').textContent = editing === 'L' && look ? 'LEFT HAND ON THE BUNKER · ' + (poseBunker === 'any' ? 'ANY' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + poseAction.replace('look', 'LOOK ').replace('in', ' START').replace('out', ' OUT').toUpperCase() : editing === 'L' ? 'LEFT HAND ON THE MARKER' : 'RIGHT HAND ON THE MARKER';
+  $('lookHint').style.display = look ? 'block' : 'none';
   syncJoint(); syncPoseUI();
 }
 const status = (t: string) => { $('status').textContent = t; setTimeout(() => { if ($('status').textContent === t) $('status').textContent = ''; }, 2500); };
@@ -107,9 +135,11 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', 
   root.traverse((o) => { if (o.name === 'barrel') barrelMesh = ((o as THREE.Mesh).isMesh ? o : o.getObjectByProperty('isMesh', true)) as THREE.Mesh; });
   if (barrelMesh) {
     const pivot = new THREE.Vector3(...rig.anchors.R.pos).applyMatrix4(rig.gun.matrix);
-    defaults = defaultPoses(rig.gun, barrelMesh, pivot);
+    const lq = rig.gun.quaternion.clone().multiply(new THREE.Quaternion(...rig.anchors.L.quat));
+    defaults = defaultPoses(rig.gun, barrelMesh, pivot, lq);
     poses = { ...defaults, ...(loadSavedPoses() ?? {}) };
   }
+  rig.root.add(freeHandle); freeHandle.add(mark(0x3fe0c5)); freeHandle.visible = false;
   applyPose();
   rig.solve();
   const gp = rig.gun.getWorldPosition(new THREE.Vector3());
@@ -132,12 +162,13 @@ const KINDS: Record<string, { b: Bunker; eye: number; top: number }> = {
 function showContext() {
   context.clear();
   const kind = poseBunker === 'any' ? (poseAction === 'rest' ? null : poseAction === 'top' ? 'brick' : 'temple') : poseBunker;
+  const LOOKX: Partial<Record<PoseAction, (hx: number) => number>> = { lookRin: (hx) => 0.3 - hx, lookRout: (hx) => -0.04 - hx, lookLin: (hx) => -0.3 + hx, lookLout: (hx) => 0.04 + hx };
   if (!kind || !rig) return;
   const k = KINDS[kind], b = k.b;
   const m = new THREE.Mesh(bunkerGeometry(b), vinylMat);
   const face = -(0.38); // the cover face is 0.38 m in front of the body
   const eye = poseAction === 'top' ? k.top || k.eye : k.eye;
-  const x = poseAction === 'peekR' ? -0.04 - b.hx : poseAction === 'peekL' ? 0.04 + b.hx : 0;
+  const x = LOOKX[poseAction] ? LOOKX[poseAction]!(b.hx) : poseAction === 'peekR' ? -0.04 - b.hx : poseAction === 'peekL' ? 0.04 + b.hx : 0;
   m.position.set(x, -eye, face - b.hz);
   // the viewmodel root is the eye: put the bunker in the same space
   rig.root.add(context); context.add(m);
@@ -148,6 +179,7 @@ function applyPose() {
   if (!rig || !poses.rest) return;
   const p = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction);
   rig.gun.position.set(...p.pos); rig.gun.quaternion.set(...p.quat); rig.gun.updateMatrixWorld(true);
+  freeHandSync();
   rig.solve();
 }
 function syncPoseUI() {
@@ -155,7 +187,7 @@ function syncPoseUI() {
     b.classList.toggle('on', b.dataset.b === poseBunker);
     b.classList.toggle('custom', Object.keys(poses).some((k) => k.startsWith(b.dataset.b + '.')) && !!defaults.rest);
   });
-  document.querySelectorAll<HTMLButtonElement>('#actionSeg button').forEach((b) => {
+  document.querySelectorAll<HTMLButtonElement>('#actionSeg button, #lookSeg button').forEach((b) => {
     b.classList.toggle('on', b.dataset.a === poseAction);
     b.disabled = b.dataset.a === 'top' && !HAS_TOP[poseBunker];
     const key = poseBunker === 'any' ? b.dataset.a! : poseBunker + '.' + b.dataset.a;
@@ -169,8 +201,8 @@ document.querySelectorAll<HTMLButtonElement>('#bunkerSeg button').forEach((b) =>
   poseBunker = b.dataset.b!; if (poseAction === 'top' && !HAS_TOP[poseBunker]) poseAction = 'rest';
   applyPose(); showContext(); syncPoseUI();
 }));
-document.querySelectorAll<HTMLButtonElement>('#actionSeg button').forEach((b) => b.addEventListener('click', () => {
-  poseAction = b.dataset.a as PoseAction; applyPose(); showContext(); syncPoseUI();
+document.querySelectorAll<HTMLButtonElement>('#actionSeg button, #lookSeg button').forEach((b) => b.addEventListener('click', () => {
+  poseAction = b.dataset.a as PoseAction; applyPose(); showContext(); syncPoseUI(); syncUI();
 }));
 $('resetPose').addEventListener('click', () => {
   const key = poseKey();
@@ -189,11 +221,11 @@ for (const f of FINGER_NAMES) {
   }
 }
 function jointVals(): [number, number, number] {
-  const a = rig!.anchors[side];
+  const a = currentAnchor();
   return a.joints?.[jointKey] ?? [0, 0, 0];
 }
 function setJoint(v: [number, number, number], key = jointKey) {
-  const a = rig!.anchors[side];
+  const a = currentAnchor();
   a.joints = a.joints ?? {};
   if (v[0] === 0 && v[1] === 0 && v[2] === 0) delete a.joints[key]; else a.joints[key] = v;
 }
@@ -204,7 +236,7 @@ function syncJoint() {
   ($('js') as HTMLInputElement).value = String(v[1]); $('jsV').textContent = String(v[1]);
   ($('jt') as HTMLInputElement).value = String(v[2]); $('jtV').textContent = String(v[2]);
   $('jointName').textContent = jointKey.slice(0, -1).toUpperCase() + ' ' + jointKey.slice(-1) + ' · BEND';
-  const joints = rig.anchors[side].joints ?? {};
+  const joints = currentAnchor().joints ?? {};
   jgrid.querySelectorAll<HTMLButtonElement>('button').forEach((b) => { b.classList.toggle('on', b.dataset.key === jointKey); b.classList.toggle('set', !!joints[b.dataset.key!]); });
   const bone = rig.joint(side, jointKey);
   if (bone) { bone.add(jointDot); jointDot.position.set(0, 0, 0); }
@@ -214,16 +246,16 @@ function syncJoint() {
     if (!rig) return;
     const v = [...jointVals()] as [number, number, number];
     v[axis] = parseFloat((e.target as HTMLInputElement).value);
-    setJoint(v); $(id + 'V').textContent = String(v[axis]); rig.solve(); syncJoint();
+    setJoint(v); $(id + 'V').textContent = String(v[axis]); freeHandSync(); rig.solve(); syncJoint();
   });
 });
-$('jReset').addEventListener('click', () => { if (!rig) return; setJoint([0, 0, 0]); rig.solve(); syncJoint(); });
+$('jReset').addEventListener('click', () => { if (!rig) return; setJoint([0, 0, 0]); freeHandSync(); rig.solve(); syncJoint(); });
 $('jFinger').addEventListener('click', () => {
   // copy this joint's bend to the finger's other two knuckles (handy for a quick wrap)
   if (!rig) return;
   const v = jointVals(), f = jointKey.slice(0, -1);
-  for (const n of [1, 2, 3]) { const k = f + n; const cur = rig.anchors[side].joints?.[k] ?? [0, 0, 0]; setJoint([v[0], cur[1], cur[2]], k); }
-  rig.solve(); syncJoint(); status('Bend copied across the ' + f.toLowerCase());
+  for (const n of [1, 2, 3]) { const k = f + n; const cur = currentAnchor().joints?.[k] ?? [0, 0, 0]; setJoint([v[0], cur[1], cur[2]], k); }
+  freeHandSync(); rig.solve(); syncJoint(); status('Bend copied across the ' + f.toLowerCase());
 });
 
 // --- UI ---
@@ -246,10 +278,10 @@ for (const k of ['curl', 'index', 'thumb'] as const) {
   ($(k) as HTMLInputElement).addEventListener('input', (e) => {
     if (!rig) return;
     const v = parseFloat((e.target as HTMLInputElement).value);
-    (rig.anchors[side] as Anchor)[k] = v; $(k + 'V').textContent = String(v); rig.solve();
+    currentAnchor()[k] = v; $(k + 'V').textContent = String(v); freeHandSync(); rig.solve();
   });
 }
-($('on') as HTMLInputElement).addEventListener('change', (e) => { if (!rig) return; rig.anchors[side].on = (e.target as HTMLInputElement).checked; rig.solve(); });
+($('on') as HTMLInputElement).addEventListener('change', (e) => { if (!rig) return; currentAnchor().on = (e.target as HTMLInputElement).checked; freeHandSync(); rig.solve(); });
 $('flip').addEventListener('click', () => { if (!rig) return; const a = rig.anchors[side]; a.sign = -(a.sign ?? rig.curlSign[side]); rig.solve(); status('Curl direction flipped'); });
 $('resetHand').addEventListener('click', () => { if (!rig) return; rig.anchors[side] = structuredClone(rig.defaults[side]); readHandle(side); rig.solve(); syncUI(); });
 $('resetAll').addEventListener('click', () => { if (!rig) return; rig.setAnchors(null); poses = { ...defaults }; readHandle('R'); readHandle('L'); applyPose(); syncUI(); status('Back to the default hold'); });

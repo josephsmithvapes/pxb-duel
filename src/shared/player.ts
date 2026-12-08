@@ -44,6 +44,10 @@ export interface PlayerState {
   peekFlip: number; // camera-right vs tangent, frozen while a peek is held
   peekDepth: number; // 0 = edge (eye past), 1 = wide
   head: number; // head/marker lean out from the body along the cover face (m)
+  looking: boolean; // quick look: head only, marker low, can't fire
+  lookCam: number; // camera-relative side of the current look / peek (+1 right, -1 left)
+  peekHeld: number; // how long the stick has been held on this peek
+  lookTimer: number; // auto quick look after a tap
   runStall: number; runLast: number;
 }
 
@@ -61,7 +65,7 @@ export function newPlayer(side: 1 | -1): PlayerState {
     x: 0, z: FIELD.startZ * side, yaw: side === 1 ? 0 : Math.PI, pitch: 0, mode: 'free', stance: 'stand',
     eyeH: TUNING.eyeStand, lean: 0, leanOffset: 0, popUp: 0, sprinting: false, sprintLock: 0,
     slide: 0, slideDirX: 0, slideDirZ: 0, speed: 0,
-    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0,
+    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0, looking: false, lookCam: 0, peekHeld: 0, lookTimer: 0,
     runStall: 0, runLast: 0,
   };
 }
@@ -92,7 +96,7 @@ export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
 }
 
 function leaveCover(s: PlayerState) {
-  s.peekLock = 0; s.peekDepth = 0; s.head = 0;
+  s.peekLock = 0; s.peekDepth = 0; s.head = 0; s.looking = false; s.lookTimer = 0;
   s.mode = 'free'; s.stance = s.spot && s.spot.eye < 1.2 ? 'kneel' : 'stand';
   s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0;
 }
@@ -146,17 +150,30 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   // Start a peek only once the stick is clearly pushed, pick ONE direction, and keep it
   // until the thumb comes back to centre. The side is frozen relative to the camera at
   // that moment, so turning to aim while peeking never flips you to the other edge.
-  if (s.peekLock === 0) {
+  if (s.peekLock === 0 && s.lookTimer <= 0) {
     if (mag > 0.45) {
       if (sy > 0.5 && Math.abs(sy) > Math.abs(sx) * 1.3 && sp.topEye > 0) s.peekLock = 2;
       else if (Math.abs(sx) > Math.abs(sy) * 0.8) {
         const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
         s.peekFlip = rx * sp.tx + rz * sp.tz >= 0 ? 1 : -1;
         s.peekLock = Math.sign(sx) * s.peekFlip;
+        // every side peek starts as a quick look (head only); holding brings the marker up
+        s.looking = true; s.peekHeld = 0; s.lookCam = Math.sign(sx);
       }
       s.peekDepth = 0;
     }
-  } else if (mag < 0.25) s.peekLock = 0;
+  } else if (s.lookTimer > 0) {
+    // tapped: stay out briefly, then come back on our own
+    s.lookTimer -= dt;
+    if (s.lookTimer <= 0) { s.peekLock = 0; s.looking = false; }
+  } else if (mag < 0.25) {
+    if (s.looking && Math.abs(s.peekLock) === 1 && s.peekHeld < COVER.lookTap) s.lookTimer = COVER.lookHold; // a tap: auto look
+    else { s.peekLock = 0; s.looking = false; }
+  }
+  if (Math.abs(s.peekLock) === 1 && s.lookTimer <= 0 && mag >= 0.25) {
+    s.peekHeld += dt;
+    if (s.looking && s.peekHeld >= COVER.lookTap) s.looking = false; // held: marker comes up
+  }
   // depth: two steps with hysteresis, so tiny thumb wobble doesn't move you
   const along = s.peekLock === 2 ? sy : Math.abs(sx);
   if (s.peekDepth === 0 && along > 0.88) s.peekDepth = 1;
@@ -167,14 +184,15 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   if (s.peekLock === 1 || s.peekLock === -1) {
     const sgn = s.peekLock;
     target = sgn > 0 ? Math.max(0, sp.uMax - COVER.bodyInset) : Math.min(0, sp.uMin + COVER.bodyInset);
-    headTarget = sgn * (s.peekDepth ? COVER.headWide : COVER.headEdge);
+    headTarget = sgn * (s.peekDepth && !s.looking ? COVER.headWide : COVER.headEdge);
   }
   const out = Math.abs(target) > Math.abs(s.lateral);
   const next = expo(s.lateral, target, out ? COVER.outRate : COVER.backRate, dt);
   const maxStep = COVER.maxSpeed * dt;
   s.lateral += Math.max(-maxStep, Math.min(maxStep, next - s.lateral));
   const headOut = Math.abs(headTarget) > Math.abs(s.head);
-  s.head = expo(s.head, headTarget, headOut ? COVER.outRate * 1.1 : COVER.backRate, dt);
+  const lookBoost = s.looking ? 1.5 : 1; // looks are quicker: just the head
+  s.head = expo(s.head, headTarget, (headOut ? COVER.outRate * 1.1 : COVER.backRate) * lookBoost, dt);
 
   // over the top (low bunkers only)
   const wantRise = s.peekLock === 2 ? (s.peekDepth ? 1 : 0.7) : 0;
@@ -198,7 +216,7 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   s.leanOffset = 0; s.speed = 0; s.sprinting = false; s.slide = 0;
   // right-handed: peeking out the left side costs a quick hand switch before you can shoot
   s.offSideT = camSide < 0 ? s.offSideT + dt : 0;
-  s.canFire = !(camSide < 0 && s.offSideT < COVER.offSideDelay);
+  s.canFire = !s.looking && !(camSide < 0 && s.offSideT < COVER.offSideDelay);
 }
 
 function stepFree(s: PlayerState, i: PlayerInput, dt: number) {

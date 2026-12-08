@@ -47,6 +47,8 @@ export class HandRig {
   defaults!: Anchors;
   private arms = {} as Record<Side, Arm>;
   curlSign: Record<Side, number> = { R: -1, L: -1 };
+  /** a hand placed in eye space instead of on the marker (e.g. braced on the bunker), blended by w */
+  free: Record<Side, { anchor: Anchor; w: number } | null> = { R: null, L: null };
 
   /** Call after the hold pose has been applied once, so defaults match the current look. */
   constructor(root: THREE.Object3D) {
@@ -130,9 +132,20 @@ export class HandRig {
       // start each frame from the hold pose so the solve never drifts
       arm.upper.quaternion.copy(arm.restUpper); arm.fore.quaternion.copy(arm.restFore); arm.hand.quaternion.copy(arm.restHand);
       arm.upper.updateMatrixWorld(true);
-      if (!a.on) { this.applyFingers(side); continue; }
+      const fr = this.free[side];
+      const fw = fr ? Math.max(0, Math.min(1, fr.w)) : 0;
+      if (!a.on && fw <= 0) { this.applyFingers(side); continue; }
 
-      const target = this.anchorWorld(side, this.tmp.m);
+      let target = this.anchorWorld(side, this.tmp.m);
+      if (fw > 0) {
+        const ft = new THREE.Matrix4().compose(new THREE.Vector3(...fr!.anchor.pos), new THREE.Quaternion(...fr!.anchor.quat), new THREE.Vector3(1, 1, 1)).premultiply(this.root.matrixWorld);
+        if (fw >= 1 || !a.on) target = ft;
+        else {
+          const p0 = new THREE.Vector3(), q0 = new THREE.Quaternion(), p1 = new THREE.Vector3(), q1 = new THREE.Quaternion(), sc = new THREE.Vector3();
+          target.decompose(p0, q0, sc); ft.decompose(p1, q1, sc);
+          target = new THREE.Matrix4().compose(p0.lerp(p1, fw), q0.slerp(q1, fw), new THREE.Vector3(1, 1, 1));
+        }
+      }
       const T = new THREE.Vector3().setFromMatrixPosition(target);
       const S = arm.upper.getWorldPosition(new THREE.Vector3());
       const E = arm.fore.getWorldPosition(new THREE.Vector3());
@@ -158,7 +171,9 @@ export class HandRig {
   }
 
   private applyFingers(side: Side) {
-    const arm = this.arms[side], a = this.anchors[side], sgn = a.sign ?? this.curlSign[side];
+    const arm = this.arms[side], fr = this.free[side];
+    const a = fr && fr.w > 0 ? blendAnchor(this.anchors[side], fr.anchor, Math.min(1, fr.w)) : this.anchors[side];
+    const sgn = this.anchors[side].sign ?? this.curlSign[side];
     const e = new THREE.Euler(), q = new THREE.Quaternion(), D = THREE.MathUtils.degToRad;
     // bend (local X, same axis as curl), twist (along the bone, local Y), spread (local Z)
     const rot = (b: THREE.Bone, key: string, curlDeg: number) => {
@@ -177,4 +192,15 @@ export class HandRig {
     const f = key.slice(0, -1), n = parseInt(key.slice(-1), 10) - 1;
     return this.arms[side].fingers[f]?.[n];
   }
+}
+
+/** Blend the finger settings of two anchors (positions are blended separately). */
+export function blendAnchor(a: Anchor, b: Anchor, w: number): Anchor {
+  const L = (x: number, y: number) => x + (y - x) * w;
+  const joints: Record<string, [number, number, number]> = {};
+  for (const k of new Set([...Object.keys(a.joints ?? {}), ...Object.keys(b.joints ?? {})])) {
+    const ja = a.joints?.[k] ?? [0, 0, 0], jb = b.joints?.[k] ?? [0, 0, 0];
+    joints[k] = [L(ja[0], jb[0]), L(ja[1], jb[1]), L(ja[2], jb[2])];
+  }
+  return { ...a, curl: L(a.curl, b.curl), index: L(a.index, b.index), thumb: L(a.thumb, b.thumb), joints };
 }

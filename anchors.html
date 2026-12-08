@@ -20,6 +20,7 @@
   .seg button.L.on { background: var(--ally); border-color: var(--ally); color: var(--ink); }
   .seg button.G.on { background: #ffd23f; border-color: #ffd23f; color: var(--ink); }
   .seg.small button { font-size: 11px; letter-spacing: .06em; padding: 7px 0; }
+  #lookSeg { flex-wrap: wrap; } #lookSeg button { flex: 1 1 45%; }
   .seg button:disabled { opacity: .3; }
   .seg button.custom { border-color: var(--ally); }
   label { display: grid; grid-template-columns: 1fr 44px; gap: 0 8px; align-items: center; margin: 8px 0; font-size: 12px; font-weight: 700; letter-spacing: .12em; }
@@ -52,10 +53,13 @@
       <div class="hint">Pick a bunker and a moment, then move / rotate the marker. In FIRST PERSON the bunker sits beside you as it does in game. ANY = used when a bunker has no pose of its own.</div>
       <div class="seg small" id="bunkerSeg"><button class="on" data-b="any">ANY</button><button data-b="temple">TEMPLE</button><button data-b="dorito">DORITO</button><button data-b="brick">HOME</button><button data-b="tube">TUBE</button></div>
       <div class="seg small" id="actionSeg"><button class="on" data-a="rest">REST</button><button data-a="peekR">PEEK R</button><button data-a="peekL">PEEK L</button><button data-a="top">TOP</button></div>
+      <div class="seg small" id="lookSeg"><button data-a="lookRin">LOOK R START</button><button data-a="lookRout">LOOK R OUT</button><button data-a="lookLin">LOOK L START</button><button data-a="lookLout">LOOK L OUT</button></div>
+      <div class="hint" id="lookHint" style="display:none">Quick look: marker low in the right hand. Switch to LEFT to place the left hand on the bunker for this pose.</div>
       <div id="poseInfo" class="hint"></div>
       <div class="btns"><button id="resetPose">RESET THIS POSE</button></div>
     </div>
     <div id="handBox">
+    <div class="hint" id="handCtx"></div>
     <div class="row"><span>HAND ON GRIP</span><input type="checkbox" id="on" checked /></div>
     <label><span>GRIP CURL</span><span class="v" id="curlV">0</span><input type="range" id="curl" min="-40" max="60" step="1" value="0" /></label>
     <label><span>INDEX / TRIGGER</span><span class="v" id="indexV">0</span><input type="range" id="index" min="-40" max="70" step="1" value="0" /></label>
