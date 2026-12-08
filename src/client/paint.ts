@@ -38,7 +38,8 @@ export class Paint {
   /** drips still running down a face: grow to full length over a second or two */
   private running: { m: THREE.Mesh; len: number; grow: number; w: number }[] = [];
   /** spray droplets flung off an impact; they leave dots where they land */
-  private drops: { p: THREE.Vector3; v: THREE.Vector3; c: THREE.Color; t: number; alive: boolean }[] = [];
+  private drops: { p: THREE.Vector3; v: THREE.Vector3; c: THREE.Color; t: number; alive: boolean; big?: boolean }[] = [];
+  private dropRay = new THREE.Raycaster();
   private dropMesh: THREE.InstancedMesh;
   private mist: { m: THREE.Mesh; t: number }[] = [];
   private up = new THREE.Vector3(0, 1, 0);
@@ -85,13 +86,19 @@ export class Paint {
   }
 
   /** Place a decal on a surface. Returns the mesh. opacity < 1 for old dried paint. */
-  private splat(point: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, size: number, opacity = 0.95, tex?: THREE.Texture, stretch = 1) {
+  private splat(point: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, size: number, opacity = 0.95, tex?: THREE.Texture, stretch = 1, along?: THREE.Vector3) {
     const s = this.splats[this.splatIdx++ % MAX_SPLATS];
     this.running = this.running.filter((r) => r.m !== s);
     s.visible = true;
     s.position.copy(point).addScaledVector(normal, 0.004);
-    s.lookAt(this.d.copy(point).add(normal));
-    s.rotateZ(Math.random() * Math.PI * 2);
+    if (along && along.lengthSq() > 1e-6) {
+      // long axis (plane +Y) along the travel direction on the surface
+      const z = normal.clone().normalize(), y = along.clone().addScaledVector(z, -along.dot(z)).normalize(), x = new THREE.Vector3().crossVectors(y, z);
+      s.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    } else {
+      s.lookAt(this.d.copy(point).add(normal));
+      s.rotateZ(Math.random() * Math.PI * 2);
+    }
     s.scale.set(size * (0.85 + Math.random() * 0.3), size * (0.85 + Math.random() * 0.3) * stretch, 1);
     const m = s.material as THREE.MeshStandardMaterial;
     m.map = tex ?? this.splatTex[Math.floor(Math.random() * this.splatTex.length)]; m.needsUpdate = true;
@@ -123,23 +130,39 @@ export class Paint {
   }
 
   /** The full break: splat, droplets thrown across the surface, a puff of mist and a run on steep faces. */
-  private breakAt(point: THREE.Vector3, normal: THREE.Vector3, inDir: THREE.Vector3, color: THREE.Color, speed: number) {
+  /**
+   * The full break, shaped by the angle of impact: head-on bursts out in a ring; a glancing hit smears along the
+   * surface and most of the paint keeps going the way the ball was travelling (e.g. clipping the edge of your own
+   * bunker while leaning out sprays forward, toward the opponent).
+   */
+  private breakAt(point: THREE.Vector3, normal: THREE.Vector3, inDirIn: THREE.Vector3, color: THREE.Color, speed: number) {
+    const inDir = inDirIn.clone().normalize(); // copy first: splat() reuses scratch vectors
     const k = Math.min(1, speed / BALL.speed);
-    this.splat(point, normal, color, 0.12 + Math.random() * 0.1 * (0.5 + k));
-    // steep face: paint runs
-    if (Math.abs(normal.y) < 0.7 && Math.random() < 0.75) this.drip(point, normal, color, 0.035 + Math.random() * 0.03, 0.12 + Math.random() * 0.28);
-    // spray: skims along the surface away from the incoming direction, a little off it
+    const headOn = Math.min(1, Math.abs(inDir.dot(normal))); // 1 = square hit, 0 = grazing
+    const glance = 1 - headOn;
     const along = inDir.clone().addScaledVector(normal, -inDir.dot(normal));
-    const n = 8 + Math.floor(Math.random() * 10 * (0.4 + k));
+    const alongN = along.lengthSq() > 1e-6 ? along.clone().normalize() : new THREE.Vector3();
+    // the splat: round when square, a long smear when glancing, with its fan of droplets thrown forward
+    const size = 0.12 + Math.random() * 0.1 * (0.5 + k);
+    this.splat(point, normal, color, size * (1 - 0.25 * glance), 0.95, undefined, 1 + 2.2 * glance, glance > 0.2 ? alongN : undefined);
+    if (glance > 0.35) for (let i = 1; i <= 3; i++) this.splat(point.clone().addScaledVector(alongN, size * (0.5 + i * 0.45) * (0.6 + glance)), normal, color, size * (0.5 - i * 0.1), 0.9, undefined, 1.6, alongN);
+    // steep face: paint runs
+    if (Math.abs(normal.y) < 0.7 && Math.random() < 0.75 * (0.3 + headOn)) this.drip(point, normal, color, 0.035 + Math.random() * 0.03, 0.12 + Math.random() * 0.28);
+    // droplets: a ring off the surface on square hits, a forward stream off the surface on glancing ones
+    const n = Math.floor((10 + Math.random() * 10) * (0.5 + k) * (1 + glance));
     for (let i = 0; i < n; i++) {
       const dr = this.drops.find((x) => !x.alive); if (!dr) break;
       const t = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
       t.addScaledVector(normal, -t.dot(normal)).normalize();
-      dr.v.copy(t).multiplyScalar(1.5 + Math.random() * 4).addScaledVector(along, 3 * Math.random()).addScaledVector(normal, 0.6 + Math.random() * 2.2);
+      const fwd = (4 + Math.random() * 12) * glance * k;          // keeps going with the ball
+      const ring = (1.2 + Math.random() * 3.5) * (0.35 + headOn); // bursts out round the hit
+      const lift = (0.3 + Math.random() * 1.8) * (0.3 + headOn);  // off the surface
+      dr.v.copy(t).multiplyScalar(ring).addScaledVector(alongN, fwd).addScaledVector(normal, lift).addScaledVector(inDir, fwd * 0.25);
       dr.p.copy(point).addScaledVector(normal, 0.02); dr.c.copy(color); dr.t = 0; dr.alive = true;
+      dr.big = Math.random() < 0.35;
     }
     const mi = this.mist.find((x) => x.t >= 1) ?? this.mist[0];
-    mi.t = 0; mi.m.visible = true; mi.m.position.copy(point).addScaledVector(normal, 0.05);
+    mi.t = 0; mi.m.visible = true; mi.m.position.copy(point).addScaledVector(normal, 0.05).addScaledVector(alongN, 0.12 * glance);
     (mi.m.material as THREE.MeshBasicMaterial).color.copy(color);
   }
 
@@ -203,13 +226,20 @@ export class Paint {
       } else if (wh) {
         const normal = wh.face ? wh.face.normal.clone().transformDirection(wh.object.matrixWorld) : new THREE.Vector3(0, 1, 0);
         const cos = Math.abs(normal.dot(this.d));
-        const breakChance = Math.min(1, Math.max(0.12, (sp / BALL.speed) * cos * 1.35));
+        const breakChance = Math.min(1, Math.max(0.3, (sp / BALL.speed) * cos * 1.35));
         if (Math.random() < breakChance) {
           this.breakAt(wh.point, normal, this.d, ball.color, sp);
           this.onBreakNear?.(wh.point);
           ball.alive = false;
         } else {
-          // bounce: reflect, lose most of the speed
+          // bounce: a skid smear where it scraped, a little paint flung on ahead, then it skips off slower
+          const dir = this.d.clone(), along = dir.clone().addScaledVector(normal, -dir.dot(normal));
+          this.splat(wh.point, normal, ball.color, 0.07, 0.75, undefined, 2.6, along);
+          for (let i = 0; i < 5; i++) {
+            const dr = this.drops.find((x) => !x.alive); if (!dr) break;
+            dr.v.copy(along).normalize().multiplyScalar((sp / BALL.speed) * (4 + Math.random() * 8)).addScaledVector(normal, 0.3 + Math.random()).add(new THREE.Vector3((Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 1.5, (Math.random() - 0.5) * 1.5));
+            dr.p.copy(wh.point).addScaledVector(normal, 0.02); dr.c.copy(ball.color); dr.t = 0; dr.alive = true; dr.big = false;
+          }
           ball.p.copy(wh.point).addScaledVector(normal, 0.01);
           ball.v.reflect(normal).multiplyScalar(0.3);
         }
@@ -237,10 +267,24 @@ export class Paint {
     let dn = 0;
     for (const dr of this.drops) {
       if (!dr.alive) continue;
-      dr.t += dt; dr.v.y -= 9.8 * dt; dr.v.multiplyScalar(1 - 1.5 * dt); dr.p.addScaledVector(dr.v, dt);
+      dr.t += dt; dr.v.y -= 9.8 * dt; dr.v.multiplyScalar(1 - 1.5 * dt);
+      // fly into a bunker? leave a dot where it lands
+      const stepLen = dr.v.length() * dt;
+      if (stepLen > 1e-4 && this.solids.length) {
+        this.dropRay.set(dr.p, dr.v.clone().normalize()); this.dropRay.far = stepLen;
+        (this.dropRay as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
+        const h = this.dropRay.intersectObjects(this.solids, false)[0];
+        if (h && h.face) {
+          dr.alive = false;
+          const nrm = h.face.normal.clone().transformDirection(h.object.matrixWorld);
+          this.splat(h.point, nrm, dr.c, (dr.big ? 0.035 : 0.014) + Math.random() * 0.025, 0.92, undefined, 1 + Math.random(), dr.v);
+          continue;
+        }
+      }
+      dr.p.addScaledVector(dr.v, dt);
       if (dr.p.y <= 0.003) {
         dr.alive = false;
-        if (Math.random() < 0.7) this.splat(new THREE.Vector3(dr.p.x, 0.003, dr.p.z), this.up, dr.c, 0.015 + Math.random() * 0.035);
+        if (Math.random() < 0.8) this.splat(new THREE.Vector3(dr.p.x, 0.003, dr.p.z), this.up, dr.c, (dr.big ? 0.03 : 0.012) + Math.random() * 0.03, 0.92, undefined, 1 + Math.min(2, Math.hypot(dr.v.x, dr.v.z) * 0.15), new THREE.Vector3(dr.v.x, 0, dr.v.z));
         continue;
       }
       if (dr.t > 1.5) { dr.alive = false; continue; }
