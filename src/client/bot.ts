@@ -642,7 +642,9 @@ export class PeekBot implements HitTarget {
   /** the bunker she's playing and where she tucks behind it */
   private cover!: Bunker; private home!: Bunker; private coverZ = 0; private peekDist = 0.35;
   /** advancing to the next bunker */
-  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker } | null = null;
+  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3 } | null = null;
+  /** round start: out in the open on the side of her brick facing you, until GO */
+  private startPos: THREE.Vector3 | null = null;
   private peeks = 0; private outFor = 0; private fireT = 0;
   /** before GO: stay tucked, no peeks or shots */
   frozen = false;
@@ -651,7 +653,9 @@ export class PeekBot implements HitTarget {
   /** new round: alive, tucked behind her starting bunker */
   resetRound(oppZ: number) {
     this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
-    this.takeCover(this.home, -(Math.sign(oppZ - this.home.z) || 1));
+    const toward = Math.sign(oppZ - this.home.z) || 1;
+    this.takeCover(this.home, -toward);
+    this.startPos = new THREE.Vector3(this.home.x, 0, this.home.z + toward * (this.home.hz + 0.55));
     if (this.char) this.char.play(this.moves.tucked.clip, 0, this.moves.tucked.speed);
   }
   isDown() { return this.dead > 0; }
@@ -736,7 +740,13 @@ export class PeekBot implements HitTarget {
       }
     } else if (this.frozen) {
       this.target = 0; this.out = false; this.offset = 0;
-      this.group.position.set(this.cover.x, 0, this.coverZ); this.group.lookAt(faceX, 0, faceZ);
+      const sp = this.startPos; this.group.position.set(sp ? sp.x : this.cover.x, 0, sp ? sp.z : this.coverZ); this.group.lookAt(faceX, 0, faceZ);
+    } else if (this.startPos) {
+      // GO: break round the end of the brick and tuck in behind it
+      const sp = this.startPos; this.startPos = null;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const corner = new THREE.Vector3(this.home.x + side * (this.home.hx + 0.5), 0, this.home.z);
+      this.run = { from: sp.clone(), to: corner, t: 0, dur: sp.distanceTo(corner) / 5.5, next: this.home, then: new THREE.Vector3(this.cover.x, 0, this.coverZ) };
     } else if (this.run) {
       // pushing up: sprint to the next bunker (hard bots shoot on the move)
       const r = this.run; r.t += dt;
@@ -744,7 +754,8 @@ export class PeekBot implements HitTarget {
       this.group.position.lerpVectors(r.from, r.to, k);
       this.group.lookAt(r.to.x, 0, r.to.z);
       if (D.runGun && view && k > 0.15 && k < 0.85) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.6); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); } }
-      if (k >= 1) { this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6; }
+      if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
+      else if (k >= 1) { this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6; }
     } else {
       this.timer -= dt;
       if (this.timer <= 0) {
