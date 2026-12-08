@@ -33,6 +33,7 @@ vm.load('models/viewmodel.glb').catch((e) => console.error('viewmodel', e));
 
 const input = new Input(canvas);
 const paint = new Paint(world.scene, [...world.solids, world.ground]);
+paint.weather(world.solids, world.ground); // old dried paint so the field looks played on
 // practice bot tucks behind the far temple nearest the middle
 const bot = new PeekBot(world.scene, -2.56, -10.1);
 paint.targets.push(bot);
@@ -330,4 +331,4 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, get state() { return player; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, fire: () => fireBall(), paint, get state() { return player; } };

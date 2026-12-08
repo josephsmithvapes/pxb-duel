@@ -1,6 +1,7 @@
 // Paintballs: slow, visible, drop and slow down, and sometimes bounce instead of breaking.
 // One manager moves every ball and draws them with a single InstancedMesh.
 import * as THREE from 'three';
+import { splatTextures, dripTexture } from './textures';
 
 export const BALL = {
   speed: 86, // m/s at the muzzle (~280 fps)
@@ -22,7 +23,7 @@ export interface HitTarget {
   onHit(point: THREE.Vector3, owner: number): void;
 }
 
-const MAX_BALLS = 160, MAX_SPLATS = 260;
+const MAX_BALLS = 160, MAX_SPLATS = 420, MAX_DROPS = 320, MAX_MIST = 24;
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 export class Paint {
@@ -30,6 +31,15 @@ export class Paint {
   private mesh: THREE.InstancedMesh;
   private splats: THREE.Mesh[] = [];
   private splatIdx = 0;
+  private splatTex = splatTextures(6);
+  private dripTex = [dripTexture(), dripTexture(), dripTexture()];
+  /** drips still running down a face: grow to full length over a second or two */
+  private running: { m: THREE.Mesh; len: number; grow: number; w: number }[] = [];
+  /** spray droplets flung off an impact; they leave dots where they land */
+  private drops: { p: THREE.Vector3; v: THREE.Vector3; c: THREE.Color; t: number; alive: boolean }[] = [];
+  private dropMesh: THREE.InstancedMesh;
+  private mist: { m: THREE.Mesh; t: number }[] = [];
+  private up = new THREE.Vector3(0, 1, 0);
   private ray = new THREE.Raycaster();
   private tmp = new THREE.Object3D();
   private a = new THREE.Vector3(); private b = new THREE.Vector3(); private d = new THREE.Vector3();
@@ -42,10 +52,19 @@ export class Paint {
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
     for (let i = 0; i < MAX_BALLS; i++) this.balls.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), t: 0, alive: false, color: new THREE.Color(), owner: 0, off: new THREE.Vector3() });
-    const splatGeo = new THREE.CircleGeometry(1, 10);
+    const splatGeo = new THREE.PlaneGeometry(1, 1);
     for (let i = 0; i < MAX_SPLATS; i++) {
-      const s = new THREE.Mesh(splatGeo, new THREE.MeshBasicMaterial({ color: 0xff4fa3, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
-      s.visible = false; scene.add(s); this.splats.push(s);
+      // glossy wet paint, lit like the vinyl it sits on
+      const s = new THREE.Mesh(splatGeo, new THREE.MeshStandardMaterial({ color: 0xff4fa3, roughness: 0.28, metalness: 0, transparent: true, alphaTest: 0.04, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+      s.visible = false; s.renderOrder = 1; scene.add(s); this.splats.push(s);
+    }
+    this.dropMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.007, 6, 4), new THREE.MeshBasicMaterial(), MAX_DROPS);
+    this.dropMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); this.dropMesh.frustumCulled = false; scene.add(this.dropMesh);
+    for (let i = 0; i < MAX_DROPS; i++) this.drops.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), c: new THREE.Color(), t: 0, alive: false });
+    const mistGeo = new THREE.SphereGeometry(1, 10, 8);
+    for (let i = 0; i < MAX_MIST; i++) {
+      const m = new THREE.Mesh(mistGeo, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false }));
+      m.visible = false; scene.add(m); this.mist.push({ m, t: 1 });
     }
   }
 
@@ -63,17 +82,93 @@ export class Paint {
     ball.color.set(color);
   }
 
-  private splat(point: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, size: number) {
+  /** Place a decal on a surface. Returns the mesh. opacity < 1 for old dried paint. */
+  private splat(point: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, size: number, opacity = 0.95, tex?: THREE.Texture, stretch = 1) {
     const s = this.splats[this.splatIdx++ % MAX_SPLATS];
+    this.running = this.running.filter((r) => r.m !== s);
     s.visible = true;
     s.position.copy(point).addScaledVector(normal, 0.004);
     s.lookAt(this.d.copy(point).add(normal));
     s.rotateZ(Math.random() * Math.PI * 2);
-    s.scale.set(size * (0.8 + Math.random() * 0.5), size * (0.6 + Math.random() * 0.5), 1);
-    (s.material as THREE.MeshBasicMaterial).color.copy(color);
+    s.scale.set(size * (0.85 + Math.random() * 0.3), size * (0.85 + Math.random() * 0.3) * stretch, 1);
+    const m = s.material as THREE.MeshStandardMaterial;
+    m.map = tex ?? this.splatTex[Math.floor(Math.random() * this.splatTex.length)]; m.needsUpdate = true;
+    m.color.copy(color); m.opacity = opacity; m.roughness = opacity < 0.8 ? 0.8 : 0.28; // dried paint goes matte
+    return s;
   }
 
-  clearSplats() { for (const s of this.splats) s.visible = false; }
+  /** A run of paint down a steep face, starting at the impact. */
+  private drip(point: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, w: number, len: number, instant = false) {
+    // plane basis: +Z out of the surface, +Y up along the surface
+    const z = normal.clone().normalize();
+    const y = this.up.clone().addScaledVector(z, -this.up.dot(z));
+    if (y.lengthSq() < 0.05) return; // floor or ceiling: no run
+    y.normalize();
+    const x = new THREE.Vector3().crossVectors(y, z);
+    const s = this.splat(point, normal, color, 1, instant ? 0.6 : 0.95, this.dripTex[Math.floor(Math.random() * 3)]);
+    s.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
+    s.userData.top = point.clone().addScaledVector(normal, 0.0045);
+    s.userData.down = y.clone().negate();
+    const r = { m: s, len, grow: instant ? len : 0.01, w };
+    this.setDrip(r);
+    if (!instant) this.running.push(r);
+  }
+  private setDrip(r: { m: THREE.Mesh; len: number; grow: number; w: number }) {
+    // texture is 1:4 with the blob at the top; keep the top pinned at the impact as it lengthens
+    const h = Math.max(r.w, r.grow);
+    r.m.scale.set(r.w, h, 1);
+    r.m.position.copy(r.m.userData.top).addScaledVector(r.m.userData.down, h / 2 - r.w * 0.2);
+  }
+
+  /** The full break: splat, droplets thrown across the surface, a puff of mist and a run on steep faces. */
+  private breakAt(point: THREE.Vector3, normal: THREE.Vector3, inDir: THREE.Vector3, color: THREE.Color, speed: number) {
+    const k = Math.min(1, speed / BALL.speed);
+    this.splat(point, normal, color, 0.12 + Math.random() * 0.1 * (0.5 + k));
+    // steep face: paint runs
+    if (Math.abs(normal.y) < 0.7 && Math.random() < 0.75) this.drip(point, normal, color, 0.035 + Math.random() * 0.03, 0.12 + Math.random() * 0.28);
+    // spray: skims along the surface away from the incoming direction, a little off it
+    const along = inDir.clone().addScaledVector(normal, -inDir.dot(normal));
+    const n = 8 + Math.floor(Math.random() * 10 * (0.4 + k));
+    for (let i = 0; i < n; i++) {
+      const dr = this.drops.find((x) => !x.alive); if (!dr) break;
+      const t = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5);
+      t.addScaledVector(normal, -t.dot(normal)).normalize();
+      dr.v.copy(t).multiplyScalar(1.5 + Math.random() * 4).addScaledVector(along, 3 * Math.random()).addScaledVector(normal, 0.6 + Math.random() * 2.2);
+      dr.p.copy(point).addScaledVector(normal, 0.02); dr.c.copy(color); dr.t = 0; dr.alive = true;
+    }
+    const mi = this.mist.find((x) => x.t >= 1) ?? this.mist[0];
+    mi.t = 0; mi.m.visible = true; mi.m.position.copy(point).addScaledVector(normal, 0.05);
+    (mi.m.material as THREE.MeshBasicMaterial).color.copy(color);
+  }
+
+  /** Old dried paint on bunkers and turf from earlier games, so the field looks played on. */
+  weather(bunkers: THREE.Object3D[], ground: THREE.Object3D) {
+    const colors = [0xff4fa3, 0xff8a1f, 0xffe14a, 0x6fe06a, 0x4fd1ff, 0xf2f2f2].map((c) => new THREE.Color(c));
+    const ray = new THREE.Raycaster();
+    for (const b of bunkers) {
+      const c = new THREE.Vector3(); new THREE.Box3().setFromObject(b).getCenter(c);
+      const shots = 5 + Math.floor(Math.random() * 9);
+      for (let i = 0; i < shots; i++) {
+        const a = Math.random() * Math.PI * 2, from = new THREE.Vector3(c.x + Math.cos(a) * 6, 0.2 + Math.random() * 1.6, c.z + Math.sin(a) * 6);
+        const to = new THREE.Vector3(c.x + (Math.random() - 0.5) * 0.8, from.y * (0.5 + Math.random() * 0.5), c.z + (Math.random() - 0.5) * 0.8);
+        ray.set(from, to.sub(from).normalize()); ray.far = 8;
+        const h = ray.intersectObject(b, false)[0]; if (!h || !h.face) continue;
+        const nrm = h.face.normal.clone().transformDirection(b.matrixWorld);
+        const col = colors[Math.floor(Math.random() * colors.length)].clone().lerp(new THREE.Color(0xd9d2c5), 0.35);
+        this.splat(h.point, nrm, col, 0.1 + Math.random() * 0.12, 0.4 + Math.random() * 0.3);
+        if (Math.abs(nrm.y) < 0.7 && Math.random() < 0.5) this.drip(h.point, nrm, col, 0.03, 0.1 + Math.random() * 0.25, true);
+      }
+      // stray balls on the turf around it
+      for (let i = 0; i < 6; i++) {
+        const a = Math.random() * Math.PI * 2, d = 0.9 + Math.random() * 2.2;
+        const col = colors[Math.floor(Math.random() * colors.length)].clone().lerp(new THREE.Color(0x7a7a60), 0.4);
+        this.splat(new THREE.Vector3(c.x + Math.cos(a) * d, 0.003, c.z + Math.sin(a) * d), this.up, col, 0.06 + Math.random() * 0.1, 0.35 + Math.random() * 0.25);
+      }
+    }
+    void ground;
+  }
+
+  clearSplats() { for (const s of this.splats) s.visible = false; this.running = []; }
 
   update(dt: number) {
     let n = 0;
@@ -108,7 +203,7 @@ export class Paint {
         const cos = Math.abs(normal.dot(this.d));
         const breakChance = Math.min(1, Math.max(0.12, (sp / BALL.speed) * cos * 1.35));
         if (Math.random() < breakChance) {
-          this.splat(wh.point, normal, ball.color, 0.07 + Math.random() * 0.06);
+          this.breakAt(wh.point, normal, this.d, ball.color, sp);
           this.onBreakNear?.(wh.point);
           ball.alive = false;
         } else {
@@ -132,6 +227,34 @@ export class Paint {
     this.mesh.count = n;
     this.mesh.instanceMatrix.needsUpdate = true;
     if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+
+    // drips lengthen as the paint runs, slowing as it thins
+    for (const r of this.running) { r.grow += (r.len - r.grow) * Math.min(1, dt * 1.6) + dt * 0.01; this.setDrip(r); }
+    this.running = this.running.filter((r) => r.grow < r.len - 0.003);
+    // spray droplets: ballistic, leave a dot where they land on the turf
+    let dn = 0;
+    for (const dr of this.drops) {
+      if (!dr.alive) continue;
+      dr.t += dt; dr.v.y -= 9.8 * dt; dr.v.multiplyScalar(1 - 1.5 * dt); dr.p.addScaledVector(dr.v, dt);
+      if (dr.p.y <= 0.003) {
+        dr.alive = false;
+        if (Math.random() < 0.7) this.splat(new THREE.Vector3(dr.p.x, 0.003, dr.p.z), this.up, dr.c, 0.015 + Math.random() * 0.035);
+        continue;
+      }
+      if (dr.t > 1.5) { dr.alive = false; continue; }
+      this.tmp.position.copy(dr.p); this.tmp.quaternion.identity(); this.tmp.scale.setScalar(1); this.tmp.updateMatrix();
+      this.dropMesh.setMatrixAt(dn, this.tmp.matrix); this.dropMesh.setColorAt(dn, dr.c); dn++;
+    }
+    this.dropMesh.count = dn; this.dropMesh.instanceMatrix.needsUpdate = true;
+    if (this.dropMesh.instanceColor) this.dropMesh.instanceColor.needsUpdate = true;
+    // mist puff: a quick, soft burst of colour at the break
+    for (const mi of this.mist) {
+      if (mi.t >= 1) continue;
+      mi.t = Math.min(1, mi.t + dt / 0.22);
+      mi.m.scale.setScalar(0.04 + mi.t * 0.2);
+      (mi.m.material as THREE.MeshBasicMaterial).opacity = 0.45 * (1 - mi.t) * (1 - mi.t);
+      if (mi.t >= 1) mi.m.visible = false;
+    }
   }
 }
 
