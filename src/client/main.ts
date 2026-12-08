@@ -28,6 +28,7 @@ const world = buildWorld(renderer, arena);
 const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 200);
 world.scene.add(camera);
 const vm = new Viewmodel(FOV, 1);
+vm.eye = camera; vm.solids = world.solids; // the bunkers are solid for the marker and hands too
 vm.load('models/viewmodel.glb').catch((e) => console.error('viewmodel', e));
 
 const input = new Input(canvas);
@@ -37,6 +38,7 @@ const bot = new PeekBot(world.scene, -2.56, -10.1);
 paint.targets.push(bot);
 const sfx = new Sfx();
 const puffs = new MuzzlePuffs(world.scene);
+
 
 let player = newPlayer(1);
 let shots = 0, cooldown = 0, started = false;

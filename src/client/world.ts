@@ -2,6 +2,10 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { bunkerGeometry } from './bunkers';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
+THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
+THREE.Mesh.prototype.raycast = acceleratedRaycast;
 import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 
 export interface World {
@@ -106,5 +110,7 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   const solids: THREE.Mesh[] = [];
   for (const b of BUNKERS) { const m = bunkerMesh(b); scene.add(m); solids.push(m); }
 
+  // fast ray tests against the real inflatable shapes (paint, aim, viewmodel collision)
+  for (const m of solids) if ((m as THREE.Mesh).isMesh) (m as THREE.Mesh).geometry.computeBoundsTree();
   return { scene, solids, ground: turf };
 }

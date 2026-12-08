@@ -48,7 +48,8 @@ export class HandRig {
   private arms = {} as Record<Side, Arm>;
   curlSign: Record<Side, number> = { R: -1, L: -1 };
   /** a hand placed in eye space instead of on the marker (e.g. braced on the bunker), blended by w */
-  free: Record<Side, { anchor: Anchor; w: number; mirrorFrom?: Side } | null> = { R: null, L: null };
+  /** mirrorW blends this hand's own finger shape (0) toward the other hand's shape mirrored (1), using mirrorAnchor's settings */
+  free: Record<Side, { anchor: Anchor; w: number; mirrorFrom?: Side; mirrorW?: number; mirrorAnchor?: Anchor } | null> = { R: null, L: null };
   /** per finger bone: left frame = Mx * right frame * C (bind pose), keyed like 'Index2' */
   private fingerMirror = new Map<string, THREE.Matrix4>();
   private armNode: THREE.Object3D | null = null; private armRest = new THREE.Matrix4(); private armMirror = new THREE.Matrix4();
@@ -212,7 +213,7 @@ export class HandRig {
       const d = Math.max(Math.abs(L1 - L2) + 1e-3, Math.min(L1 + L2 - 1e-3, toT.length()));
       const dir = toT.normalize();
       // left-handed hold: use the other arm's elbow hint, mirrored across the screen centre
-      const src = fr?.mirrorFrom && fr.mirrorFrom !== side ? this.arms[fr.mirrorFrom].pole.clone().multiply(new THREE.Vector3(-1, 1, 1)) : arm.pole.clone();
+      const src = fr?.mirrorFrom && fr.mirrorFrom !== side && (fr.mirrorW ?? 1) > 0.5 ? this.arms[fr.mirrorFrom].pole.clone().multiply(new THREE.Vector3(-1, 1, 1)) : arm.pole.clone();
       const pole = this.root.localToWorld(src).sub(S);
       pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
       const along = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
@@ -247,23 +248,23 @@ export class HandRig {
 
   private applyFingers(side: Side) {
     const arm = this.arms[side], fr = this.free[side];
-    if (fr && fr.mirrorFrom && fr.mirrorFrom !== side && this.fingerMirror.size) {
+    const own = fr && fr.w > 0 ? blendAnchor(this.anchors[side], fr.anchor, Math.min(1, fr.w)) : this.anchors[side];
+    const q = this.fingerQuats(side, own);
+    const mw = fr && fr.mirrorFrom && fr.mirrorFrom !== side && this.fingerMirror.size ? (fr.mirrorW ?? 1) : 0;
+    if (mw > 0) {
       // the other hand's finger shape, mirrored joint by joint onto this hand
-      const src = this.fingerQuats(fr.mirrorFrom, fr.anchor);
-      const toLeft = side === 'L';
+      const src = this.fingerQuats(fr!.mirrorFrom!, fr!.mirrorAnchor ?? fr!.anchor);
+      const toLeft = side === 'L', mq = new THREE.Quaternion();
       for (const f of FINGERS) for (let n = 0; n < 3; n++) {
         const key = f + (n + 1);
         const Cc = this.fingerMirror.get(key)!, Cp = n === 0 ? this.handMirror : this.fingerMirror.get(f + n)!;
         const m = new THREE.Matrix4().makeRotationFromQuaternion(src.get(key)!);
         // left local = Cp^-1 * right local * Cc ; right local = Cp * left local * Cc^-1
         const out = toLeft ? Cp.clone().invert().multiply(m).multiply(Cc) : Cp.clone().multiply(m).multiply(Cc.clone().invert());
-        arm.fingers[f][n].quaternion.setFromRotationMatrix(out);
+        mq.setFromRotationMatrix(out);
+        q.get(key)!.slerp(mq, mw);
       }
-      arm.hand.updateMatrixWorld(true);
-      return;
     }
-    const a = fr && fr.w > 0 ? blendAnchor(this.anchors[side], fr.anchor, Math.min(1, fr.w)) : this.anchors[side];
-    const q = this.fingerQuats(side, a);
     for (const f of FINGERS) arm.fingers[f].forEach((b, k) => b.quaternion.copy(q.get(f + (k + 1))!));
     arm.hand.updateMatrixWorld(true);
   }
