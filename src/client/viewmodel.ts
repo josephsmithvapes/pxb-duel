@@ -30,8 +30,8 @@ export class Viewmodel {
 
   constructor(fov: number, aspect: number) {
     this.camera = new THREE.PerspectiveCamera(fov, aspect, 0.01, 10);
-    this.scene.add(new THREE.HemisphereLight(0xeef6ff, 0x405040, 2.0));
-    const key = new THREE.DirectionalLight(0xffffff, 1.8); key.position.set(-1, 2, 1); this.scene.add(key);
+    this.scene.add(new THREE.HemisphereLight(0xeef6ff, 0x302a28, 1.1));
+    const key = new THREE.DirectionalLight(0xffe4d0, 2.2); key.position.set(-1, 2, 1); this.scene.add(key);
     this.scene.add(this.camera);
     this.camera.add(this.pivot); this.pivot.add(this.motion); this.motion.add(this.cant); this.cant.add(this.inner);
   }
@@ -251,7 +251,7 @@ export class Viewmodel {
         need += more;
       }
       if (need < this.push) need = this.push + (need - this.push) * (1 - Math.exp(-10 * dt)); // ease back out; never lag going in
-      this.push = Math.min(0.45, Math.max(0, need));
+      this.push = Math.min(0.25, Math.max(0, need));
       const T = new THREE.Matrix4().makeTranslation(dir.x * this.push, dir.y * this.push, dir.z * this.push);
       gun = T.clone().multiply(gun); R = T.clone().multiply(R); L = T.clone().multiply(L);
     }

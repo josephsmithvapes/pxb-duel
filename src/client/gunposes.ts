@@ -7,7 +7,8 @@ import { solveLaunch } from './paint';
 export type PoseAction = 'rest' | 'tuck' | 'peekR' | 'peekL' | 'top' | 'lookRin' | 'lookRout' | 'lookLin' | 'lookLout';
 export const LOOK_ACTIONS: PoseAction[] = ['lookRin', 'lookRout', 'lookLin', 'lookLout'];
 /** poses where the left hand is off the marker, braced on the bunker */
-export const HAND_ON_BUNKER: PoseAction[] = ['tuck', ...LOOK_ACTIONS];
+/** poses with a hand off the marker, on the bunker. First person keeps both hands on the marker now, so none. */
+export const HAND_ON_BUNKER: PoseAction[] = [];
 /** the same moment seen from the other side (used for the left-handed mirror) */
 export function mirrorAction(a: PoseAction): PoseAction {
   return ({ peekR: 'peekL', peekL: 'peekR', lookRin: 'lookLin', lookLin: 'lookRin', lookRout: 'lookLout', lookLout: 'lookRout' } as Partial<Record<PoseAction, PoseAction>>)[a] ?? a;
@@ -26,7 +27,13 @@ export const POSE_BUNKER_LABEL: Record<string, string> = { temple: 'TEMPLE', dor
 export const CONVERGE = 18;
 
 export function loadSavedPoses(): GunPoses | null {
-  try { const s = localStorage.getItem(POSE_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
+  try {
+    const s = localStorage.getItem(POSE_KEY); if (!s) return null;
+    const p = JSON.parse(s) as GunPoses;
+    // retired: palm-on-bunker tucks and the look start/out poses (looks blend toward the peeks now)
+    for (const k of Object.keys(p)) if (p[k].hand || /look[RL](in|out)$/.test(k)) delete p[k];
+    return p;
+  } catch { return null; }
 }
 export function savePoses(p: GunPoses) { try { localStorage.setItem(POSE_KEY, JSON.stringify(p)); } catch { /* ignore */ } }
 
@@ -110,8 +117,9 @@ export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THR
   return {
     ...off,
     rest: toPose(rest), peekR: toPose(peekR), peekL: toPose(peekL), top: toPose(rest),
-    // tucked in the middle of a bunker: marker up, left palm on the bunker
-    tuck: look(0.15, -0.1),
+    // tucked: both hands on the marker, stood up barrel-to-the-sky and pulled in low so it fits against the bunker
+    // tucked: both hands on, low ready with the barrel down at the turf, so it stays under your view and off the bunker
+    tuck: (() => { const t = toPose(rotAbout(new THREE.Vector3(1, 0, 0), -0.95, pivot, rest)); t.pos = [t.pos[0] - 0.03, t.pos[1] - 0.06, t.pos[2] + 0.12]; return t; })(),
     // the bunker edge sits 0.30 m to the side when tucked and just behind the eye when out
     lookRin: look(0.15, -0.1), lookRout: look(0.15 - LEAN, -0.1 - LEAN),
     lookLin: look(0.15, -0.1), lookLout: look(0.15 + LEAN, -0.1 + LEAN),

@@ -2,6 +2,7 @@
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
 import { segmentCapsule, type HitTarget } from './paint';
+import { BUNKERS } from '../shared/field';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
@@ -13,6 +14,7 @@ class BotBody {
   private actions = new Map<string, THREE.AnimationAction>();
   private cur: THREE.AnimationAction | null = null;
   private spine: THREE.Bone | null;
+  private spines: THREE.Bone[] = [];
   private mats: THREE.MeshStandardMaterial[] = [];
   constructor(gltf: { scene: THREE.Object3D; animations: THREE.AnimationClip[] }, marker: THREE.Object3D) {
     const char = gltf.scene;
@@ -22,7 +24,7 @@ class BotBody {
     this.root.add(char);
     char.traverse((o) => {
       const m = o as THREE.Mesh;
-      if (m.isMesh) { m.frustumCulled = false; const mat = (m.material as THREE.MeshStandardMaterial).clone(); m.material = mat; this.mats.push(mat); }
+      if (m.isMesh) { m.frustumCulled = false; m.castShadow = true; const mat = (m.material as THREE.MeshStandardMaterial).clone(); m.material = mat; this.mats.push(mat); }
     });
     this.mixer = new THREE.AnimationMixer(char);
     for (const c of gltf.animations) this.actions.set(c.name, this.mixer.clipAction(c));
@@ -30,13 +32,16 @@ class BotBody {
       const a = this.actions.get(n); if (a) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
     }
     this.spine = B(char, 'Spine1');
+    this.spines = ['Spine', 'Spine1', 'Spine2', 'Neck'].map((n) => B(char, n)).filter(Boolean);
 
     // marker in the right hand: grip at the palm, barrel toward the left hand, measured in the aiming pose
     const rh = B(char, 'RightHand'), lh = B(char, 'LeftHand'), rf = B(char, 'RightHandMiddle1');
     this.play('idle_aiming', 0); this.mixer.update(0.01); this.root.updateMatrixWorld(true);
     const gun = new THREE.Group(); marker.rotation.y = -Math.PI / 2; gun.add(marker); // barrel along +Z
     marker.updateMatrixWorld(true);
-    const g = marker.getObjectByName('Grip'); const grip = g ? g.position.clone().applyMatrix4(marker.matrix) : new THREE.Vector3();
+    // grip just under the trigger, measured on the marker model (its marker node gets pruned by the optimizer)
+    const g = marker.getObjectByName('Grip');
+    const grip = (g ? g.position.clone() : new THREE.Vector3(-0.17, 0.08, 0.0)).applyMatrix4(marker.matrix);
     const R = rh.getWorldPosition(new THREE.Vector3()), L = lh.getWorldPosition(new THREE.Vector3()), F = rf.getWorldPosition(new THREE.Vector3());
     const palm = R.clone().lerp(F, 0.6);
     const fwd = L.clone().sub(palm).normalize();
@@ -57,8 +62,22 @@ class BotBody {
     this.cur = a;
   }
 
-  update(dt: number, flinch: number, flash: number) {
+  /** lean: -1..1 in world terms along `side` (unit, horizontal): tilt the upper body out past the edge */
+  update(dt: number, flinch: number, flash: number, lean = 0, side?: THREE.Vector3) {
     this.mixer.update(dt);
+    if (side && Math.abs(lean) > 0.001) {
+      const up = new THREE.Vector3(0, 1, 0), axis = new THREE.Vector3().crossVectors(up, side).normalize();
+      // spread the tilt over the spine; neck counters a little so the head stays level-ish
+      const share = [0.35, 0.35, 0.3, -0.25];
+      this.root.updateMatrixWorld(true);
+      this.spines.forEach((b, i) => {
+        const qw = new THREE.Quaternion().setFromAxisAngle(axis, lean * 0.8 * share[i]);
+        const bw = b.getWorldQuaternion(new THREE.Quaternion());
+        const pw = b.parent!.getWorldQuaternion(new THREE.Quaternion()).invert();
+        b.quaternion.copy(pw.multiply(qw.multiply(bw)));
+        b.updateMatrixWorld(true);
+      });
+    }
     // a quick flinch on top of whatever is playing
     if (this.spine && flinch > 0) this.spine.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-flinch * 0.35, 0, 0)));
     for (const m of this.mats) m.emissive.setRGB(flash, flash * 0.3, flash * 0.6);
@@ -73,7 +92,7 @@ export class PeekBot implements HitTarget {
   hits = 0;
   onHitCb?: () => void;
 
-  constructor(scene: THREE.Scene, private homeX: number, homeZ: number, private peekDist = 0.95) {
+  constructor(scene: THREE.Scene, private homeX: number, homeZ: number, private peekDist = 0.35) {
     const mat = new THREE.MeshToonMaterial({ color: 0x2c4f86 });
     this.body = new THREE.Mesh(new THREE.CapsuleGeometry(0.27, 1.15, 6, 12), mat);
     this.body.position.y = 0.85;
@@ -82,7 +101,14 @@ export class PeekBot implements HitTarget {
     const hopper = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.26), new THREE.MeshToonMaterial({ color: 0xeeeeee }));
     hopper.position.set(-0.12, 1.4, 0.38);
     this.group.add(this.body, mask, hopper);
-    this.group.position.set(homeX, 0, homeZ);
+    // tuck in behind the middle of the nearest bunker; peeks step to just inside its edge
+    const near = BUNKERS.reduce((a, b) => (Math.hypot(b.x - homeX, b.z - homeZ) < Math.hypot(a.x - homeX, a.z - homeZ) ? b : a));
+    if (Math.hypot(near.x - homeX, near.z - homeZ) < 2.5) {
+      this.homeX = near.x;
+      this.peekDist = Math.max(0.2, near.hx - 0.05); // step to the edge; the lean puts head, shoulder and marker out
+      homeZ = near.z + Math.sign(homeZ - near.z || -1) * (near.hz + 0.45);
+    }
+    this.group.position.set(this.homeX, 0, homeZ);
     scene.add(this.group);
     // swap the greybox for the character once she loads
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -118,17 +144,23 @@ export class PeekBot implements HitTarget {
         // her own left/right: she faces you, so moving +x on the field is her left when you're at +z
         const facingSign = Math.sign(faceZ - this.group.position.z) || 1;
         const dirX = Math.sign(this.target - this.offset) * facingSign;
-        this.char.play(moving ? (dirX > 0 ? 'walk_left' : 'walk_right') : this.out ? 'idle_aiming' : 'idle', 0.15);
+        // tucked: rifle idle. Peeking: aim, a quick side-step to the edge, then lean the upper body out
+        this.char.play(this.out ? 'idle_aiming' : moving ? (dirX > 0 ? 'walk_left' : 'walk_right') : 'idle', 0.12);
       }
-      this.char.update(dt, this.flinch, this.flash);
+      this.lean += ((this.out && this.dead <= 0 ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
+      this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));
     }
   }
   private dead = 0;
+  /** -1..1 upper-body lean toward world +x */
+  lean = 0;
 
   testSegment(a: THREE.Vector3, b: THREE.Vector3, r: number) {
     if (this.dead > 0) return null; // already down
     const p = this.group.position;
-    return segmentCapsule(a, b, r, p.x, p.z, 0.3, 1.6, 0.27);
+    const legs = segmentCapsule(a, b, r, p.x, p.z, 0.05, 0.85, 0.2);
+    const top = segmentCapsule(a, b, r, p.x + this.lean * 0.32, p.z, 0.85, 1.75, 0.24);
+    return legs === null ? top : top === null ? legs : Math.min(legs, top);
   }
 
   onHit() {

@@ -13,6 +13,8 @@ export interface World {
   scene: THREE.Scene;
   solids: THREE.Mesh[]; // things paint can hit
   ground: THREE.Mesh;
+  /** per-frame ambience (dust drift) */
+  tick(dt: number): void;
 }
 
 function toonGradient() {
@@ -47,22 +49,23 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   pm.dispose();
   // indoor arena: panorama for the surrounding space and for reflections on the vinyl
   scene.background = new THREE.Color(0x10202c);
-  scene.fog = new THREE.Fog(A.fog, 40, 120);
+  // dark hall: the floods do the lighting
+  scene.fog = new THREE.Fog(new THREE.Color(A.fog).multiplyScalar(0.35), 22, 85);
+  scene.environmentIntensity = 0.28;
   new THREE.TextureLoader().load(A.pano, (tex) => {
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.colorSpace = THREE.SRGBColorSpace;
     scene.background = tex;
-    scene.backgroundIntensity = 0.95;
+    scene.backgroundIntensity = 0.28;
     const pm2 = new THREE.PMREMGenerator(renderer);
     scene.environment = pm2.fromEquirectangular(tex).texture;
     pm2.dispose();
   });
 
   // cool fluorescent overheads
-  const hemi = new THREE.HemisphereLight(A.sky, A.ground, 1.5);
-  const sun = new THREE.DirectionalLight(A.key, 1.7);
-  sun.position.set(-4, 20, 3);
-  scene.add(hemi, sun);
+  const hemi = new THREE.HemisphereLight(A.sky, A.ground, 0.15);
+  scene.add(hemi);
+  const rave = addRaveLights(scene); void A.key;
 
   const grad = toonGradient();
   // blue astroturf; the floor around the field matches the panorama's floor so they blend
@@ -129,7 +132,10 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
 
   // fast ray tests against the real inflatable shapes (paint, aim, viewmodel collision)
   for (const m of solids) if ((m as THREE.Mesh).isMesh) (m as THREE.Mesh).geometry.computeBoundsTree();
-  return { scene, solids, ground: turf };
+  for (const m of solids) { m.castShadow = true; m.receiveShadow = true; }
+  turf.receiveShadow = true; floor.receiveShadow = true;
+  const dust = addDust(scene);
+  return { scene, solids, ground: turf, tick: (dt: number) => { if (!(dt > 0)) return; dust(dt); rave(dt); } };
 }
 
 /** Netting, posts, hanging lights, flag stations and pit gear around the field. */
@@ -203,4 +209,119 @@ function addSurroundings(scene: THREE.Scene, W: number, L: number, gapX: number,
     }
   }
   void gapX; void gapZ;
+}
+
+/**
+ * Rave rig: a low directional key that throws long hard shadows, coloured side washes,
+ * moving-head spots sweeping the field and laser fans scanning through the haze.
+ */
+function addRaveLights(scene: THREE.Scene) {
+  const PAL = [0xff2bd6, 0x22e1ff, 0x7b2bff, 0x2bff88, 0xff3b3b, 0xffd12b].map((c) => new THREE.Color(c));
+  // key: low and raking for long, sharp shadows
+  const key = new THREE.DirectionalLight(0xd9c8ff, 1.5);
+  key.position.set(-22, 9, -14); key.target.position.set(0, 0, 0);
+  key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+  const sc = key.shadow.camera; sc.left = -32; sc.right = 32; sc.top = 32; sc.bottom = -32; sc.near = 1; sc.far = 80;
+  key.shadow.bias = -0.0005; key.shadow.normalBias = 0.03;
+  scene.add(key, key.target);
+  const washL = new THREE.DirectionalLight(0xff2bd6, 0.55); washL.position.set(25, 4, 6);
+  const washR = new THREE.DirectionalLight(0x22e1ff, 0.55); washR.position.set(-25, 4, -6);
+  scene.add(washL, washR);
+
+  // beam texture: fades out along its length
+  const cv = document.createElement('canvas'); cv.width = 4; cv.height = 128;
+  const cx = cv.getContext('2d')!, g = cx.createLinearGradient(0, 0, 0, 128);
+  g.addColorStop(0, 'rgba(255,255,255,0)'); g.addColorStop(0.6, 'rgba(255,255,255,0.4)'); g.addColorStop(1, 'rgba(255,255,255,1)');
+  cx.fillStyle = g; cx.fillRect(0, 0, 4, 128);
+  const beamTex = new THREE.CanvasTexture(cv);
+  const housing = new THREE.MeshStandardMaterial({ color: 0x15151a, roughness: 0.4, metalness: 0.8 });
+
+  // moving heads on the rafters
+  const heads: { spot: THREE.SpotLight; cone: THREE.Mesh; lens: THREE.MeshBasicMaterial; ph: number; base: THREE.Vector3 }[] = [];
+  const H = 10.5;
+  for (const [x, z] of [[-12, -16], [12, -16], [-12, 16], [12, 16], [0, -24], [0, 24]]) {
+    const spot = new THREE.SpotLight(0xffffff, 380, 60, 0.18, 0.4, 1.5);
+    spot.position.set(x, H, z); scene.add(spot, spot.target);
+    const len = 16;
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.08, Math.tan(0.18) * len, len, 16, 1, true),
+      new THREE.MeshBasicMaterial({ map: beamTex, transparent: true, opacity: 0.12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+    cone.geometry.translate(0, -len / 2, 0); // pivot at the lamp
+    cone.position.copy(spot.position); scene.add(cone);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.45, 12), housing); body.position.set(x, H + 0.3, z); scene.add(body);
+    const lens = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    const l = new THREE.Mesh(new THREE.SphereGeometry(0.14, 12, 8), lens); l.position.set(x, H, z); scene.add(l);
+    heads.push({ spot, cone, lens, ph: Math.random() * 10, base: new THREE.Vector3(x * 0.3, 0, z * 0.3) });
+  }
+
+  // lasers: fans of thin bright lines from emitters at each end
+  const lasers: { m: THREE.Mesh; from: THREE.Vector3; i: number; n: number; side: number }[] = [];
+  const laserGeo = new THREE.CylinderGeometry(0.012, 0.012, 1, 4, 1, true); laserGeo.translate(0, 0.5, 0);
+  for (const side of [1, -1]) {
+    const from = new THREE.Vector3(side * 8, 7.5, side * (FIELD.halfLength + 3));
+    const em = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 0.5), housing); em.position.copy(from); scene.add(em);
+    const n = 9;
+    for (let i = 0; i < n; i++) {
+      const m = new THREE.Mesh(laserGeo, new THREE.MeshBasicMaterial({ color: 0x2bff88, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      m.position.copy(from); m.scale.set(1, 70, 1); scene.add(m);
+      lasers.push({ m, from, i, n, side });
+    }
+  }
+
+  let t = 0;
+  const up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), tmp = new THREE.Color();
+  return (dt: number) => {
+    t += dt;
+    // key slowly drifts between violet and pink
+    key.color.copy(PAL[2]).lerp(PAL[0], 0.5 + 0.5 * Math.sin(t * 0.15)).lerp(new THREE.Color(0xffffff), 0.55);
+    heads.forEach((h, k) => {
+      // figure-eight sweep across the field, colour steps every couple of seconds
+      const a = t * 0.6 + h.ph;
+      h.spot.target.position.set(h.base.x + Math.sin(a) * 9, 0, h.base.z + Math.sin(a * 2) * 6);
+      h.spot.target.updateMatrixWorld();
+      const c = PAL[(Math.floor(t / 2.2) + k) % PAL.length];
+      tmp.copy(h.spot.color).lerp(c, Math.min(1, dt * 4)); h.spot.color.copy(tmp);
+      (h.cone.material as THREE.MeshBasicMaterial).color.copy(tmp); h.lens.color.copy(tmp);
+      dir.copy(h.spot.target.position).sub(h.spot.position).normalize();
+      h.cone.quaternion.setFromUnitVectors(up.clone().negate(), dir);
+    });
+    // lasers fan and scan; colour per side, flips on the beat
+    const beat = Math.floor(t / 1.6) % 2;
+    for (const L of lasers) {
+      const spread = 0.9, u = (L.i / (L.n - 1) - 0.5) * spread;
+      const yaw = u + Math.sin(t * 0.8 + L.side) * 0.35;
+      const pitch = -0.18 - 0.12 * Math.sin(t * 1.3 + L.i * 0.4 + L.side * 2);
+      dir.set(Math.sin(yaw), Math.sin(pitch), -L.side * Math.cos(yaw)).normalize();
+      L.m.quaternion.setFromUnitVectors(up, dir);
+      (L.m.material as THREE.MeshBasicMaterial).color.copy(PAL[(L.side > 0 ? 3 : 0) + beat]);
+      (L.m.material as THREE.MeshBasicMaterial).opacity = 0.55 + 0.3 * Math.sin(t * 9 + L.i);
+    }
+  };
+}
+
+/** Slow-drifting dust motes over the field, catching the light. */
+function addDust(scene: THREE.Scene) {
+  const N = 1800, W = FIELD.halfWidth + 2, L = FIELD.halfLength + 2;
+  const pos = new Float32Array(N * 3), vel = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    pos[i * 3] = (Math.random() * 2 - 1) * W; pos[i * 3 + 1] = Math.random() * 7; pos[i * 3 + 2] = (Math.random() * 2 - 1) * L;
+    vel[i * 3] = (Math.random() - 0.5) * 0.08; vel[i * 3 + 1] = (Math.random() - 0.5) * 0.03; vel[i * 3 + 2] = (Math.random() - 0.5) * 0.08;
+  }
+  const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const cv = document.createElement('canvas'); cv.width = cv.height = 32;
+  const cx = cv.getContext('2d')!, g = cx.createRadialGradient(16, 16, 0, 16, 16, 16);
+  g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(1, 'rgba(255,255,255,0)'); cx.fillStyle = g; cx.fillRect(0, 0, 32, 32);
+  const pts = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.035, map: new THREE.CanvasTexture(cv), color: 0xffe9d0, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }));
+  pts.frustumCulled = false; scene.add(pts);
+  let t = 0;
+  return (dt: number) => {
+    t += dt;
+    for (let i = 0; i < N; i++) {
+      const k = i * 3;
+      pos[k] += (vel[k] + Math.sin(t * 0.3 + i) * 0.02) * dt; pos[k + 1] += vel[k + 1] * dt; pos[k + 2] += (vel[k + 2] + Math.cos(t * 0.25 + i) * 0.02) * dt;
+      if (pos[k + 1] < 0) pos[k + 1] = 7; else if (pos[k + 1] > 7) pos[k + 1] = 0;
+      if (Math.abs(pos[k]) > W) pos[k] = -Math.sign(pos[k]) * W;
+      if (Math.abs(pos[k + 2]) > L) pos[k + 2] = -Math.sign(pos[k + 2]) * L;
+    }
+    geo.attributes.position.needsUpdate = true;
+  };
 }

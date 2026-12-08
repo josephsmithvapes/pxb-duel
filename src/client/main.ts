@@ -18,6 +18,8 @@ import { Sfx } from './sfx';
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // hard flood-light shadows
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 renderer.autoClear = false;
 
 const FOV = 62; // vertical; ~90° horizontal on a phone in landscape
@@ -280,7 +282,8 @@ function frame(now: number) {
   const [ex, ey, ez] = eyePosition(player);
   // tucked: lean the head in toward the bunker face (distance set per bunker in the editor)
   const kindNow = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;
-  const wantIn = kindNow ? Math.max(0, FACE_GAP - faceDist(coverCfg, kindNow)) * (1 - Math.min(1, player.rise * 1.5)) * (1 - player.off) : 0;
+  // no lean-in now that both hands stay on the marker: the tucked marker needs the room
+  const wantIn = 0 * (kindNow ? Math.max(0, FACE_GAP - faceDist(coverCfg, kindNow)) : 0);
   leanIn += (wantIn - leanIn) * Math.min(1, dt * 10);
   const nIn = player.spot ? [player.spot.nx, player.spot.nz] : [0, 0];
   camera.position.set(ex + nIn[0] * leanIn, ey, ez + nIn[1] * leanIn);
@@ -292,6 +295,7 @@ function frame(now: number) {
   if (started) { target = pickTarget(); showTarget(); }
 
   paint.update(dt);
+  world.tick(dt);
   puffs.update(dt);
   bot.update(dt, player.x, player.z);
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
@@ -299,9 +303,9 @@ function frame(now: number) {
     const kind = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;
     if (player.mode === 'cover' && player.looking) {
       // quick look: blend look start -> look out as the head comes out
-      const S = player.lookCam > 0 ? 'R' : 'L';
+      // quick look: from the tucked low ready toward that side's peek as the head comes out
       const f = Math.min(1, Math.abs(player.head) / 0.34);
-      vm.setPose(kind, `look${S}in` as const, `look${S}out` as const, f, player.off > 0.5);
+      vm.setPose(kind, 'tuck', player.lookCam > 0 ? 'peekR' : 'peekL', f, player.off > 0.5);
     } else {
       const action = player.mode !== 'cover' ? 'rest' : player.rise > 0.5 ? 'top' : player.peekSide > 0 ? 'peekR' : player.peekSide < 0 ? 'peekL' : 'tuck';
       vm.setPose(kind, action, null, 0, player.off > 0.5);
