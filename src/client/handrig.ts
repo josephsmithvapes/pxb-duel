@@ -185,7 +185,9 @@ export class HandRig {
       const toT = T.clone().sub(S);
       const d = Math.max(Math.abs(L1 - L2) + 1e-3, Math.min(L1 + L2 - 1e-3, toT.length()));
       const dir = toT.normalize();
-      const pole = this.root.localToWorld(arm.pole.clone()).sub(S);
+      // left-handed hold: use the other arm's elbow hint, mirrored across the screen centre
+      const src = fr?.mirrorFrom && fr.mirrorFrom !== side ? this.arms[fr.mirrorFrom].pole.clone().multiply(new THREE.Vector3(-1, 1, 1)) : arm.pole.clone();
+      const pole = this.root.localToWorld(src).sub(S);
       pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
       const along = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
       const h = Math.sqrt(Math.max(0, L1 * L1 - along * along));
