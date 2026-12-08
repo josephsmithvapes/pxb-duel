@@ -131,7 +131,9 @@ export class Replay {
       av.root.rotation.set(0, yaw + Math.PI, 0);
       if (a.you.clip.clip !== this.avatarClip) { this.avatarClip = a.you.clip.clip; av.play(a.you.clip.clip, 0.15, a.you.clip.speed); }
       av.raise = !!a.you.raise;
-      av.update(dt * rate, 0, 0, 0);
+      // your lean tilts the upper body the same way (toward camera-right when positive)
+      const lean = a.you.lean + (b.you.lean - a.you.lean) * k;
+      av.update(dt * rate, 0, 0, lean, new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)));
     }
 
     // balls in the air

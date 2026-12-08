@@ -51,18 +51,44 @@ const replay = new Replay(world.scene, kit);
 replay.onDone = () => { document.body.classList.remove('replaying'); showRoundOver(); };
 const skipReplay = () => { if (replay.playing) replay.stop(); };
 addEventListener('pointerdown', skipReplay); addEventListener('keydown', skipReplay);
-let lastWon = false;
-/** which clip your stand-in body plays in the replay */
+/** balls in the hopper: a full 200 each round */
+const HOPPER_CAP = 200;
+let hopper = HOPPER_CAP;
+const hopEl = document.getElementById('hopper')!, hopFill = document.getElementById('hopFill')!, hopN = document.getElementById('hopN')!;
+function showHopper() {
+  hopFill.style.height = (100 * hopper / HOPPER_CAP).toFixed(1) + '%';
+  hopN.textContent = String(hopper);
+  hopEl.classList.toggle('low', hopper > 0 && hopper <= HOPPER_CAP * 0.2); hopEl.classList.toggle('empty', hopper === 0);
+}
+let lastWon = false, heldLean = 0, heldPop = 0, heldMoveX = 0, heldMoveY = 0;
 let youOut: number | null = null; // walking off after being hit: direction along x
-function yourClip() {
+/** which clip your stand-in body plays in the replay: matches what you're doing in first person */
+let lastPos = { x: 0, z: 0 };
+function yourClip(dt: number) {
   const m = bot.moves;
+  const mir = (c: { clip: string; speed: number }) => (player.gunHand === 'L' ? { clip: c.clip.endsWith('~M') ? c.clip.slice(0, -2) : c.clip + '~M', speed: c.speed } : c);
+  const vx = (player.x - lastPos.x) / Math.max(1e-3, dt), vz = (player.z - lastPos.z) / Math.max(1e-3, dt);
+  lastPos = { x: player.x, z: player.z };
   if (youOut !== null) return m.out;
-  if (player.mode === 'run' || (player.mode === 'free' && player.speed > 2.5)) return m.run;
-  if (player.mode === 'cover' && (player.peekSide !== 0 || player.rise > 0.5)) {
-    return player.peekSide < 0 ? { clip: m.aim.clip.endsWith('~M') ? m.aim.clip.slice(0, -2) : m.aim.clip + '~M', speed: m.aim.speed } : m.aim;
+  const low = player.eyeH < 1.25; // kneeling / tucked behind something low
+  if (player.slide > 0) return { clip: 'm_hip_slide', speed: 1 };
+  if (player.mode === 'run' || player.sprinting) return m.run;
+  if (player.mode === 'cover') {
+    if (player.rise > 0.5) return mir({ clip: 'idle_aiming', speed: 1 }); // up over the top
+    const out = player.peekSide !== 0 && !player.looking;
+    if (low) return out ? mir({ clip: 'idle_crouching_aiming', speed: 1 }) : mir({ clip: 'idle_crouching', speed: 1 });
+    return out ? mir(m.aim) : mir(m.tucked);
   }
-  if (player.mode === 'cover') return m.tucked;
-  return m.aim;
+  // free: moving or standing, kneeling or not, in the direction you're actually going
+  const sp = Math.hypot(vx, vz);
+  if (sp > 0.4) {
+    const fx = -Math.sin(player.yaw), fz = -Math.cos(player.yaw), rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
+    const f = vx * fx + vz * fz, r = vx * rx + vz * rz;
+    const dir = Math.abs(f) >= Math.abs(r) ? (f >= 0 ? 'forward' : 'backward') : r > 0 ? 'right' : 'left';
+    if (low || player.stance === 'kneel') return { clip: 'walk_crouching_' + (dir === 'backward' ? 'forward' : dir), speed: 1 };
+    return { clip: (sp > 2.5 ? 'run_' : 'walk_') + dir, speed: 1 };
+  }
+  return mir({ clip: low || player.stance === 'kneel' ? 'idle_crouching_aiming' : 'idle_aiming', speed: 1 });
 }
 paint.weather(world.solids, world.ground); // old dried paint so the field looks played on
 // practice bot tucks behind the far temple nearest the middle
@@ -209,6 +235,7 @@ const countEl = $('count'), roEl = $('roundOver');
 function startRound() {
   player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
   roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null;
+  hopper = HOPPER_CAP; showHopper();
   round = 'countdown'; countT = 3.0; countEl.style.display = 'flex';
   if (!input.touchActive) canvas.requestPointerLock?.();
 }
@@ -422,7 +449,14 @@ function frame(now: number) {
   tickRound(dt);
   if (started) {
     const live = round === 'live';
-    if (!live) { i.moveX = 0; i.moveY = 0; i.sprint = false; i.fire = false; i.mount = false; i.stance = false; i.lean = 0; i.popUp = 0; }
+    if (live) { heldLean = i.lean; heldPop = i.popUp; heldMoveX = i.moveX; heldMoveY = i.moveY; }
+    if (!live) {
+      // the winner holds the pose they got the kill in (peek, lean, over the top); otherwise hands off
+      const hold = round === 'over' && lastWon && youOut === null;
+      i.moveX = hold && player.mode === 'cover' ? heldMoveX : 0; i.moveY = hold && player.mode === 'cover' ? heldMoveY : 0;
+      i.sprint = false; i.fire = false; i.mount = false; i.stance = false;
+      i.lean = hold ? heldLean : 0; i.popUp = hold ? heldPop : 0;
+    }
     let first = true;
     acc += dt;
     while (acc >= STEP) {
@@ -440,7 +474,7 @@ function frame(now: number) {
       player.speed = 1.25;
     }
     cooldown -= dt;
-    if (i.fire && cooldown <= 0 && player.canFire) { fireBall(); sinceFire = 0; cooldown = 1 / BALL.rof; }
+    if (i.fire && cooldown <= 0 && player.canFire && hopper > 0) { fireBall(); sinceFire = 0; cooldown = 1 / BALL.rof; hopper--; showHopper(); }
   }
 
   const [ex, ey, ez] = eyePosition(player);
@@ -493,7 +527,7 @@ function frame(now: number) {
   }
   { const [ex, ey, ez] = eyePosition(player); bot.update(dt, player.x, player.z, { x: player.x, z: player.z, eye: new THREE.Vector3(ex, ey, ez), paint }); }
   if (started && (round === 'live' || round === 'over')) {
-    replay.record(dt, bot.group, bot.charRoot, { x: player.x, z: player.z, eyeY: camera.position.y, yaw: player.yaw, lean: player.lean, clip: yourClip(), raise: youOut !== null }, paint.ballSnapshot());
+    replay.record(dt, bot.group, bot.charRoot, { x: player.x, z: player.z, eyeY: camera.position.y, yaw: player.yaw, lean: player.lean, clip: yourClip(dt), raise: youOut !== null }, paint.ballSnapshot());
     if (round === 'over' && replay.readyToPlay) {
       document.body.classList.add('replaying'); document.exitPointerLock?.();
       dof.amount = 0; dof.tunnel = 0;
@@ -538,4 +572,4 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };

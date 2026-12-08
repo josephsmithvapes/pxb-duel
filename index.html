@@ -54,6 +54,15 @@
   #stanceBar div.on { background: var(--bone); color: var(--ink); }
   #escHint { position: absolute; bottom: max(14px, env(safe-area-inset-bottom)); right: 16px; font-size: 11px; letter-spacing: .18em; color: var(--bone-dim); }
   body.touch #escHint { display: none; }
+  /* hopper: our hopper's own silhouette, filled to how many balls are left */
+  #hopper { position: absolute; left: max(14px, env(safe-area-inset-left)); bottom: calc(max(14px, env(safe-area-inset-bottom)) + 10px); width: 74px; display: flex; flex-direction: column; align-items: center; gap: 2px; pointer-events: none; }
+  body.touch #hopper { bottom: auto; top: calc(max(10px, env(safe-area-inset-top)) + 26px); }
+  #hopper .shape { position: relative; width: 74px; height: 51px; -webkit-mask: url(ui/hopper.png) center / contain no-repeat; mask: url(ui/hopper.png) center / contain no-repeat; background: #ece8e12e; }
+  #hopper .fill { position: absolute; left: 0; right: 0; bottom: 0; height: 100%; background: linear-gradient(to top, #ff4655, #ff7a85); transition: height .25s linear, background .3s; }
+  #hopper.low .fill { background: linear-gradient(to top, #ffb03a, #ffd23a); }
+  #hopper.empty .shape { background: #ff465533; }
+  #hopper .n { font-size: 12px; font-weight: 800; letter-spacing: .16em; color: var(--bone); }
+  #hopper.empty .n { color: #ff4655; }
   #fps { position: absolute; top: 6px; left: max(8px, env(safe-area-inset-left)); font-size: 11px; letter-spacing: .1em; color: var(--bone-dim); font-family: var(--font-body); }
 
   /* ---------- touch controls ---------- */
@@ -178,6 +187,7 @@
     <canvas id="gauge" width="120" height="72"></canvas>
     <canvas id="dial" width="160" height="28"></canvas>
     <div id="fps"></div>
+    <div id="hopper"><div class="shape"><div class="fill" id="hopFill"></div></div><div class="n" id="hopN">200</div></div>
     <div id="escHint">ESC · MENU &amp; SETTINGS</div>
   </div>
 
