@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<title>PXB Duel — greybox</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: -apple-system, system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud { position: fixed; inset: 0; pointer-events: none; color: #fff; text-shadow: 0 1px 2px #000a; }
+  #cross { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px #0008; }
+  #stats { position: absolute; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); font-size: 14px; font-weight: 600; letter-spacing: .02em; background: #0006; padding: 4px 10px; border-radius: 8px; }
+  #fps { position: absolute; top: 6px; left: max(8px, env(safe-area-inset-left)); font-size: 11px; opacity: .7; }
+  #stanceLbl { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); font-size: 12px; opacity: .8; }
+  .ctl { position: fixed; display: none; pointer-events: auto; border-radius: 50%; background: #ffffff22; border: 2px solid #ffffff66; color: #fff; font-weight: 700; font-size: 13px; align-items: center; justify-content: center; }
+  body.touch .ctl { display: flex; }
+  #fire { right: max(22px, env(safe-area-inset-right)); bottom: 26px; width: 96px; height: 96px; background: #ff4fa344; }
+  #fire.on { background: #ff4fa3aa; }
+  #peek { right: calc(max(22px, env(safe-area-inset-right)) + 112px); bottom: 34px; width: 120px; height: 64px; border-radius: 32px; }
+  #peekKnob { width: 40px; height: 40px; border-radius: 50%; background: #ffffffaa; }
+  #peek span { position: absolute; top: -18px; font-size: 11px; opacity: .8; font-weight: 600; }
+  #stance { right: max(30px, env(safe-area-inset-right)); bottom: 136px; width: 60px; height: 60px; }
+  #stick { position: fixed; display: none; width: 120px; height: 120px; border-radius: 50%; border: 2px solid #ffffff55; background: #ffffff14; pointer-events: none; }
+  #knob { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; border-radius: 50%; background: #ffffff88; }
+  #start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #0b0f14e6; color: #fff; text-align: center; z-index: 5; }
+  #start h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: .06em; }
+  #start p { margin: 4px 0; opacity: .8; font-size: 13px; max-width: 520px; padding: 0 16px; }
+  #start button { margin-top: 16px; font-size: 17px; font-weight: 700; padding: 12px 30px; border-radius: 12px; border: 0; background: #ff4fa3; color: #fff; }
+  #tuneBtn { position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); z-index: 4; width: 36px; height: 36px; border-radius: 10px; border: 0; background: #0007; color: #fff; font-size: 18px; }
+  #tune { position: fixed; top: 52px; right: max(10px, env(safe-area-inset-right)); z-index: 4; background: #0b0f14ee; color: #fff; padding: 10px 12px; border-radius: 12px; font-size: 12px; display: none; width: 250px; max-height: 70vh; overflow: auto; }
+  #tune label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 5px 0; }
+  #tune input[type=range] { width: 130px; }
+  #tune code { display: block; margin-top: 8px; font-size: 11px; word-break: break-all; background: #fff1; padding: 6px; border-radius: 6px; user-select: text; -webkit-user-select: text; }
+  #tune button { margin-top: 6px; margin-right: 6px; font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 0; }
+  #rotate { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #000; color: #fff; z-index: 9; font-size: 18px; text-align: center; padding: 20px; }
+  @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="hud">
+    <div id="cross"></div>
+    <div id="stats">Hits 0 · Shots 0</div>
+    <div id="fps"></div>
+    <div id="stanceLbl">STAND</div>
+  </div>
+  <div id="stick"><div id="knob"></div></div>
+  <div class="ctl" id="peek"><span>PEEK</span><div id="peekKnob"></div></div>
+  <div class="ctl" id="fire">FIRE</div>
+  <div class="ctl" id="stance">KNEEL</div>
+  <button id="tuneBtn" aria-label="Tune viewmodel">⚙</button>
+  <div id="tune"></div>
+  <div id="start">
+    <h1>PXB DUEL · GREYBOX</h1>
+    <p><b>Phone:</b> left thumb moves (push to the edge to sprint) · drag right side to look · hold PEEK and slide left/right to lean, up to rise over cover · KNEEL (while sprinting: slide)</p>
+    <p><b>Keyboard:</b> WASD · mouse · Q/E lean · Space rise · Shift sprint · C kneel/slide · click to fire · R reset</p>
+    <p><b>Controller:</b> sticks · R2 fire · L1/R1 lean · Y rise · L3 sprint · B kneel/slide</p>
+    <button id="go">TAP TO PLAY</button>
+  </div>
+  <div id="rotate">Turn your phone sideways to play</div>
+  <script type="module" src="/src/client/main.ts"></script>
+</body>
+</html>

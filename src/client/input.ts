@@ -1,0 +1,169 @@
+// Unified input: touch (primary), keyboard + mouse, and gamepad (Backbone / standard layout).
+// Every frame the game reads one InputState, so mechanics never care which device is used.
+
+export interface InputState {
+  moveX: number; // -1 left .. 1 right
+  moveY: number; // -1 back .. 1 forward
+  lookX: number; // radians this frame (yaw delta, + = turn right)
+  lookY: number; // radians this frame (pitch delta, + = look up)
+  fire: boolean;
+  sprint: boolean;
+  lean: number; // -1 left .. 1 right (analog depth)
+  popUp: number; // 0..1, rise up over cover
+  stance: boolean; // pressed this frame (cycle stand/kneel, or slide while sprinting)
+}
+
+const LOOK_TOUCH = 0.0055; // rad per px
+const LOOK_MOUSE = 0.0022;
+const LOOK_PAD = 2.6; // rad/s at full stick
+
+export class Input {
+  private keys = new Set<string>();
+  private mouseDX = 0; private mouseDY = 0; private mouseFire = false;
+  private touchLookDX = 0; private touchLookDY = 0;
+  private stick = { id: -1, ox: 0, oy: 0, x: 0, y: 0 };
+  private lookTouchId = -1; private lookLast = { x: 0, y: 0 };
+  private peek = { id: -1, ox: 0, oy: 0, lean: 0, up: 0 };
+  private fireTouch = -1;
+  private stancePressed = false;
+  private padStancePrev = false;
+  touchActive = false;
+  sensitivity = 1;
+
+  constructor(canvas: HTMLCanvasElement) {
+    addEventListener('keydown', (e) => {
+      if (!this.keys.has(e.code) && e.code === 'KeyC') this.stancePressed = true;
+      this.keys.add(e.code);
+    });
+    addEventListener('keyup', (e) => this.keys.delete(e.code));
+    canvas.addEventListener('click', () => { if (!this.touchActive) canvas.requestPointerLock?.(); });
+    addEventListener('mousemove', (e) => {
+      if (document.pointerLockElement === canvas) { this.mouseDX += e.movementX; this.mouseDY += e.movementY; }
+    });
+    addEventListener('mousedown', (e) => { if (e.button === 0 && document.pointerLockElement === canvas) this.mouseFire = true; });
+    addEventListener('mouseup', (e) => { if (e.button === 0) this.mouseFire = false; });
+    this.bindTouch();
+  }
+
+  private bindTouch() {
+    const stickEl = document.getElementById('stick')!;
+    const knob = document.getElementById('knob')!;
+    const fireEl = document.getElementById('fire')!;
+    const peekEl = document.getElementById('peek')!;
+    const peekKnob = document.getElementById('peekKnob')!;
+    const stanceEl = document.getElementById('stance')!;
+    const opts = { passive: false } as AddEventListenerOptions;
+
+    const isUI = (e: TouchEvent) => {
+      const t = e.target as HTMLElement | null;
+      return !!t?.closest?.('#start, #tune, #tuneBtn');
+    };
+    if (matchMedia('(pointer: coarse)').matches) { this.touchActive = true; document.body.classList.add('touch'); }
+    const onStart = (e: TouchEvent) => {
+      if (isUI(e)) return;
+      this.touchActive = true;
+      document.body.classList.add('touch');
+      for (const t of Array.from(e.changedTouches)) {
+        const el = document.elementFromPoint(t.clientX, t.clientY);
+        if (el && (el === fireEl || fireEl.contains(el))) { this.fireTouch = t.identifier; fireEl.classList.add('on'); }
+        else if (el && (el === peekEl || peekEl.contains(el))) {
+          this.peek.id = t.identifier;
+          const r = peekEl.getBoundingClientRect();
+          this.peek.ox = r.left + r.width / 2; this.peek.oy = r.top + r.height / 2;
+          this.updatePeek(t.clientX, t.clientY, peekKnob);
+        }
+        else if (el && (el === stanceEl || stanceEl.contains(el))) { this.stancePressed = true; }
+        else if (t.clientX < innerWidth * 0.45 && this.stick.id < 0) {
+          this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
+          stickEl.style.display = 'block';
+          stickEl.style.left = t.clientX - 60 + 'px'; stickEl.style.top = t.clientY - 60 + 'px';
+          knob.style.transform = 'translate(0px,0px)';
+        } else if (this.lookTouchId < 0) {
+          this.lookTouchId = t.identifier; this.lookLast = { x: t.clientX, y: t.clientY };
+        }
+      }
+      e.preventDefault();
+    };
+    const onMove = (e: TouchEvent) => {
+      if (isUI(e)) return;
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier === this.stick.id) {
+          let dx = t.clientX - this.stick.ox, dy = t.clientY - this.stick.oy;
+          const d = Math.hypot(dx, dy), max = 60;
+          if (d > max) { dx *= max / d; dy *= max / d; }
+          this.stick.x = dx / max; this.stick.y = -dy / max;
+          knob.style.transform = `translate(${dx}px,${dy}px)`;
+        } else if (t.identifier === this.lookTouchId) {
+          this.touchLookDX += t.clientX - this.lookLast.x; this.touchLookDY += t.clientY - this.lookLast.y;
+          this.lookLast = { x: t.clientX, y: t.clientY };
+        } else if (t.identifier === this.peek.id) {
+          this.updatePeek(t.clientX, t.clientY, peekKnob);
+        }
+      }
+      e.preventDefault();
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (isUI(e)) return;
+      for (const t of Array.from(e.changedTouches)) {
+        if (t.identifier === this.stick.id) { this.stick.id = -1; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; }
+        if (t.identifier === this.lookTouchId) this.lookTouchId = -1;
+        if (t.identifier === this.fireTouch) { this.fireTouch = -1; fireEl.classList.remove('on'); }
+        if (t.identifier === this.peek.id) { this.peek.id = -1; this.peek.lean = 0; this.peek.up = 0; peekKnob.style.transform = 'translate(0px,0px)'; }
+      }
+      e.preventDefault();
+    };
+    for (const [n, f] of [['touchstart', onStart], ['touchmove', onMove], ['touchend', onEnd], ['touchcancel', onEnd]] as const) {
+      document.addEventListener(n, f as EventListener, opts);
+    }
+  }
+
+  private updatePeek(x: number, y: number, knob: HTMLElement) {
+    const max = 46;
+    const dx = Math.max(-max, Math.min(max, x - this.peek.ox));
+    const dy = Math.max(-max, Math.min(0, y - this.peek.oy));
+    // a small dead zone, then full lean quickly: peeking must be one fast thumb motion
+    const lean = Math.abs(dx) < 6 ? 0 : Math.sign(dx) * Math.min(1, (Math.abs(dx) - 6) / 30);
+    this.peek.lean = lean; this.peek.up = Math.min(1, -dy / 30);
+    knob.style.transform = `translate(${dx}px,${dy}px)`;
+  }
+
+  read(dt: number): InputState {
+    const k = (c: string) => this.keys.has(c);
+    let moveX = (k('KeyD') ? 1 : 0) - (k('KeyA') ? 1 : 0);
+    let moveY = (k('KeyW') ? 1 : 0) - (k('KeyS') ? 1 : 0);
+    let lookX = this.mouseDX * LOOK_MOUSE + this.touchLookDX * LOOK_TOUCH;
+    let lookY = -(this.mouseDY * LOOK_MOUSE + this.touchLookDY * LOOK_TOUCH);
+    let fire = this.mouseFire || k('KeyF') || this.fireTouch >= 0;
+    let sprint = k('ShiftLeft') || k('ShiftRight');
+    let lean = (k('KeyE') ? 1 : 0) - (k('KeyQ') ? 1 : 0);
+    let popUp = k('Space') ? 1 : 0;
+    let stance = this.stancePressed;
+
+    if (this.stick.id >= 0) {
+      moveX = this.stick.x; moveY = this.stick.y;
+      if (Math.hypot(moveX, moveY) > 0.92 && moveY > 0.5) sprint = true; // push stick to the edge to sprint
+    }
+    if (this.peek.id >= 0) { lean = this.peek.lean; popUp = this.peek.up; }
+
+    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+    for (const p of pads) {
+      if (!p) continue;
+      const dz = (v: number) => (Math.abs(v) < 0.15 ? 0 : v);
+      const lx = dz(p.axes[0] ?? 0), ly = dz(p.axes[1] ?? 0), rx = dz(p.axes[2] ?? 0), ry = dz(p.axes[3] ?? 0);
+      if (lx || ly) { moveX = lx; moveY = -ly; }
+      if (rx || ry) { lookX += Math.sign(rx) * rx * rx * LOOK_PAD * dt; lookY += -Math.sign(ry) * ry * ry * LOOK_PAD * dt; }
+      const b = (i: number) => !!p.buttons[i]?.pressed;
+      if (b(7)) fire = true; // R2
+      if (b(10)) sprint = true; // L3
+      if (b(4)) lean = -1; // L1
+      if (b(5)) lean = 1; // R1
+      if (b(3)) popUp = 1; // Y: rise over cover
+      const st = b(1); // B
+      if (st && !this.padStancePrev) stance = true;
+      this.padStancePrev = st;
+    }
+
+    this.mouseDX = this.mouseDY = 0; this.touchLookDX = this.touchLookDY = 0; this.stancePressed = false;
+    return { moveX, moveY, lookX: lookX * this.sensitivity, lookY: lookY * this.sensitivity, fire, sprint, lean, popUp, stance };
+  }
+}
