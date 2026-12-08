@@ -11,6 +11,8 @@ import { Paint, BALL, MuzzlePuffs, solveLaunch } from './paint';
 import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
+import { DIFFICULTY, saveDifficulty, type Difficulty } from './bot';
+import { segmentCapsule } from './paint';
 import { BUNKERS } from '../shared/field';
 import { mountSpot, FACE_GAP } from '../shared/cover';
 import { loadCoverCfg, faceDist } from './gunposes';
@@ -42,6 +44,31 @@ paint.weather(world.solids, world.ground); // old dried paint so the field looks
 const bot = new PeekBot(world.scene, -2.56, -10.1);
 bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0 };
 paint.targets.push(bot);
+// you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
+let taken = 0;
+paint.targets.push({
+  team: 0,
+  testSegment(a, b, r) {
+    const [ex, ey, ez] = eyePosition(player);
+    const legs = segmentCapsule(a, b, r, player.x, player.z, 0.05, Math.min(0.85, ey - 0.6), 0.2);
+    const top = segmentCapsule(a, b, r, ex, ez, Math.min(0.85, ey - 0.6), ey + 0.12, 0.22);
+    return legs === null ? top : top === null ? legs : Math.min(legs, top);
+  },
+  onHit() {
+    taken++; $('taken').textContent = String(taken); sfx.hit();
+    const h = $('hurt'); h.style.transition = 'none'; h.style.opacity = '1'; requestAnimationFrame(() => { h.style.transition = 'opacity .5s'; h.style.opacity = '0'; });
+  },
+});
+// difficulty: start screen and settings
+const setDiff = (d: Difficulty) => {
+  bot.difficulty = d; saveDifficulty(d);
+  $('diffLbl').textContent = DIFFICULTY[d].label;
+  document.querySelectorAll<HTMLButtonElement>('.diff').forEach((b) => b.classList.toggle('on', b.dataset.d === d));
+};
+document.querySelectorAll<HTMLButtonElement>('.diff').forEach((b) => b.addEventListener('click', () => setDiff(b.dataset.d as Difficulty)));
+queueMicrotask(() => setDiff(bot.difficulty)); // after the HUD helpers below are defined
+// Bot Setup saved something (in another tab): apply it to the bot now
+addEventListener('storage', (e) => { if (e.key && e.key.startsWith('pxb.bot')) bot.reloadSetup(); });
 const sfx = new Sfx();
 const puffs = new MuzzlePuffs(world.scene);
 
@@ -141,7 +168,7 @@ document.getElementById('go')!.addEventListener('click', () => {
   if (!input.touchActive) canvas.requestPointerLock?.();
 });
 addEventListener('keydown', (e) => { if (e.code === 'KeyR') reset(); });
-function reset() { player = newPlayer(1); paint.clearSplats(); bot.hits = 0; shots = 0; updateStats(); }
+function reset() { player = newPlayer(1); paint.clearSplats(); bot.hits = 0; shots = 0; taken = 0; $('taken').textContent = '0'; updateStats(); }
 
 // --- viewmodel tuning panel (values persist on this device) ---
 const TUNE_KEY = 'pxb.vmtune';
@@ -183,6 +210,10 @@ function buildTunePanel() {
     arow.append(b);
   }
   panel.append(h, arow);
+  const bh = document.createElement('h2'); bh.textContent = 'BOT'; bh.style.marginTop = '14px';
+  const brow = document.createElement('div'); brow.className = 'row';
+  for (const d of Object.keys(DIFFICULTY) as Difficulty[]) { const b = document.createElement('button'); b.textContent = DIFFICULTY[d].label; b.className = 'diff'; b.dataset.d = d; b.addEventListener('click', () => setDiff(d)); brow.append(b); }
+  panel.append(bh, brow); queueMicrotask(() => setDiff(bot.difficulty));
   // team kit: you pick yours; the practice bot wears the other team
   const kh = document.createElement('h2'); kh.textContent = 'KIT'; kh.style.marginTop = '14px';
   const trow = document.createElement('div'); trow.className = 'row';
@@ -337,7 +368,7 @@ function frame(now: number) {
   paint.update(dt);
   world.tick(dt);
   puffs.update(dt);
-  bot.update(dt, player.x, player.z);
+  { const [ex, ey, ez] = eyePosition(player); bot.update(dt, player.x, player.z, { x: player.x, z: player.z, eye: new THREE.Vector3(ex, ey, ez), paint }); }
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
   {
     const kind = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;

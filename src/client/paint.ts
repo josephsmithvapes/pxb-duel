@@ -21,6 +21,8 @@ export interface HitTarget {
   /** returns distance along the segment (0..1) if hit, else null */
   testSegment(a: THREE.Vector3, b: THREE.Vector3, r: number): number | null;
   onHit(point: THREE.Vector3, owner: number): void;
+  /** balls fired by this owner pass through (no friendly fire on yourself) */
+  team?: number;
 }
 
 const MAX_BALLS = 160, MAX_SPLATS = 420, MAX_DROPS = 320, MAX_MIST = 24;
@@ -184,7 +186,7 @@ export class Paint {
 
       // players first
       let hitT: HitTarget | null = null, bestT = 2;
-      for (const tg of this.targets) { const t = tg.testSegment(this.a, this.b, BALL.radius); if (t !== null && t < bestT) { bestT = t; hitT = tg; } }
+      for (const tg of this.targets) { if (tg.team === ball.owner) continue; const t = tg.testSegment(this.a, this.b, BALL.radius); if (t !== null && t < bestT) { bestT = t; hitT = tg; } }
 
       // world
       this.d.subVectors(this.b, this.a);

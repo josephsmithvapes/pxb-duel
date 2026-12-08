@@ -1,8 +1,8 @@
 // Practice opponent: tucks behind a bunker and pops out to either side.
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
-import { segmentCapsule, type HitTarget } from './paint';
-import { BUNKERS } from '../shared/field';
+import { segmentCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
+import { BUNKERS, type Bunker } from '../shared/field';
 import { applyKit, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -58,12 +58,13 @@ class Spring {
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
 export const BOT_MOVES_KEY = 'pxb.botmoves.v1';
-export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'death';
+export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
   aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
   strafeL: { label: 'STEP OUT LEFT', clip: 'walk_left', speed: 1 },
   strafeR: { label: 'STEP OUT RIGHT', clip: 'walk_right', speed: 1 },
+  run: { label: 'RUN TO NEXT BUNKER', clip: 'sprint_forward', speed: 1 },
   death: { label: 'HIT / ELIMINATED', clip: 'death_from_the_front', speed: 1 },
 };
 export type BotMoves = Record<BotState, { clip: string; speed: number }>;
@@ -287,6 +288,8 @@ export class BotBody {
     if (instant || !this.g || this.g.anchor !== g.anchor) { this.g = cloneGrip(g); this.goal = null; this.syncObjects(); }
     else this.goal = cloneGrip(g);
   }
+  /** pick up saved grip settings (e.g. saved in Bot Setup in another tab) */
+  reloadGrips() { this.gripSet = loadGripSet(); this.setGrip(this.gripFor(this.currentClip())); }
   /** editor: stop easing toward the saved grip so live edits stick */
   hold() { this.goal = null; }
   /** copy of the live grip, for saving */
@@ -360,6 +363,37 @@ export class BotBody {
       const p = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(p, q, new THREE.Vector3());
       this.g.target[sd] = { pos: p.toArray(), quat: q.toArray() };
     }
+    this.syncObjects(); this.goal = null;
+  }
+  /** hand the marker to the other hand: it seats in that palm (trigger grip), the first hand takes the front grip */
+  swapAnchor(sd: 'R' | 'L') {
+    if (this.g.anchor === sd) return;
+    const other = sd === 'R' ? 'L' : 'R';
+    // the marker keeps pointing where it points now; it slides so its grip sits where the new trigger hand is,
+    // and that hand turns to take the grip
+    const gunW0 = this.W(this.gun), gp0 = new THREE.Vector3(), gq0 = new THREE.Quaternion(); gunW0.decompose(gp0, gq0, new THREE.Vector3());
+    const hW0 = this.W(this.hand[sd]), hp = new THREE.Vector3(), hq0 = new THREE.Quaternion(), hs = new THREE.Vector3(); hW0.decompose(hp, hq0, hs);
+    this.g.anchor = sd;
+    const spot = this.spotFor(sd), sp = new THREE.Vector3(), sq = new THREE.Quaternion(); spot.decompose(sp, sq, new THREE.Vector3());
+    const gunPos = hp.clone().sub(sp.clone().applyQuaternion(gq0));
+    const handQ = gq0.clone().multiply(sq);
+    // the hand's new pose as an offset from its clip pose (chest space)
+    const cq = this.chest.getWorldQuaternion(new THREE.Quaternion()), ci = cq.clone().invert();
+    const scale = this.root.children[0].scale.x || 1, ah = this.animHand[sd];
+    this.g.delta[sd] = { pos: hp.clone().sub(ah.pos).applyQuaternion(ci).divideScalar(scale).toArray(), quat: ci.clone().multiply(handQ).multiply(ah.quat.clone().invert()).multiply(cq).toArray() };
+    // marker in that hand's space
+    const handW = new THREE.Matrix4().compose(hp, handQ, hs);
+    const m = handW.invert().multiply(new THREE.Matrix4().compose(gunPos, gq0, new THREE.Vector3(1, 1, 1)));
+    const p = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(p, q, new THREE.Vector3());
+    this.g.gun = { pos: p.toArray(), quat: q.toArray() };
+    // the other hand moves onto the front grip
+    const t = new THREE.Vector3(), tq = new THREE.Quaternion(); this.spotFor(other).decompose(t, tq, new THREE.Vector3());
+    this.g.target[other] = { pos: t.toArray(), quat: tq.toArray() };
+    this.g.delta[other] = I_PQ();
+    this.g.other.on = true; if (this.g.other.w < 0.05) this.g.other.w = 1;
+    // finger shapes and curls follow their roles
+    if (this.g.fingers) this.g.fingers = { R: { ...this.g.fingers.L }, L: { ...this.g.fingers.R } };
+    [this.g.curlR, this.g.curlL] = [this.g.curlL, this.g.curlR];
     this.syncObjects(); this.goal = null;
   }
   /** switch which hand holds the marker without anything jumping */
@@ -581,15 +615,37 @@ export class BotBody {
   }
 }
 
+/** How the practice bot plays: how often and how long she peeks, how well she shoots, how hard she pushes up. */
+export type Difficulty = 'easy' | 'medium' | 'hard';
+export const DIFFICULTY: Record<Difficulty, { label: string; tucked: [number, number]; out: [number, number]; reaction: number; rof: number; spread: number; pushEvery: number; pushChance: number; runGun: boolean }> = {
+  easy: { label: 'EASY', tucked: [2.2, 3.8], out: [0.6, 1.0], reaction: 0.55, rof: 2.5, spread: 4.0, pushEvery: 6, pushChance: 0.25, runGun: false },
+  medium: { label: 'MEDIUM', tucked: [1.3, 2.6], out: [0.9, 1.5], reaction: 0.35, rof: 5, spread: 2.2, pushEvery: 4, pushChance: 0.5, runGun: false },
+  hard: { label: 'HARD', tucked: [0.6, 1.5], out: [1.2, 2.0], reaction: 0.18, rof: 9, spread: 1.1, pushEvery: 2, pushChance: 0.8, runGun: true },
+};
+export const BOT_DIFF_KEY = 'pxb.botdiff.v1';
+export function loadDifficulty(): Difficulty { try { const d = localStorage.getItem(BOT_DIFF_KEY); if (d && d in DIFFICULTY) return d as Difficulty; } catch { /* storage unavailable */ } return 'medium'; }
+export function saveDifficulty(d: Difficulty) { try { localStorage.setItem(BOT_DIFF_KEY, d); } catch { /* ignore */ } }
+const rnd = (r: [number, number]) => r[0] + Math.random() * (r[1] - r[0]);
+
+/** What the bot sees of you each frame. */
+export interface BotView { x: number; z: number; eye: THREE.Vector3; paint: Paint }
+
 export class PeekBot implements HitTarget {
   group = new THREE.Group();
+  team = 1;
   private body: THREE.Mesh;
   private offset = 0; private target = 0; private timer = 1.5; private out = false;
   private flash = 0;
   hits = 0;
   onHitCb?: () => void;
+  difficulty: Difficulty = loadDifficulty();
+  /** the bunker she's playing and where she tucks behind it */
+  private cover!: Bunker; private home!: Bunker; private coverZ = 0; private peekDist = 0.35;
+  /** advancing to the next bunker */
+  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker } | null = null;
+  private peeks = 0; private outFor = 0; private fireT = 0;
 
-  constructor(scene: THREE.Scene, private homeX: number, homeZ: number, private peekDist = 0.35) {
+  constructor(scene: THREE.Scene, homeX: number, homeZ: number) {
     const mat = new THREE.MeshToonMaterial({ color: 0x2c4f86 });
     this.body = new THREE.Mesh(new THREE.CapsuleGeometry(0.27, 1.15, 6, 12), mat);
     this.body.position.y = 0.85;
@@ -598,16 +654,9 @@ export class PeekBot implements HitTarget {
     const hopper = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.18, 0.26), new THREE.MeshToonMaterial({ color: 0xeeeeee }));
     hopper.position.set(-0.12, 1.4, 0.38);
     this.group.add(this.body, mask, hopper);
-    // tuck in behind the middle of the nearest bunker; peeks step to just inside its edge
     const near = BUNKERS.reduce((a, b) => (Math.hypot(b.x - homeX, b.z - homeZ) < Math.hypot(a.x - homeX, a.z - homeZ) ? b : a));
-    if (Math.hypot(near.x - homeX, near.z - homeZ) < 2.5) {
-      this.homeX = near.x;
-      this.peekDist = Math.max(0.2, near.hx - 0.05); // step to the edge; the lean puts head, shoulder and marker out
-      homeZ = near.z + Math.sign(homeZ - near.z || -1) * (near.hz + 0.45);
-    }
-    this.group.position.set(this.homeX, 0, homeZ);
+    this.home = near; this.takeCover(near, homeZ > near.z ? 1 : -1);
     scene.add(this.group);
-    // swap the greybox for the character once she loads
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
       this.char = new BotBody(c, m.scene);
@@ -616,55 +665,117 @@ export class PeekBot implements HitTarget {
       this.group.add(this.char.root);
     }).catch((e) => console.warn('bot character failed to load', e));
   }
+  /** tuck in behind a bunker on the side away from the opponent; peeks step to just inside its edges */
+  private takeCover(b: Bunker, awaySign: number) {
+    this.cover = b;
+    this.peekDist = Math.max(0.2, b.hx - 0.05);
+    this.coverZ = b.z + awaySign * (b.hz + 0.45);
+    this.offset = 0; this.target = 0; this.out = false;
+    this.group.position.set(b.x, 0, this.coverZ);
+  }
   private char: BotBody | null = null;
-  /** which clip plays for each thing she does (set in the clip viewer) */
+  /** which clip plays for each thing she does (set in Bot Setup) */
   moves = loadBotMoves();
   autoMirror = loadAutoMirror();
-  /** what she wears: the other team's kit (set by the game) */
+  /** Bot Setup saved something (maybe in another tab): pick it up now */
+  reloadSetup() { this.moves = loadBotMoves(); this.autoMirror = loadAutoMirror(); this.char?.reloadGrips(); }
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
 
-  update(dt: number, faceX: number, faceZ: number) {
-    if (this.dead <= 0) this.timer -= dt;
-    if (this.timer <= 0 && this.dead <= 0) {
-      if (this.out) { this.target = 0; this.out = false; this.timer = 0.9 + Math.random() * 1.8; }
-      else { this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist; this.out = true; this.timer = 0.5 + Math.random() * 0.8; }
+  /** the next bunker toward you, on her side of the field (or the centre) */
+  private nextBunker(oppZ: number): Bunker | null {
+    const fwd = Math.sign(oppZ - this.cover.z) || 1;
+    let best: Bunker | null = null, bd = 1e9;
+    for (const b of BUNKERS) {
+      const dz = (b.z - this.cover.z) * fwd;
+      if (dz < 1.5 || dz > 11 || b.z * fwd > 1.0) continue;
+      const d = Math.hypot(b.x - this.cover.x, dz);
+      if (d < bd) { bd = d; best = b; }
     }
-    const rate = this.out ? 1 / 0.15 : 1 / 0.1;
-    const d = this.target - this.offset;
-    this.offset += Math.sign(d) * Math.min(Math.abs(d), rate * this.peekDist * dt);
-    this.group.position.x = this.homeX + this.offset;
-    this.group.lookAt(faceX, 0, faceZ);
+    return best;
+  }
+
+  private shoot(v: BotView) {
+    if (!this.char) return;
+    const D = DIFFICULTY[this.difficulty];
+    const muzzle = this.char.gun.localToWorld(new THREE.Vector3(0, 0.1, 0.32));
+    const dir = solveLaunch(muzzle, v.eye.clone().add(new THREE.Vector3(0, -0.15, 0)));
+    // spread: a random tilt within the cone
+    const sp = THREE.MathUtils.degToRad(D.spread) * Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2;
+    const ortho = new THREE.Vector3(0, 1, 0).cross(dir).normalize(), up = dir.clone().cross(ortho).normalize();
+    dir.addScaledVector(ortho, Math.cos(a) * Math.tan(sp)).addScaledVector(up, Math.sin(a) * Math.tan(sp)).normalize();
+    v.paint.fire(muzzle, dir, 0xffd23a, this.team, muzzle);
+  }
+
+  update(dt: number, faceX: number, faceZ: number, view?: BotView) {
+    const D = DIFFICULTY[this.difficulty];
     this.flash = Math.max(0, this.flash - dt * 3);
     this.time += dt; this.flinch = Math.max(0, this.flinch - dt * 4);
+    const facingSign = Math.sign(faceZ - this.group.position.z) || 1;
+
+    if (this.dead > 0) {
+      this.dead -= dt;
+      if (this.dead <= 0) {
+        // back in at her starting bunker, in the next design
+        this.run = null; this.peeks = 0; this.takeCover(this.home, -(Math.sign(faceZ - this.home.z) || 1)); this.timer = 1;
+        const ds = Object.keys(DESIGNS) as DesignId[], ps = Object.keys(PANTS_DESIGNS) as PantsDesignId[];
+        this.setKit({ ...this.kit, design: ds[(ds.indexOf(this.kit.design) + 1) % ds.length], pants: ps[(ps.indexOf(this.kit.pants) + 1) % ps.length] });
+      }
+    } else if (this.run) {
+      // pushing up: sprint to the next bunker (hard bots shoot on the move)
+      const r = this.run; r.t += dt;
+      const k = Math.min(1, r.t / r.dur);
+      this.group.position.lerpVectors(r.from, r.to, k);
+      this.group.lookAt(r.to.x, 0, r.to.z);
+      if (D.runGun && view && k > 0.15 && k < 0.85) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.6); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); } }
+      if (k >= 1) { this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6; }
+    } else {
+      this.timer -= dt;
+      if (this.timer <= 0) {
+        if (this.out) {
+          this.target = 0; this.out = false; this.timer = rnd(D.tucked); this.peeks++;
+          // after a few peeks, maybe push up to a closer bunker
+          if (this.peeks >= D.pushEvery && Math.random() < D.pushChance) {
+            const nb = this.nextBunker(faceZ);
+            if (nb) {
+              const away = -(Math.sign(faceZ - nb.z) || 1);
+              const to = new THREE.Vector3(nb.x, 0, nb.z + away * (nb.hz + 0.45));
+              const from = this.group.position.clone();
+              this.run = { from, to, t: 0, dur: from.distanceTo(to) / 5.5, next: nb }; this.peeks = 0;
+            }
+          }
+        } else { this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist; this.out = true; this.timer = rnd(D.out); this.outFor = 0; this.fireT = D.reaction; }
+      }
+      const rate = this.out ? 1 / 0.15 : 1 / 0.1;
+      const d = this.target - this.offset;
+      this.offset += Math.sign(d) * Math.min(Math.abs(d), rate * this.peekDist * dt);
+      this.group.position.set(this.cover.x + this.offset, 0, this.coverZ);
+      this.group.lookAt(faceX, 0, faceZ);
+      // out and settled: shoot at you after her reaction time
+      if (this.out && view && Math.abs(this.target - this.offset) < 0.03) {
+        this.outFor += dt; this.fireT -= dt;
+        if (this.fireT <= 0) { this.fireT = 1 / D.rof; this.shoot(view); }
+      }
+    }
+
     if (this.char) {
-      if (this.dead > 0) {
-        this.dead -= dt;
-        if (this.dead <= 0) {
-          this.offset = 0; this.target = 0; this.out = false; this.timer = 1;
-          // back in with the next design in her team's set
-          const ds = Object.keys(DESIGNS) as DesignId[];
-          const ps = Object.keys(PANTS_DESIGNS) as PantsDesignId[];
-          this.setKit({ ...this.kit, design: ds[(ds.indexOf(this.kit.design) + 1) % ds.length], pants: ps[(ps.indexOf(this.kit.pants) + 1) % ps.length] });
-        }
-      } else {
-        // strafe out / back, aim while out, rifle idle while tucked
-        const moving = Math.abs(this.target - this.offset) > 0.03;
-        // her own left/right: she faces you, so moving +x on the field is her left when you're at +z
-        const facingSign = Math.sign(faceZ - this.group.position.z) || 1;
-        const dirX = Math.sign(this.target - this.offset) * facingSign;
-        // tucked: rifle idle. Peeking: aim, a quick side-step to the edge, then lean the upper body out
-        // her left side: with auto-mirror, the right-side moves play mirrored (marker in the other hand)
-        const herLeft = Math.sign(this.target || this.offset) * facingSign > 0;
+      if (this.dead <= 0) {
         let mv: { clip: string; speed: number };
-        if (this.autoMirror && (this.out || moving) && herLeft) {
-          const base = this.moves[this.out ? 'aim' : 'strafeR'];
-          mv = { clip: base.clip.endsWith('~M') ? base.clip.slice(0, -2) : base.clip + '~M', speed: base.speed };
-        } else mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
+        if (this.run) mv = this.moves.run;
+        else {
+          const moving = Math.abs(this.target - this.offset) > 0.03;
+          const dirX = Math.sign(this.target - this.offset) * facingSign;
+          // her left side: with auto-mirror, the right-side moves play mirrored (marker in the other hand)
+          const herLeft = Math.sign(this.target || this.offset) * facingSign > 0;
+          if (this.autoMirror && (this.out || moving) && herLeft) {
+            const base = this.moves[this.out ? 'aim' : 'strafeR'];
+            mv = { clip: base.clip.endsWith('~M') ? base.clip.slice(0, -2) : base.clip + '~M', speed: base.speed };
+          } else mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
+        }
         this.char.play(mv.clip, 0.12, mv.speed);
       }
-      this.lean += ((this.out && this.dead <= 0 ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
+      this.lean += ((this.out && this.dead <= 0 && !this.run ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
       this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));
     }
   }
@@ -683,7 +794,7 @@ export class PeekBot implements HitTarget {
   onHit() {
     if (this.dead > 0) return;
     this.hits++; this.flash = 1; this.onHitCb?.();
-    if (this.char) { this.dead = 3; this.target = this.offset; this.char.play(this.moves.death.clip, 0.1, this.moves.death.speed, true); }
+    if (this.char) { this.dead = 3; this.run = null; this.target = this.offset; this.char.play(this.moves.death.clip, 0.1, this.moves.death.speed, true); }
     else this.flinch = 1;
   }
 }

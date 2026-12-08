@@ -73,12 +73,12 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
 
   // ---- GRIP: full settings per clip ----
   heading('GRIP SETTINGS');
-  el('div', { className: 'hint', textContent: 'Settings for the clip that is playing. ANCHOR picks the hand the marker rides in. MARKER, RIGHT HAND and LEFT HAND each move only themselves. Place the marker, then FORM HANDS snaps both hands onto the grip and front grip. PAUSE holds a pose. Save for this clip, or as the default.' });
+  el('div', { className: 'hint', textContent: 'Settings for the clip that is playing. ANCHOR hands the marker to that hand (grip in its palm, the other hand on the front grip). MARKER, RIGHT HAND and LEFT HAND each move only themselves. Place the marker, then FORM HANDS snaps both hands onto the grip and front grip. PAUSE holds a pose. Save for this clip, or as the default.' });
   const scopeInfo = el('div', { className: 'hint' });
   // anchor
   const arow = el('div', { className: 'row2' });
   const anchorBtns = { R: el('button', { textContent: 'ANCHOR: RIGHT HAND' }, arow), L: el('button', { textContent: 'ANCHOR: LEFT HAND' }, arow) };
-  anchorBtns.R.onclick = () => body!.setAnchor('R'); anchorBtns.L.onclick = () => body!.setAnchor('L');
+  anchorBtns.R.onclick = () => body!.swapAnchor('R'); anchorBtns.L.onclick = () => body!.swapAnchor('L');
   // handles
   const trow = el('div', { className: 'row2' });
   type Edit = 'gun' | 'R' | 'L' | 'bone';

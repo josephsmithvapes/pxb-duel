@@ -131,6 +131,13 @@
   #rotate { position: fixed; inset: 0; display: none; flex-direction: column; gap: 10px; align-items: center; justify-content: center; background: var(--ink); z-index: 9; text-align: center; font-size: 22px; font-weight: 800; letter-spacing: .14em; }
   #rotate svg { width: 56px; height: 56px; color: var(--red); }
   @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
+  .diffrow { display: flex; gap: 6px; justify-content: center; align-items: center; margin: 10px 0 4px; font-family: inherit; }
+  .diffrow span { letter-spacing: .2em; font-size: 12px; opacity: .7; margin-right: 6px; }
+  .diffrow .diff { background: rgba(15,25,35,.7); color: #ece8e1; border: 1px solid #2a3440; padding: 7px 14px; font: inherit; letter-spacing: .14em; cursor: pointer; }
+  .diffrow .diff.on { background: #ff4655; border-color: #ff4655; }
+  .score .taken { display: block; font-size: 11px; letter-spacing: .14em; opacity: .8; margin-top: 2px; }
+  .score .taken i { font-style: normal; color: #ffd23a; }
+  #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .35s; box-shadow: inset 0 0 160px 40px rgba(255, 210, 58, .55); z-index: 5; }
 </style>
 </head>
 <body>
@@ -141,7 +148,7 @@
     <div id="hitmark"></div>
     <div id="top">
       <div class="score ally clip"><b id="hits">0</b><span>HITS</span></div>
-      <div class="score mid"><b>PRACTICE</b><span>VS BOT</span></div>
+      <div class="score mid"><b id="diffLbl">PRACTICE</b><span>VS BOT</span><span class="taken">TAKEN <i id="taken">0</i></span></div>
       <div class="score clip"><b id="acc">0%</b><span>ACCURACY</span><div class="bar"><i id="accBar"></i></div></div>
     </div>
     <div id="feed"></div>
@@ -191,10 +198,12 @@
         <p><span class="k">A</span>Mount · <span class="k">L STICK</span>Peek in cover</p>
         <p><span class="k">B</span>Kneel / slide</p></div>
     </div>
+    <div class="diffrow"><span>BOT</span><button class="diff" data-d="easy">EASY</button><button class="diff" data-d="medium">MEDIUM</button><button class="diff" data-d="hard">HARD</button></div>
     <div><span class="btn-wrap"><button id="go" class="btn clip">PLAY</button></span></div>
     <div class="ver">BUILD 0.1 · GREYBOX</div>
   </div>
 
+  <div id="hurt"></div>
   <div id="rotate">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="3" width="10" height="18" rx="1"/><path d="M20 14a8 8 0 0 1-6 6M17 20h-3v-3"/></svg>
     ROTATE TO LANDSCAPE
