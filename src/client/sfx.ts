@@ -26,4 +26,13 @@ export class Sfx {
   shot() { this.burst(900 + Math.random() * 200, 1.2, 0.07, 0.35); this.burst(180, 0.8, 0.05, 0.3, 'lowpass'); }
   breakNear(amount: number) { this.burst(2400, 2, 0.06, 0.25 * amount + 0.05); }
   hit() { this.burst(600, 3, 0.18, 0.5); this.burst(3000, 4, 0.12, 0.2); }
+  /** countdown beep and the GO horn */
+  private tone(freq: number, dur: number, gain: number) {
+    const c = this.ctx; if (!c) return;
+    const o = c.createOscillator(), g = c.createGain(); o.type = 'square'; o.frequency.value = freq;
+    g.gain.setValueAtTime(gain, c.currentTime); g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
+    o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + dur);
+  }
+  tick() { this.tone(880, 0.12, 0.08); }
+  go() { this.tone(440, 0.45, 0.12); this.tone(660, 0.45, 0.08); }
 }

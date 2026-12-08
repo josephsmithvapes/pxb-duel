@@ -644,6 +644,17 @@ export class PeekBot implements HitTarget {
   /** advancing to the next bunker */
   private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker } | null = null;
   private peeks = 0; private outFor = 0; private fireT = 0;
+  /** before GO: stay tucked, no peeks or shots */
+  frozen = false;
+  /** round play: stay down after a hit until the round resets */
+  roundMode = true;
+  /** new round: alive, tucked behind her starting bunker */
+  resetRound(oppZ: number) {
+    this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
+    this.takeCover(this.home, -(Math.sign(oppZ - this.home.z) || 1));
+    if (this.char) this.char.play(this.moves.tucked.clip, 0, this.moves.tucked.speed);
+  }
+  isDown() { return this.dead > 0; }
 
   constructor(scene: THREE.Scene, homeX: number, homeZ: number) {
     const mat = new THREE.MeshToonMaterial({ color: 0x2c4f86 });
@@ -716,12 +727,16 @@ export class PeekBot implements HitTarget {
 
     if (this.dead > 0) {
       this.dead -= dt;
-      if (this.dead <= 0) {
+      if (this.dead <= 0 && this.roundMode) { this.dead = 1e-3; }
+      else if (this.dead <= 0) {
         // back in at her starting bunker, in the next design
         this.run = null; this.peeks = 0; this.takeCover(this.home, -(Math.sign(faceZ - this.home.z) || 1)); this.timer = 1;
         const ds = Object.keys(DESIGNS) as DesignId[], ps = Object.keys(PANTS_DESIGNS) as PantsDesignId[];
         this.setKit({ ...this.kit, design: ds[(ds.indexOf(this.kit.design) + 1) % ds.length], pants: ps[(ps.indexOf(this.kit.pants) + 1) % ps.length] });
       }
+    } else if (this.frozen) {
+      this.target = 0; this.out = false; this.offset = 0;
+      this.group.position.set(this.cover.x, 0, this.coverZ); this.group.lookAt(faceX, 0, faceZ);
     } else if (this.run) {
       // pushing up: sprint to the next bunker (hard bots shoot on the move)
       const r = this.run; r.t += dt;

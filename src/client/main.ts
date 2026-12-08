@@ -12,6 +12,7 @@ import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
 import { DIFFICULTY, saveDifficulty, type Difficulty } from './bot';
+import { FIELD } from '../shared/field';
 import { segmentCapsule } from './paint';
 import { BUNKERS } from '../shared/field';
 import { mountSpot, FACE_GAP } from '../shared/cover';
@@ -41,7 +42,10 @@ const input = new Input(canvas);
 const paint = new Paint(world.scene, [...world.solids, world.ground]);
 paint.weather(world.solids, world.ground); // old dried paint so the field looks played on
 // practice bot tucks behind the far temple nearest the middle
-const bot = new PeekBot(world.scene, -2.56, -10.1);
+// both players start tucked behind the middle of their home brick, inside the field
+const brickFor = (side: 1 | -1) => BUNKERS.filter((b) => b.kind === 'brick').reduce((a, b) => (Math.abs(b.z - FIELD.startZ * side) < Math.abs(a.z - FIELD.startZ * side) ? b : a));
+const spawnZ = (side: 1 | -1) => { const b = brickFor(side); return b.z + side * (b.hz + 0.55); };
+const bot = new PeekBot(world.scene, 0, spawnZ(-1));
 bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0 };
 paint.targets.push(bot);
 // you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
@@ -55,7 +59,8 @@ paint.targets.push({
     return legs === null ? top : top === null ? legs : Math.min(legs, top);
   },
   onHit() {
-    taken++; $('taken').textContent = String(taken); sfx.hit();
+    if (round !== 'live') return;
+    taken++; $('taken').textContent = String(taken); sfx.hit(); endRound(false);
     const h = $('hurt'); h.style.transition = 'none'; h.style.opacity = '1'; requestAnimationFrame(() => { h.style.transition = 'opacity .5s'; h.style.opacity = '0'; });
   },
 });
@@ -73,7 +78,8 @@ const sfx = new Sfx();
 const puffs = new MuzzlePuffs(world.scene);
 
 
-let player = newPlayer(1);
+const spawnPlayer = () => { const p = newPlayer(1); p.x = 0; p.z = spawnZ(1); return p; };
+let player = spawnPlayer();
 let shots = 0, cooldown = 0, started = false;
 const $ = (id: string) => document.getElementById(id)!;
 const hitsEl = $('hits'), accEl = $('acc'), accBar = $('accBar'), fpsEl = $('fps'), stanceTxt = $('stanceTxt'), feedEl = $('feed'), hitmark = $('hitmark');
@@ -151,7 +157,7 @@ function pushFeed() {
   lastFeedT = now;
   hitmark.classList.add('on'); setTimeout(() => hitmark.classList.remove('on'), 90);
 }
-bot.onHitCb = () => { updateStats(); sfx.hit(); pushFeed(); };
+bot.onHitCb = () => { updateStats(); sfx.hit(); pushFeed(); endRound(true); };
 paint.onBreakNear = (p) => { const d = p.distanceTo(camera.position); if (d < 3) sfx.breakNear(1 - d / 3); };
 
 function resize() {
@@ -165,10 +171,43 @@ addEventListener('resize', resize); resize();
 document.getElementById('go')!.addEventListener('click', () => {
   document.getElementById('start')!.style.display = 'none';
   started = true; sfx.unlock();
-  if (!input.touchActive) canvas.requestPointerLock?.();
+  startRound();
 });
+// ---- rounds: 3-2-1-GO, one hit ends it, YES/NO to play again ----
+type Round = 'idle' | 'countdown' | 'live' | 'over';
+let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
+const countEl = $('count'), roEl = $('roundOver');
+function startRound() {
+  player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
+  roEl.style.display = 'none';
+  round = 'countdown'; countT = 3.0; countEl.style.display = 'flex';
+  if (!input.touchActive) canvas.requestPointerLock?.();
+}
+function endRound(won: boolean) {
+  if (round !== 'live') return;
+  round = 'over'; bot.frozen = true;
+  if (won) wins++; else losses++;
+  setTimeout(() => {
+    const t = $('roTitle'); t.textContent = won ? 'ELIMINATED HER' : "YOU'RE OUT"; t.className = won ? 'win' : 'lose';
+    $('roScore').textContent = `${wins} — ${losses}`;
+    roEl.style.display = 'flex'; document.exitPointerLock?.();
+  }, 1100);
+}
+$('roYes').addEventListener('click', startRound);
+$('roNo').addEventListener('click', () => {
+  roEl.style.display = 'none'; round = 'idle'; started = false;
+  player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
+  document.getElementById('start')!.style.display = '';
+});
+function tickRound(dt: number) {
+  if (round !== 'countdown') return;
+  const before = Math.ceil(countT); countT -= dt; const now = Math.ceil(countT);
+  if (countT > 0) { countEl.textContent = String(now); countEl.className = ''; if (now !== before) sfx.tick(); }
+  else if (countT > -0.7) { if (countEl.textContent !== 'GO') { countEl.textContent = 'GO'; countEl.className = 'go'; round = 'live'; bot.frozen = false; sfx.go(); } }
+  else countEl.style.display = 'none';
+}
 addEventListener('keydown', (e) => { if (e.code === 'KeyR') reset(); });
-function reset() { player = newPlayer(1); paint.clearSplats(); bot.hits = 0; shots = 0; taken = 0; $('taken').textContent = '0'; updateStats(); }
+function reset() { paint.clearSplats(); bot.hits = 0; shots = 0; taken = 0; wins = 0; losses = 0; $('taken').textContent = '0'; updateStats(); startRound(); }
 
 // --- viewmodel tuning panel (values persist on this device) ---
 const TUNE_KEY = 'pxb.vmtune';
@@ -336,7 +375,10 @@ function frame(now: number) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   const i = input.read(dt);
   lastLook = { x: i.lookX, y: i.lookY };
+  tickRound(dt);
   if (started) {
+    const live = round === 'live';
+    if (!live) { i.moveX = 0; i.moveY = 0; i.sprint = false; i.fire = false; i.mount = false; i.stance = false; i.lean = 0; i.popUp = 0; }
     let first = true;
     acc += dt;
     while (acc >= STEP) {
@@ -406,4 +448,4 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, fire: () => fireBall(), paint, get state() { return player; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };

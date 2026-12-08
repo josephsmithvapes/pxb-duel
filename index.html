@@ -137,6 +137,18 @@
   .diffrow .diff.on { background: #ff4655; border-color: #ff4655; }
   .score .taken { display: block; font-size: 11px; letter-spacing: .14em; opacity: .8; margin-top: 2px; }
   .score .taken i { font-style: normal; color: #ffd23a; }
+  #count { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; pointer-events: none; z-index: 6;
+    font: 900 min(28vw, 220px)/1 'Barlow Condensed', Impact, sans-serif; color: #ece8e1; text-shadow: 0 6px 30px rgba(0,0,0,.6); letter-spacing: .04em; }
+  #count.go { color: #ff4655; }
+  #roundOver { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); display: none; flex-direction: column; align-items: center; gap: 8px; z-index: 7;
+    background: rgba(15,20,25,.92); border: 1px solid #2a3440; padding: 26px 40px 22px; min-width: 300px; color: #ece8e1; font-family: 'Barlow Condensed', sans-serif; }
+  #roundOver b { font-size: 46px; letter-spacing: .06em; }
+  #roundOver b.win { color: #3ddc97; } #roundOver b.lose { color: #ff4655; }
+  #roundOver #roScore { font-size: 20px; letter-spacing: .2em; opacity: .85; }
+  #roundOver .q { font-size: 14px; letter-spacing: .3em; opacity: .7; margin-top: 6px; }
+  #roundOver .row { display: flex; gap: 10px; margin-top: 6px; }
+  #roundOver .btn { min-width: 110px; padding: 12px 20px; font-size: 18px; cursor: pointer; }
+  #roundOver .ghost { background: transparent; border: 1px solid #ece8e1; color: #ece8e1; }
   #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .35s; box-shadow: inset 0 0 160px 40px rgba(255, 210, 58, .55); z-index: 5; }
 </style>
 </head>
@@ -204,6 +216,9 @@
   </div>
 
   <div id="hurt"></div>
+  <div id="count"></div>
+  <div id="roundOver" class="clip"><b id="roTitle">YOU'RE OUT</b><span id="roScore">0 — 0</span><span class="q">PLAY AGAIN?</span>
+    <div class="row"><button id="roYes" class="btn clip">YES</button><button id="roNo" class="btn clip ghost">NO</button></div></div>
   <div id="rotate">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="3" width="10" height="18" rx="1"/><path d="M20 14a8 8 0 0 1-6 6M17 20h-3v-3"/></svg>
     ROTATE TO LANDSCAPE
