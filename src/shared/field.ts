@@ -4,7 +4,7 @@
 // Coordinates: metres, Y up. The field runs along Z. Player A starts at +Z
 // facing -Z, player B at -Z facing +Z. Snake side is -X for both.
 
-export type BunkerKind = 'snake' | 'can' | 'brick' | 'temple' | 'tree' | 'dorito' | 'cake' | 'maya';
+export type BunkerKind = 'snake' | 'can' | 'cube' | 'temple' | 'tree' | 'dorito' | 'log' | 'maya' | 'brick' | 'tube';
 
 export interface Bunker {
   kind: BunkerKind;
@@ -17,34 +17,34 @@ export interface Bunker {
   h: number; // height
 }
 
+// 2026 Field of Fire North 1v1 duel layout: 150 x 120 ft field.
 export const FIELD = {
-  halfWidth: 12.5, // X
-  halfLength: 20, // Z
-  startZ: 18.5,
+  halfWidth: 18.29, // X (120 ft wide)
+  halfLength: 22.86, // Z (150 ft long)
+  startZ: 21.6, // start box at the back line
 };
+const FT = 0.3048;
 
 function box(kind: BunkerKind, x: number, z: number, w: number, d: number, h: number): Bunker {
   return { kind, x, z, shape: 'box', hx: w / 2, hz: d / 2, h };
 }
-function cyl(kind: BunkerKind, x: number, z: number, r: number, h: number): Bunker {
+export function cyl(kind: BunkerKind, x: number, z: number, r: number, h: number): Bunker {
   return { kind, x, z, shape: 'cyl', hx: r, hz: r, h };
 }
 
-// One half (player A's side, +Z). Mirrored across the 50 line for player B.
+// One half (player A's side, +Z), measured from the layout in feet: x across, z from the 50.
+// Temples run down the -X side, doritos down the +X side; mirrored across the 50 for player B.
+const T = (xf: number, zf: number) => box('temple', xf * FT, zf * FT, 1.45, 1.45, 1.65);
+const D = (xf: number, zf: number) => box('dorito', xf * FT, zf * FT, 1.6, 1.6, 1.5);
 const HALF: Bunker[] = [
-  box('snake', -10.5, 9.5, 1.0, 5.0, 0.8),
-  cyl('can', -8, 15, 0.55, 1.8),
-  box('brick', 2.5, 16, 1.6, 0.8, 1.0),
-  box('temple', -3.5, 12.5, 1.4, 1.0, 1.6),
-  cyl('tree', 1.5, 9, 0.6, 2.0),
-  box('dorito', 8.5, 12, 1.6, 1.2, 1.3),
-  box('cake', -4, 5, 1.8, 1.6, 0.9),
+  box('brick', 0, 40 * FT, 2.6, 1.0, 1.0), // home bunker
+  box('tube', -21 * FT, 33.6 * FT, 0.76, 2.4, 0.76),
+  box('tube', 21 * FT, 33.6 * FT, 0.76, 2.4, 0.76),
+  T(-8.4, 29.5), T(-13.0, 19.2), T(-5.4, 14.5), T(-15.5, 6.2),
+  D(9.8, 30), D(6.5, 21), D(13.4, 10.5),
 ];
 
-const CENTER: Bunker[] = [
-  box('maya', 0, 0, 2.0, 1.0, 1.8),
-  box('dorito', 9, 0, 1.6, 1.2, 1.3),
-];
+const CENTER: Bunker[] = [T(-5.4, 0), D(7, 0)];
 
 export const BUNKERS: Bunker[] = [
   ...HALF,

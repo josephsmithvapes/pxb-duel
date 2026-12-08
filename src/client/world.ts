@@ -1,6 +1,7 @@
 // Greybox field: turf, lines, inflatable-style bunkers, lights.
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { bunkerGeometry } from './bunkers';
 import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 
 export interface World {
@@ -9,11 +10,6 @@ export interface World {
   ground: THREE.Mesh;
 }
 
-const BUNKER_COLORS: Record<string, number> = {
-  snake: 0x5b6b7d, can: 0x6c7a8a, brick: 0x6f6a80, temple: 0x5f7387, tree: 0x667788,
-  dorito: 0x7a6f8a, cake: 0x5e7a7a, maya: 0x6a6f86,
-};
-
 function toonGradient() {
   const data = new Uint8Array([90, 170, 255]);
   const t = new THREE.DataTexture(data, 3, 1, THREE.RedFormat);
@@ -21,36 +17,21 @@ function toonGradient() {
   return t;
 }
 
-function bunkerMesh(b: Bunker, grad: THREE.Texture): THREE.Mesh {
-  let geo: THREE.BufferGeometry;
-  if (b.kind === 'dorito') {
-    // triangular prism, point up
-    const s = new THREE.Shape();
-    s.moveTo(-b.hx, 0); s.lineTo(b.hx, 0); s.lineTo(0, b.h); s.closePath();
-    geo = new THREE.ExtrudeGeometry(s, { depth: b.hz * 2, bevelEnabled: true, bevelSize: 0.06, bevelThickness: 0.06, bevelSegments: 2 });
-    geo.translate(0, 0, -b.hz);
-  } else if (b.shape === 'cyl') {
-    geo = new THREE.CapsuleGeometry(b.hx, Math.max(0.01, b.h - b.hx * 2), 6, 16);
-    geo.translate(0, b.h / 2, 0);
-  } else {
-    geo = new RoundedBoxGeometry(b.hx * 2, b.h, b.hz * 2, 3, Math.min(0.18, b.h / 3));
-    geo.translate(0, b.h / 2, 0);
-  }
-  const m = new THREE.Mesh(geo, new THREE.MeshToonMaterial({ color: BUNKER_COLORS[b.kind] ?? 0x667788, gradientMap: grad }));
+const vinyl = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.0, envMapIntensity: 0.9 });
+
+function bunkerMesh(b: Bunker): THREE.Mesh {
+  const m = new THREE.Mesh(bunkerGeometry(b), vinyl);
   m.position.set(b.x, 0, b.z);
   m.userData.bunker = b;
-  // team-colour stripe so the field reads at a glance
-  const stripe = new THREE.Mesh(
-    b.shape === 'cyl' ? new THREE.CylinderGeometry(b.hx + 0.005, b.hx + 0.005, 0.12, 16, 1, true) : new THREE.BoxGeometry(b.hx * 2 + 0.01, 0.12, b.hz * 2 + 0.01),
-    new THREE.MeshBasicMaterial({ color: b.z > 0.1 ? 0xff4fa3 : b.z < -0.1 ? 0x3fb6ff : 0xeeeeee }),
-  );
-  stripe.position.y = b.kind === 'dorito' ? b.h * 0.35 : b.h * 0.72;
-  if (b.kind !== 'dorito') m.add(stripe);
   return m;
 }
 
-export function buildWorld(): World {
+export function buildWorld(renderer: THREE.WebGLRenderer): World {
   const scene = new THREE.Scene();
+  // soft studio reflections so the vinyl reads as glossy and inflated
+  const pm = new THREE.PMREMGenerator(renderer);
+  scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+  pm.dispose();
   scene.background = new THREE.Color(0x9fc7e8);
   scene.fog = new THREE.Fog(0x9fc7e8, 45, 110);
 
@@ -78,6 +59,16 @@ export function buildWorld(): World {
   line(W * 2, 0.06, 0, 0);
   for (const s of [1, -1]) { line(3, 0.08, 0, FIELD.startZ * s - 1.2 * s); line(0.08, 2.4, -1.5, FIELD.startZ * s); line(0.08, 2.4, 1.5, FIELD.startZ * s); }
 
+  // 10 ft grid painted on the turf, like the layout sheets
+  const cv = document.createElement('canvas'); cv.width = 960; cv.height = 1200; // 8 px per foot
+  const cx = cv.getContext('2d')!;
+  cx.strokeStyle = 'rgba(255,255,255,0.16)'; cx.lineWidth = 2;
+  for (let f = 10; f < 120; f += 10) { cx.beginPath(); cx.moveTo(f * 8, 0); cx.lineTo(f * 8, 1200); cx.stroke(); }
+  for (let f = 10; f < 150; f += 10) { cx.beginPath(); cx.moveTo(0, f * 8); cx.lineTo(960, f * 8); cx.stroke(); }
+  const gridTex = new THREE.CanvasTexture(cv); gridTex.anisotropy = 4;
+  const grid = new THREE.Mesh(new THREE.PlaneGeometry(W * 2, L * 2), new THREE.MeshBasicMaterial({ map: gridTex, transparent: true, depthWrite: false }));
+  grid.rotation.x = -Math.PI / 2; grid.position.y = 0.006; scene.add(grid);
+
   // netting around the field
   const netMat = new THREE.MeshBasicMaterial({ color: 0x1a1a1a, transparent: true, opacity: 0.18, side: THREE.DoubleSide });
   for (const [w, x, z, ry] of [[W * 2 + 6, 0, L + 3, 0], [W * 2 + 6, 0, -L - 3, 0], [L * 2 + 6, W + 3, 0, Math.PI / 2], [L * 2 + 6, -W - 3, 0, Math.PI / 2]] as const) {
@@ -86,7 +77,7 @@ export function buildWorld(): World {
   }
 
   const solids: THREE.Mesh[] = [];
-  for (const b of BUNKERS) { const m = bunkerMesh(b, grad); scene.add(m); solids.push(m); }
+  for (const b of BUNKERS) { const m = bunkerMesh(b); scene.add(m); solids.push(m); }
 
   return { scene, solids, ground: turf };
 }

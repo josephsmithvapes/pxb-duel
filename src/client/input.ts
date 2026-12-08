@@ -76,7 +76,7 @@ export class Input {
         else if (t.clientX < innerWidth * 0.45 && this.stick.id < 0) {
           this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
           stickEl.style.display = 'block';
-          stickEl.style.left = t.clientX - 60 + 'px'; stickEl.style.top = t.clientY - 60 + 'px';
+          stickEl.style.left = t.clientX - 62 + 'px'; stickEl.style.top = t.clientY - 62 + 'px';
           knob.style.transform = 'translate(0px,0px)';
         } else if (this.lookTouchId < 0) {
           this.lookTouchId = t.identifier; this.lookLast = { x: t.clientX, y: t.clientY };

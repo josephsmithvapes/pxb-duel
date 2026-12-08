@@ -4,61 +4,189 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<title>PXB Duel — greybox</title>
+<meta name="theme-color" content="#0f1923" />
+<title>PXB Duel</title>
 <style>
-  html, body { margin: 0; height: 100%; overflow: hidden; background: #000; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: -apple-system, system-ui, sans-serif; }
+  :root {
+    --ink: #0f1923; --ink-2: #1a2633; --bone: #ece8e1; --bone-dim: #ece8e199;
+    --red: #ff4655; --red-deep: #bd3944; --ally: #3fe0c5; --enemy: #ff4655;
+    --cut: 10px;
+    --font: 'Barlow Condensed', 'Arial Narrow', system-ui, sans-serif;
+    --font-body: 'Barlow', system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: var(--font); color: var(--bone); }
   canvas { display: block; width: 100vw; height: 100vh; }
-  #hud { position: fixed; inset: 0; pointer-events: none; color: #fff; text-shadow: 0 1px 2px #000a; }
-  #cross { position: absolute; left: 50%; top: 50%; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 1.5px #0008; }
-  #stats { position: absolute; top: max(8px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); font-size: 14px; font-weight: 600; letter-spacing: .02em; background: #0006; padding: 4px 10px; border-radius: 8px; }
-  #fps { position: absolute; top: 6px; left: max(8px, env(safe-area-inset-left)); font-size: 11px; opacity: .7; }
-  #stanceLbl { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); font-size: 12px; opacity: .8; }
-  .ctl { position: fixed; display: none; pointer-events: auto; border-radius: 50%; background: #ffffff22; border: 2px solid #ffffff66; color: #fff; font-weight: 700; font-size: 13px; align-items: center; justify-content: center; }
+  .clip { clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut))); }
+
+  /* ---------- HUD ---------- */
+  #hud { position: fixed; inset: 0; pointer-events: none; }
+  #cross { position: absolute; left: 50%; top: 50%; width: 0; height: 0; }
+  #cross i { position: absolute; background: var(--bone); box-shadow: 0 0 0 1px #000c; }
+  #cross .dot { width: 2px; height: 2px; left: -1px; top: -1px; }
+  #cross .l, #cross .r { width: 6px; height: 2px; top: -1px; }
+  #cross .t, #cross .b { width: 2px; height: 6px; left: -1px; }
+  #hitmark { position: absolute; left: 50%; top: 50%; width: 26px; height: 26px; margin: -13px 0 0 -13px; opacity: 0; transition: opacity .08s; }
+  #hitmark.on { opacity: 1; transition: none; }
+  #hitmark::before, #hitmark::after { content: ''; position: absolute; left: 12px; top: -2px; width: 2px; height: 30px; background: linear-gradient(var(--red) 0 30%, transparent 30% 70%, var(--red) 70%); transform: rotate(45deg); }
+  #hitmark::after { transform: rotate(-45deg); }
+
+  #top { position: absolute; top: max(10px, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; align-items: stretch; gap: 3px; }
+  .score { background: #0f1923cc; padding: 4px 14px 3px; min-width: 76px; text-align: center; }
+  .score b { display: block; font-size: 26px; line-height: 1; font-weight: 800; letter-spacing: .02em; }
+  .score span { display: block; font-size: 11px; letter-spacing: .18em; color: var(--bone-dim); font-weight: 600; }
+  .score.ally b { color: var(--ally); }
+  .score.mid { background: var(--bone); color: var(--ink); min-width: 110px; display: flex; flex-direction: column; justify-content: center; }
+  .score.mid b { font-size: 18px; letter-spacing: .12em; }
+  .score.mid span { color: #0f1923aa; }
+  .bar { height: 3px; background: #ffffff22; margin-top: 3px; }
+  .bar i { display: block; height: 100%; width: 0; background: var(--ally); transition: width .2s; }
+
+  #feed { position: absolute; top: max(10px, env(safe-area-inset-top)); right: calc(max(10px, env(safe-area-inset-right)) + 48px); display: flex; flex-direction: column; gap: 4px; align-items: flex-end; }
+  .feed { display: flex; align-items: center; gap: 8px; padding: 4px 10px; background: #0f1923cc; border-right: 3px solid var(--red); font-weight: 700; font-size: 14px; letter-spacing: .06em; animation: feedIn .18s ease-out, feedOut .4s ease-in 2.2s forwards; }
+  .feed .you { color: var(--ally); } .feed .bot { color: var(--enemy); }
+  .feed svg { width: 18px; height: 18px; }
+  @keyframes feedIn { from { transform: translateX(16px); opacity: 0; } }
+  @keyframes feedOut { to { opacity: 0; transform: translateX(8px); } }
+
+  #stanceBar { position: absolute; bottom: max(14px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); display: flex; gap: 2px; }
+  #stanceBar div { font-size: 12px; font-weight: 700; letter-spacing: .16em; padding: 3px 10px; background: #0f192399; color: var(--bone-dim); }
+  #stanceBar div.on { background: var(--bone); color: var(--ink); }
+  #escHint { position: absolute; bottom: max(14px, env(safe-area-inset-bottom)); right: 16px; font-size: 11px; letter-spacing: .18em; color: var(--bone-dim); }
+  body.touch #escHint { display: none; }
+  #fps { position: absolute; top: 6px; left: max(8px, env(safe-area-inset-left)); font-size: 11px; letter-spacing: .1em; color: var(--bone-dim); font-family: var(--font-body); }
+
+  /* ---------- touch controls ---------- */
+  .ctl { position: fixed; display: none; pointer-events: auto; align-items: center; justify-content: center; flex-direction: column; color: var(--bone); font-weight: 700; letter-spacing: .14em; font-size: 10px; }
   body.touch .ctl { display: flex; }
-  #fire { right: max(22px, env(safe-area-inset-right)); bottom: 26px; width: 96px; height: 96px; background: #ff4fa344; }
-  #fire.on { background: #ff4fa3aa; }
-  #peek { right: calc(max(22px, env(safe-area-inset-right)) + 112px); bottom: 34px; width: 120px; height: 64px; border-radius: 32px; }
-  #peekKnob { width: 40px; height: 40px; border-radius: 50%; background: #ffffffaa; }
-  #peek span { position: absolute; top: -18px; font-size: 11px; opacity: .8; font-weight: 600; }
-  #stance { right: max(30px, env(safe-area-inset-right)); bottom: 136px; width: 60px; height: 60px; }
-  #stick { position: fixed; display: none; width: 120px; height: 120px; border-radius: 50%; border: 2px solid #ffffff55; background: #ffffff14; pointer-events: none; }
-  #knob { position: absolute; left: 35px; top: 35px; width: 50px; height: 50px; border-radius: 50%; background: #ffffff88; }
-  #start { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #0b0f14e6; color: #fff; text-align: center; z-index: 5; }
-  #start h1 { margin: 0 0 6px; font-size: 26px; letter-spacing: .06em; }
-  #start p { margin: 4px 0; opacity: .8; font-size: 13px; max-width: 520px; padding: 0 16px; }
-  #start button { margin-top: 16px; font-size: 17px; font-weight: 700; padding: 12px 30px; border-radius: 12px; border: 0; background: #ff4fa3; color: #fff; }
-  #tuneBtn { position: fixed; top: max(8px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); z-index: 4; width: 36px; height: 36px; border-radius: 10px; border: 0; background: #0007; color: #fff; font-size: 18px; }
-  #tune { position: fixed; top: 52px; right: max(10px, env(safe-area-inset-right)); z-index: 4; background: #0b0f14ee; color: #fff; padding: 10px 12px; border-radius: 12px; font-size: 12px; display: none; width: 250px; max-height: 70vh; overflow: auto; }
-  #tune label { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 5px 0; }
-  #tune input[type=range] { width: 130px; }
-  #tune code { display: block; margin-top: 8px; font-size: 11px; word-break: break-all; background: #fff1; padding: 6px; border-radius: 6px; user-select: text; -webkit-user-select: text; }
-  #tune button { margin-top: 6px; margin-right: 6px; font-size: 12px; padding: 5px 10px; border-radius: 8px; border: 0; }
-  #rotate { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: #000; color: #fff; z-index: 9; font-size: 18px; text-align: center; padding: 20px; }
+  body.touch #stanceBar { bottom: auto; top: calc(max(10px, env(safe-area-inset-top)) + 64px); }
+  .ctl svg { width: 26px; height: 26px; margin-bottom: 2px; }
+  #fire { right: max(24px, env(safe-area-inset-right)); bottom: max(26px, env(safe-area-inset-bottom)); width: 98px; height: 98px; border-radius: 50%; background: radial-gradient(circle, #ff465533 0 55%, #0f192388 56%); border: 2px solid var(--red); box-shadow: 0 0 0 5px #ff465522; }
+  #fire svg { width: 40px; height: 40px; }
+  #fire.on { background: radial-gradient(circle, #ff4655cc 0 55%, #0f1923aa 56%); transform: scale(.96); }
+  #stance { right: calc(max(24px, env(safe-area-inset-right)) + 112px); bottom: calc(max(26px, env(safe-area-inset-bottom)) + 92px); width: 58px; height: 58px; background: #0f1923aa; border: 1px solid #ece8e166; }
+  #peek { right: calc(max(24px, env(safe-area-inset-right)) + 112px); bottom: max(30px, env(safe-area-inset-bottom)); width: 132px; height: 60px; background: #0f1923aa; border: 1px solid #ece8e166; }
+  #peek .chev { position: absolute; top: 50%; transform: translateY(-50%); font-size: 13px; color: var(--bone-dim); }
+  #peek .chev.l { left: 8px; } #peek .chev.r { right: 8px; } #peek .chev.u { top: 9px; left: 50%; transform: translateX(-50%); }
+  #peek label { position: absolute; bottom: -16px; font-size: 10px; color: var(--bone-dim); }
+  #peekKnob { width: 30px; height: 30px; background: var(--bone); transform-origin: center; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+  #stick { position: fixed; display: none; width: 124px; height: 124px; border-radius: 50%; border: 1px solid #ece8e155; background: radial-gradient(circle, transparent 0 60%, #0f192344 61%); pointer-events: none; }
+  #stick::after { content: ''; position: absolute; inset: 8px; border-radius: 50%; border: 1px dashed #ece8e122; }
+  #knob { position: absolute; left: 40px; top: 40px; width: 44px; height: 44px; background: #ece8e1cc; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
+
+  /* ---------- buttons ---------- */
+  .btn { position: relative; display: inline-flex; align-items: center; justify-content: center; padding: 14px 44px; font: 800 20px var(--font); letter-spacing: .18em; color: #fff; background: var(--red); border: 0; cursor: pointer; transition: background .15s; }
+  .btn-wrap { position: relative; padding: 5px; border: 1px solid #ece8e155; display: inline-block; }
+  .btn-wrap::before, .btn-wrap::after { content: ''; position: absolute; width: 6px; height: 6px; background: var(--bone); }
+  .btn-wrap::before { left: -1px; top: -1px; } .btn-wrap::after { right: -1px; bottom: -1px; }
+  .btn:hover, .btn:active { background: var(--bone); color: var(--ink); }
+  .icon-btn { position: fixed; z-index: 4; width: 38px; height: 38px; display: flex; align-items: center; justify-content: center; background: #0f1923cc; border: 1px solid #ece8e144; color: var(--bone); padding: 0; }
+  .icon-btn svg { width: 20px; height: 20px; }
+  #tuneBtn { top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); }
+
+  /* ---------- start screen ---------- */
+  #start { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; justify-content: center; padding: 0 max(28px, env(safe-area-inset-left)); background:
+      linear-gradient(115deg, transparent 0 58%, #ff465514 58% 63%, transparent 63%),
+      linear-gradient(115deg, transparent 0 66%, #ff465526 66% 67.5%, transparent 67.5%),
+      radial-gradient(ellipse at 80% 40%, #1f2e3d 0, var(--ink) 70%); overflow: auto; }
+  #start .tag { font-size: 13px; font-weight: 700; letter-spacing: .34em; color: var(--red); }
+  #start h1 { margin: 2px 0 0; font-size: clamp(52px, 11vw, 110px); line-height: .86; font-weight: 800; letter-spacing: .01em; }
+  #start h1 em { font-style: normal; color: var(--red); }
+  #start .sub { margin: 10px 0 18px; font-family: var(--font-body); font-size: 13px; color: var(--bone-dim); letter-spacing: .02em; }
+  #cards { display: flex; gap: 10px; margin-bottom: 22px; flex-wrap: wrap; }
+  .card { background: #ece8e10d; border-left: 2px solid var(--red); padding: 9px 12px 10px; width: 250px; }
+  .card h3 { margin: 0 0 6px; font-size: 13px; letter-spacing: .22em; font-weight: 700; }
+  .card p { margin: 3px 0; font-family: var(--font-body); font-size: 12px; color: var(--bone-dim); display: flex; gap: 8px; align-items: baseline; }
+  .k { font-family: var(--font); font-weight: 700; font-size: 11px; letter-spacing: .08em; color: var(--ink); background: var(--bone); padding: 1px 6px; white-space: nowrap; }
+  #start .ver { position: absolute; left: max(28px, env(safe-area-inset-left)); bottom: 12px; font-size: 11px; letter-spacing: .2em; color: #ece8e155; }
+  @media (max-height: 460px) { .card { width: 210px; } #start h1 { font-size: 58px; } #start .sub { margin: 6px 0 10px; } #cards { margin-bottom: 12px; } }
+
+  /* ---------- settings panel ---------- */
+  #tune { position: fixed; z-index: 4; top: calc(max(10px, env(safe-area-inset-top)) + 46px); right: max(10px, env(safe-area-inset-right)); width: 290px; max-height: calc(100vh - 70px); overflow: auto; background: #0f1923f2; border-top: 3px solid var(--red); padding: 12px 14px 14px; display: none; }
+  #tune h2 { margin: 0 0 2px; font-size: 20px; letter-spacing: .12em; font-weight: 800; }
+  #tune .hint { font-family: var(--font-body); font-size: 11px; color: var(--bone-dim); margin-bottom: 8px; }
+  #tune label { display: grid; grid-template-columns: 1fr 52px; gap: 2px 8px; align-items: center; margin: 9px 0; font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+  #tune label input { grid-column: 1 / 3; }
+  #tune .val { text-align: right; font-family: var(--font-body); font-size: 11px; color: var(--bone-dim); }
+  #tune input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; background: transparent; }
+  #tune input[type=range]::-webkit-slider-runnable-track { height: 2px; background: linear-gradient(to right, var(--red) var(--p, 50%), #ece8e133 var(--p, 50%)); }
+  #tune input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 18px; margin-top: -8px; background: var(--bone); border: 0; }
+  #tune input[type=range]::-moz-range-track { height: 2px; background: #ece8e133; }
+  #tune input[type=range]::-moz-range-thumb { width: 12px; height: 18px; border-radius: 0; background: var(--bone); border: 0; }
+  #tune code { display: block; margin-top: 10px; font-size: 10px; word-break: break-all; background: #ece8e10d; padding: 6px 8px; color: var(--bone-dim); user-select: text; -webkit-user-select: text; }
+  #tune .row { display: flex; gap: 6px; margin-top: 10px; }
+  #tune .row button { flex: 1; padding: 8px 0; font: 700 12px var(--font); letter-spacing: .16em; border: 1px solid #ece8e155; background: transparent; color: var(--bone); }
+  #tune .row button.primary { background: var(--red); border-color: var(--red); color: #fff; }
+
+  #rotate { position: fixed; inset: 0; display: none; flex-direction: column; gap: 10px; align-items: center; justify-content: center; background: var(--ink); z-index: 9; text-align: center; font-size: 22px; font-weight: 800; letter-spacing: .14em; }
+  #rotate svg { width: 56px; height: 56px; color: var(--red); }
   @media (orientation: portrait) and (pointer: coarse) { #rotate { display: flex; } }
 </style>
 </head>
 <body>
   <canvas id="c"></canvas>
+
   <div id="hud">
-    <div id="cross"></div>
-    <div id="stats">Hits 0 · Shots 0</div>
+    <div id="cross"><i class="dot"></i><i class="l"></i><i class="r"></i><i class="t"></i><i class="b"></i></div>
+    <div id="hitmark"></div>
+    <div id="top">
+      <div class="score ally clip"><b id="hits">0</b><span>HITS</span></div>
+      <div class="score mid"><b>PRACTICE</b><span>VS BOT</span></div>
+      <div class="score clip"><b id="acc">0%</b><span>ACCURACY</span><div class="bar"><i id="accBar"></i></div></div>
+    </div>
+    <div id="feed"></div>
+    <div id="stanceBar"><div data-s="STAND" class="on">STAND</div><div data-s="KNEEL">KNEEL</div><div data-s="RISE">RISE</div><div data-s="SPRINT">SPRINT</div><div data-s="SLIDE">SLIDE</div></div>
     <div id="fps"></div>
-    <div id="stanceLbl">STAND</div>
+    <div id="escHint">ESC · MENU &amp; SETTINGS</div>
   </div>
+
   <div id="stick"><div id="knob"></div></div>
-  <div class="ctl" id="peek"><span>PEEK</span><div id="peekKnob"></div></div>
-  <div class="ctl" id="fire">FIRE</div>
-  <div class="ctl" id="stance">KNEEL</div>
-  <button id="tuneBtn" aria-label="Tune viewmodel">⚙</button>
-  <div id="tune"></div>
-  <div id="start">
-    <h1>PXB DUEL · GREYBOX</h1>
-    <p><b>Phone:</b> left thumb moves (push to the edge to sprint) · drag right side to look · hold PEEK and slide left/right to lean, up to rise over cover · KNEEL (while sprinting: slide)</p>
-    <p><b>Keyboard:</b> WASD · mouse · Q/E lean · Space rise · Shift sprint · C kneel/slide · click to fire · R reset</p>
-    <p><b>Controller:</b> sticks · R2 fire · L1/R1 lean · Y rise · L3 sprint · B kneel/slide</p>
-    <button id="go">TAP TO PLAY</button>
+  <div class="ctl clip" id="peek">
+    <span class="chev l">◀</span><span class="chev u">▲</span><span class="chev r">▶</span>
+    <div id="peekKnob"></div><label>PEEK</label>
   </div>
-  <div id="rotate">Turn your phone sideways to play</div>
+  <div class="ctl clip" id="stance">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/><path d="M4 20h16"/></svg>
+    <span id="stanceTxt">KNEEL</span>
+  </div>
+  <div class="ctl" id="fire">
+    <svg viewBox="0 0 40 40" fill="none" stroke="currentColor" stroke-width="2.4"><circle cx="20" cy="20" r="9"/><path d="M20 3v8M20 29v8M3 20h8M29 20h8"/><circle cx="20" cy="20" r="2" fill="currentColor"/></svg>
+    FIRE
+  </div>
+
+  <button id="tuneBtn" class="icon-btn clip" aria-label="Viewmodel settings">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><rect x="14" y="4.5" width="4" height="5"/><rect x="8" y="14.5" width="4" height="5"/></svg>
+  </button>
+  <div id="tune" class="clip"></div>
+
+  <div id="start">
+    <div class="tag">1V1 SPEEDBALL</div>
+    <h1>PXB<br><em>DUEL</em></h1>
+    <div class="sub">Greybox build · practice range vs bot · angles, vision, movement, cover</div>
+    <div id="cards">
+      <div class="card clip"><h3>PHONE</h3>
+        <p><span class="k">LEFT THUMB</span>Move · push to edge to sprint</p>
+        <p><span class="k">RIGHT SIDE</span>Drag to look</p>
+        <p><span class="k">PEEK</span>Slide ◀ ▶ to lean · ▲ to rise</p>
+        <p><span class="k">KNEEL</span>While sprinting: slide</p></div>
+      <div class="card clip"><h3>KEYBOARD</h3>
+        <p><span class="k">WASD</span>Move · <span class="k">SHIFT</span>Sprint</p>
+        <p><span class="k">Q / E</span>Lean · <span class="k">SPACE</span>Rise</p>
+        <p><span class="k">C</span>Kneel / slide · <span class="k">R</span>Reset</p>
+        <p><span class="k">CLICK</span>Fire</p></div>
+      <div class="card clip"><h3>CONTROLLER</h3>
+        <p><span class="k">R2</span>Fire · <span class="k">L3</span>Sprint</p>
+        <p><span class="k">L1 / R1</span>Lean · <span class="k">Y</span>Rise</p>
+        <p><span class="k">B</span>Kneel / slide</p></div>
+    </div>
+    <div><span class="btn-wrap"><button id="go" class="btn clip">PLAY</button></span></div>
+    <div class="ver">BUILD 0.1 · GREYBOX</div>
+  </div>
+
+  <div id="rotate">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="3" width="10" height="18" rx="1"/><path d="M20 14a8 8 0 0 1-6 6M17 20h-3v-3"/></svg>
+    ROTATE TO LANDSCAPE
+  </div>
   <script type="module" src="/src/client/main.ts"></script>
 </body>
 </html>

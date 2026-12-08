@@ -1,3 +1,8 @@
+import '@fontsource/barlow-condensed/500.css';
+import '@fontsource/barlow-condensed/600.css';
+import '@fontsource/barlow-condensed/700.css';
+import '@fontsource/barlow-condensed/800.css';
+import '@fontsource/barlow/500.css';
 import * as THREE from 'three';
 import { buildWorld } from './world';
 import { Input } from './input';
@@ -13,7 +18,7 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.autoClear = false;
 
 const FOV = 62; // vertical; ~90° horizontal on a phone in landscape
-const world = buildWorld();
+const world = buildWorld(renderer);
 const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 200);
 world.scene.add(camera);
 const vm = new Viewmodel(FOV, 1);
@@ -21,18 +26,42 @@ vm.load('models/viewmodel.glb').catch((e) => console.error('viewmodel', e));
 
 const input = new Input(canvas);
 const paint = new Paint(world.scene, [...world.solids, world.ground]);
-const bot = new PeekBot(world.scene, -3.5, -13.7);
+// practice bot tucks behind the far temple nearest the middle
+const bot = new PeekBot(world.scene, -2.56, -10.1);
 paint.targets.push(bot);
 const sfx = new Sfx();
 
 let player = newPlayer(1);
 let shots = 0, cooldown = 0, started = false;
-const statsEl = document.getElementById('stats')!;
-const fpsEl = document.getElementById('fps')!;
-const stanceEl = document.getElementById('stanceLbl')!;
-const stanceBtn = document.getElementById('stance')!;
-const updateStats = () => { statsEl.textContent = `Hits ${bot.hits} · Shots ${shots}`; };
-bot.onHitCb = () => { updateStats(); sfx.hit(); };
+const $ = (id: string) => document.getElementById(id)!;
+const hitsEl = $('hits'), accEl = $('acc'), accBar = $('accBar'), fpsEl = $('fps'), stanceTxt = $('stanceTxt'), feedEl = $('feed'), hitmark = $('hitmark');
+const stanceChips = Array.from(document.querySelectorAll<HTMLElement>('#stanceBar div'));
+const crossParts = { l: document.querySelector<HTMLElement>('#cross .l')!, r: document.querySelector<HTMLElement>('#cross .r')!, t: document.querySelector<HTMLElement>('#cross .t')!, b: document.querySelector<HTMLElement>('#cross .b')! };
+const updateStats = () => {
+  hitsEl.textContent = String(bot.hits);
+  const acc = shots ? Math.round((bot.hits / shots) * 100) : 0;
+  accEl.textContent = acc + '%'; accBar.style.width = acc + '%';
+};
+let lastFeed: HTMLElement | null = null, lastFeedT = 0, feedCount = 0, feedTimer = 0;
+function pushFeed() {
+  const now = performance.now();
+  if (lastFeed && now - lastFeedT < 1200 && lastFeed.isConnected) {
+    feedCount++; lastFeed.querySelector('.n')!.textContent = '×' + feedCount;
+    // keep it visible: only restart the fade-out, never the fade-in
+    lastFeed.style.animation = 'none'; void lastFeed.offsetWidth; lastFeed.style.animation = 'feedOut .4s ease-in 2.2s forwards';
+    clearTimeout(feedTimer); const keep = lastFeed; feedTimer = window.setTimeout(() => keep.remove(), 2700);
+  } else {
+    feedCount = 1;
+    const d = document.createElement('div'); d.className = 'feed clip';
+    d.innerHTML = '<span class="you">YOU</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="6"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg><span class="bot">BOT</span><span class="n"></span>';
+    feedEl.prepend(d); lastFeed = d;
+    feedTimer = window.setTimeout(() => d.remove(), 2700);
+    while (feedEl.children.length > 4) feedEl.lastElementChild!.remove();
+  }
+  lastFeedT = now;
+  hitmark.classList.add('on'); setTimeout(() => hitmark.classList.remove('on'), 90);
+}
+bot.onHitCb = () => { updateStats(); sfx.hit(); pushFeed(); };
 paint.onBreakNear = (p) => { const d = p.distanceTo(camera.position); if (d < 3) sfx.breakNear(1 - d / 3); };
 
 function resize() {
@@ -56,32 +85,36 @@ const TUNE_KEY = 'pxb.vmtune';
 try { const s = localStorage.getItem(TUNE_KEY); if (s) vm.tune = { ...DEFAULT_TUNE, ...JSON.parse(s) }; } catch { /* storage unavailable */ }
 buildTunePanel();
 function buildTunePanel() {
-  const panel = document.getElementById('tune')!;
-  const btn = document.getElementById('tuneBtn')!;
-  btn.addEventListener('click', () => { panel.style.display = panel.style.display === 'block' ? 'none' : 'block'; });
+  const panel = $('tune');
+  $('tuneBtn').addEventListener('click', () => { panel.style.display = panel.style.display === 'block' ? 'none' : 'block'; });
+  panel.innerHTML = '<h2>VIEWMODEL</h2><div class="hint">Saved on this device. Copy the values and send them over to bake them in.</div>';
   const rows: [keyof VMTune, string, number, number, number][] = [
-    ['x', 'Right / left (m)', -0.3, 0.3, 0.005], ['y', 'Up / down (m)', -0.3, 0.3, 0.005], ['z', 'Closer / further (m)', -0.4, 0.3, 0.005],
-    ['rx', 'Barrel up / down (°)', -20, 20, 0.5], ['ry', 'Angle in / out (°)', -25, 25, 0.5], ['rz', 'Cant (°)', -30, 30, 0.5],
+    ['x', 'Left / right', -0.3, 0.3, 0.005], ['y', 'Down / up', -0.3, 0.3, 0.005], ['z', 'Further / closer', -0.4, 0.3, 0.005],
+    ['rx', 'Barrel down / up', -20, 20, 0.5], ['ry', 'Angle out / in', -25, 25, 0.5], ['rz', 'Cant', -30, 30, 0.5],
     ['scale', 'Scale', 0.5, 1.5, 0.01],
   ];
   const code = document.createElement('code');
   const show = () => { code.textContent = JSON.stringify(vm.tune); try { localStorage.setItem(TUNE_KEY, code.textContent); } catch { /* ignore */ } };
   for (const [k, label, min, max, step] of rows) {
     const l = document.createElement('label');
+    const name = document.createElement('span'); name.textContent = label;
+    const v = document.createElement('span'); v.className = 'val';
     const r = document.createElement('input'); r.type = 'range'; r.min = String(min); r.max = String(max); r.step = String(step); r.value = String(vm.tune[k]);
-    const v = document.createElement('span'); v.textContent = String(vm.tune[k]);
-    r.addEventListener('input', () => { vm.tune[k] = parseFloat(r.value); v.textContent = r.value; show(); });
-    l.append(label, r, v); panel.append(l);
+    const sync = () => { v.textContent = r.value; r.style.setProperty('--p', ((parseFloat(r.value) - min) / (max - min)) * 100 + '%'); };
+    r.addEventListener('input', () => { vm.tune[k] = parseFloat(r.value); sync(); show(); });
+    sync(); l.append(name, v, r); panel.append(l);
   }
-  const resetBtn = document.createElement('button'); resetBtn.textContent = 'Reset';
-  resetBtn.addEventListener('click', () => { vm.tune = { ...DEFAULT_TUNE }; panel.innerHTML = ''; buildTunePanelRows(); });
-  const copyBtn = document.createElement('button'); copyBtn.textContent = 'Copy values';
-  copyBtn.addEventListener('click', () => { navigator.clipboard?.writeText(code.textContent ?? '').catch(() => {}); copyBtn.textContent = 'Copied'; });
-  panel.append(code, copyBtn, resetBtn); show();
-  function buildTunePanelRows() { try { localStorage.removeItem(TUNE_KEY); } catch { /* ignore */ } location.reload(); }
+  const row = document.createElement('div'); row.className = 'row';
+  const copyBtn = document.createElement('button'); copyBtn.textContent = 'COPY'; copyBtn.className = 'primary';
+  copyBtn.addEventListener('click', () => { navigator.clipboard?.writeText(code.textContent ?? '').catch(() => {}); copyBtn.textContent = 'COPIED'; setTimeout(() => (copyBtn.textContent = 'COPY'), 1200); });
+  const resetBtn = document.createElement('button'); resetBtn.textContent = 'RESET';
+  resetBtn.addEventListener('click', () => { try { localStorage.removeItem(TUNE_KEY); } catch { /* ignore */ } location.reload(); });
+  row.append(copyBtn, resetBtn); panel.append(code, row); show();
 }
 
 // --- firing ---
+// spread grows when moving; sprinting or sliding shots are wild
+const spreadDeg = () => 0.35 + Math.min(1, player.speed / 4) * 1.2 + (player.sprinting ? 3.5 : 0) + (player.slide > 0 ? 2.5 : 0);
 const aimRay = new THREE.Raycaster();
 const tmpV = new THREE.Vector3(), origin = new THREE.Vector3(), aim = new THREE.Vector3();
 function fireBall() {
@@ -91,9 +124,7 @@ function fireBall() {
   aim.copy(hit ? hit.point : camera.position.clone().addScaledVector(tmpV, 40));
   origin.set(0.13, -0.16, -0.55).applyMatrix4(camera.matrixWorld); // roughly the barrel tip
   const dir = aim.clone().sub(origin).normalize();
-  // spread grows when moving; sprinting or sliding shots are wild
-  const deg = 0.35 + Math.min(1, player.speed / 4) * 1.2 + (player.sprinting ? 3.5 : 0) + (player.slide > 0 ? 2.5 : 0);
-  const sp = THREE.MathUtils.degToRad(deg);
+  const sp = THREE.MathUtils.degToRad(spreadDeg());
   const up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3().crossVectors(dir, up).normalize(), u2 = new THREE.Vector3().crossVectors(right, dir);
   const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * sp;
   dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(u2, Math.sin(a) * r).normalize();
@@ -126,6 +157,8 @@ function frame(now: number) {
   const [ex, ey, ez] = eyePosition(player);
   camera.position.set(ex, ey, ez);
   camera.rotation.set(player.pitch, player.yaw, -player.lean * THREE.MathUtils.degToRad(9), 'YXZ');
+  const ov = (window as unknown as { __ov?: { p: number[]; t: number[] } }).__ov;
+  if (ov) { camera.position.fromArray(ov.p); camera.lookAt(ov.t[0], ov.t[1], ov.t[2]); }
   camera.updateMatrixWorld();
   vm.camera.quaternion.identity(); vm.camera.position.set(0, 0, 0);
 
@@ -133,12 +166,16 @@ function frame(now: number) {
   bot.update(dt, player.x, player.z);
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0);
   const stanceText = player.slide > 0 ? 'SLIDE' : player.sprinting ? 'SPRINT' : player.stance === 'kneel' ? (player.popUp > 0.5 ? 'RISE' : 'KNEEL') : 'STAND';
-  stanceEl.textContent = stanceText;
-  stanceBtn.textContent = player.stance === 'kneel' ? 'STAND' : 'KNEEL';
+  for (const c of stanceChips) c.classList.toggle('on', c.dataset.s === stanceText);
+  stanceTxt.textContent = player.stance === 'kneel' ? 'STAND' : 'KNEEL';
+  // crosshair opens up with spread
+  const gap = 4 + spreadDeg() * 5;
+  crossParts.l.style.left = -gap - 6 + 'px'; crossParts.r.style.left = gap + 'px';
+  crossParts.t.style.top = -gap - 6 + 'px'; crossParts.b.style.top = gap + 'px';
 
   renderer.clear();
   renderer.render(world.scene, camera);
-  if (vm.loaded) { renderer.clearDepth(); renderer.render(vm.scene, vm.camera); }
+  if (vm.loaded && !ov) { renderer.clearDepth(); renderer.render(vm.scene, vm.camera); }
 
   frames++; fpsT += dt;
   if (fpsT > 0.5) { fpsEl.textContent = `${Math.round(frames / fpsT)} fps`; frames = 0; fpsT = 0; }
