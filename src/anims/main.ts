@@ -63,26 +63,43 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   el('button', { textContent: 'SAVE MOVES', className: 'on', onclick: (e: MouseEvent) => { localStorage.setItem(BOT_MOVES_KEY, JSON.stringify(moves)); flash(e.target as HTMLButtonElement, 'SAVED'); } }, mrow);
   el('button', { textContent: 'RESET', onclick: () => { localStorage.removeItem(BOT_MOVES_KEY); location.reload(); } }, mrow);
 
-  // ---- GRIP: where the marker sits in her right hand ----
+  // ---- GRIP: marker in her right hand, left hand on the marker, finger wrap ----
   heading('BOT GRIP');
-  el('div', { className: 'hint', textContent: 'Drag the handle to set the marker in her hand. Pause a pose to fine-tune. Applies to every clip.' });
+  el('div', { className: 'hint', textContent: 'Pick what the handle moves. MARKER moves the marker (her right hand holds it). LEFT HAND sets where her left hand grabs; her arm reaches there. PAUSE to hold a pose while you set it.' });
+  const trow = el('div', { className: 'row2' });
+  let editing: 'gun' | 'left' | null = null;
+  const tgtBtn = (label: string, k: 'gun' | 'left') => el('button', { textContent: label, onclick: () => {
+    editing = editing === k ? null : k;
+    trow.querySelectorAll('button').forEach((x: HTMLButtonElement) => x.classList.remove('on'));
+    if (!editing) { gizmo.detach(); return; }
+    (trow.children[k === 'gun' ? 0 : 1] as HTMLElement).classList.add('on');
+    const obj = k === 'gun' ? body!.gun : body!.leftTarget;
+    gizmo.attach(obj); orbit.target.copy(obj.getWorldPosition(new THREE.Vector3())); orbit.update();
+  } }, trow);
+  tgtBtn('MARKER', 'gun'); tgtBtn('LEFT HAND', 'left');
   const grow = el('div', { className: 'row2' });
-  const editBtn = el('button', { textContent: 'EDIT GRIP' }, grow);
   const modeBtn = el('button', { textContent: 'MOVE' }, grow);
   const pauseBtn = el('button', { textContent: 'PAUSE' }, grow);
-  editBtn.onclick = () => {
-    if (gizmo.object) { gizmo.detach(); editBtn.classList.remove('on'); }
-    else { gizmo.attach(body!.gun); editBtn.classList.add('on'); orbit.target.copy(body!.gun.getWorldPosition(new THREE.Vector3())); orbit.update(); }
-  };
   modeBtn.onclick = () => { const r = gizmo.getMode() === 'translate'; gizmo.setMode(r ? 'rotate' : 'translate'); modeBtn.textContent = r ? 'ROTATE' : 'MOVE'; };
   pauseBtn.onclick = () => { paused = !paused; pauseBtn.classList.toggle('on', paused); pauseBtn.textContent = paused ? 'PLAY' : 'PAUSE'; };
+  const slider = (label: string, min: number, max: number, val: number, on: (v: number) => void) => {
+    const box = el('div', { className: 'move' });
+    el('div', { className: 'lbl', textContent: label }, box);
+    const r = el('input', { type: 'range', min: String(min), max: String(max), step: '0.01', value: String(val) }, box);
+    const v = el('span', { className: 'val', textContent: val.toFixed(2) }, box);
+    r.oninput = () => { v.textContent = parseFloat(r.value).toFixed(2); on(parseFloat(r.value)); };
+  };
+  const ikRow = el('div', { className: 'row2' });
+  const ikBtn = el('button', { textContent: body.leftIK.on ? 'LEFT HAND IK: ON' : 'LEFT HAND IK: OFF', className: body.leftIK.on ? 'on' : '' }, ikRow);
+  ikBtn.onclick = () => { body!.leftIK.on = !body!.leftIK.on; ikBtn.textContent = body!.leftIK.on ? 'LEFT HAND IK: ON' : 'LEFT HAND IK: OFF'; ikBtn.classList.toggle('on', body!.leftIK.on); };
+  slider('LEFT HAND BLEND (CLIP ↔ MARKER)', 0, 1, body.leftIK.w, (v) => (body!.leftIK.w = v));
+  slider('RIGHT FINGER CURL', -0.5, 1, body.curl.R, (v) => (body!.curl.R = v));
+  slider('LEFT FINGER CURL', -0.5, 1, body.curl.L, (v) => (body!.curl.L = v));
   const grow2 = el('div', { className: 'row2' });
-  el('button', { textContent: 'SAVE GRIP', className: 'on', onclick: (e: MouseEvent) => {
-    const gn = body!.gun; localStorage.setItem(BOT_GRIP_KEY, JSON.stringify({ pos: gn.position.toArray(), quat: gn.quaternion.toArray() })); flash(e.target as HTMLButtonElement, 'SAVED');
-  } }, grow2);
-  el('button', { textContent: 'AUTO', onclick: () => { body!.gun.position.copy(body!.autoGrip.pos); body!.gun.quaternion.copy(body!.autoGrip.quat); localStorage.removeItem(BOT_GRIP_KEY); } }, grow2);
+  el('button', { textContent: 'SAVE GRIP', className: 'on', onclick: (e: MouseEvent) => { localStorage.setItem(BOT_GRIP_KEY, JSON.stringify(body!.gripData())); flash(e.target as HTMLButtonElement, 'SAVED'); } }, grow2);
+  el('button', { textContent: 'AUTO', onclick: () => { localStorage.removeItem(BOT_GRIP_KEY); location.reload(); } }, grow2);
   el('button', { textContent: 'COPY', onclick: (e: MouseEvent) => {
-    navigator.clipboard?.writeText(JSON.stringify({ grip: { pos: body!.gun.position.toArray(), quat: body!.gun.quaternion.toArray() }, moves })).catch(() => {}); flash(e.target as HTMLButtonElement, 'COPIED');
+    navigator.clipboard?.writeText(JSON.stringify({ grip: body!.gripData(), moves })).catch(() => {}); flash(e.target as HTMLButtonElement, 'COPIED');
   } }, grow2);
 
   // ---- KIT ----
