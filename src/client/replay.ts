@@ -33,7 +33,9 @@ export class Replay {
   private m = new THREE.Matrix4();
   /** time the kill happened, and who won */
   private killT = 0; private winnerIsYou = true;
-  playing = false; private hold = 0; private tPlay = 0; private t0 = 0; private t1 = 0;
+  playing = false; private hold = 0; private tPlay = 0;
+  private kp = new THREE.Vector3(); private kcol = new THREE.Color(0xffd23a);
+  private prevBall = new THREE.Vector3(); private ballDir = new THREE.Vector3(0, 0, -1); private chase = 0; private t0 = 0; private t1 = 0;
   private recordUntil = Infinity;
   onDone?: () => void;
 
@@ -72,7 +74,59 @@ export class Replay {
   }
 
   /** the round just ended: record a little longer, then the caller starts playback */
-  kill(winnerIsYou: boolean) { this.killT = this.time; this.winnerIsYou = winnerIsYou; this.recordUntil = this.time + AFTER; }
+  /** the kill: where the ball struck, its velocity there and how long it flew */
+  private hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null;
+  private hitP = new THREE.Vector3(); private tFire = Infinity;
+  /** the kill ball's path, found after the fact (time, position), oldest first */
+  private path: { t: number; p: THREE.Vector3 }[] = [];
+  kill(winnerIsYou: boolean, hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null) {
+    this.killT = this.time; this.winnerIsYou = winnerIsYou; this.recordUntil = this.time + AFTER;
+    this.hit = hit ? { p: hit.p.clone(), v: hit.v.clone(), age: hit.age } : null; if (hit) this.hitP.copy(hit.p);
+  }
+  /** walk back from the hit through the recorded frames, each time taking the ball that fits the path */
+  private findPath() {
+    this.path = []; this.tFire = Infinity;
+    if (!this.hit) return;
+    const hp = this.hit.p, v = this.hit.v, spd = v.length() || 1, back = v.clone().divideScalar(-spd);
+    const tFire = this.killT - this.hit.age;
+    let pos = hp.clone(), vel = v.clone(), tPrev = this.killT;
+    this.path.push({ t: this.killT, p: pos.clone() });
+    let first = true;
+    for (let i = this.snaps.length - 1; i >= 0; i--) {
+      const sn = this.snaps[i];
+      if (sn.t > this.killT + 1e-4) continue;
+      if (sn.t < tFire - 0.05) break;
+      let best = -1, bd = Infinity;
+      for (let j = 0; j < sn.balls.length / 6; j++) {
+        const q = new THREE.Vector3().fromArray(sn.balls, j * 6);
+        let d: number;
+        if (first) {
+          // first frame back: the ball sits somewhere on its line back from the hit (frame timing is fuzzy here)
+          const along = q.clone().sub(hp).dot(back); if (along < -0.2 || along > spd * 0.25) continue;
+          d = q.clone().sub(hp).addScaledVector(back, -along).lengthSq();
+        } else d = q.distanceToSquared(pos.clone().addScaledVector(vel, -(tPrev - sn.t)));
+        if (d < bd) { bd = d; best = j; }
+      }
+      const tol = first ? 0.6 : 0.4 + vel.length() * (tPrev - sn.t) * 0.25;
+      if (best < 0 || bd > tol * tol) continue;
+      const q = new THREE.Vector3().fromArray(sn.balls, best * 6);
+      if (!first && tPrev - sn.t > 1e-4) vel.copy(pos).sub(q).divideScalar(tPrev - sn.t);
+      pos = q; tPrev = sn.t; first = false;
+      this.path.unshift({ t: sn.t, p: q.clone() });
+    }
+    // the hit point goes after the last frame it was seen in flight
+    const last = this.path[this.path.length - 1];
+    if (this.path.length > 1 && last.t <= this.path[this.path.length - 2].t) last.t = this.path[this.path.length - 2].t + 1 / 60;
+    this.killT = Math.max(this.killT, last.t);
+    this.tFire = this.path.length > 1 ? this.path[0].t : Infinity;
+  }
+  /** the kill ball at time t along its found path */
+  private ballAt(t: number, out: THREE.Vector3): boolean {
+    const P = this.path; if (P.length < 2 || t < P[0].t || t > P[P.length - 1].t) return false;
+    let i = 0; while (i < P.length - 2 && P[i + 1].t < t) i++;
+    const a = P[i], b = P[i + 1], k = Math.min(1, Math.max(0, (t - a.t) / Math.max(1e-4, b.t - a.t)));
+    out.copy(a.p).lerp(b.p, k); return true;
+  }
   get readyToPlay() { return this.time >= this.recordUntil && this.snaps.length > 3; }
 
   start() {
@@ -81,6 +135,10 @@ export class Replay {
     this.hold = 0;
     this.t0 = Math.max(this.snaps[0].t, this.killT - LEN);
     this.tPlay = this.t0;
+    // find the kill ball's path (and when it left the barrel)
+    this.findPath();
+    if (this.tFire < this.t0 + 0.6) this.t0 = Math.max(this.snaps[0].t, this.tFire - 0.8); // always see the shot leave
+    this.tPlay = this.t0; this.prevBall.set(0, 0, 0); this.ballDir.set(0, 0, -1);
     if (this.avatar) { this.avatar.root.visible = true; this.avatarClip = ''; }
     this.ballMesh.visible = true;
   }
@@ -97,7 +155,8 @@ export class Replay {
   update(dt: number, botGroup: THREE.Object3D, botChar: THREE.Object3D | null, camera: THREE.PerspectiveCamera) {
     if (!this.playing) return;
     // slow through the kill, quicker once they're walking off
-    const rate = this.tPlay > this.killT + 0.6 ? SLOW * 2 : SLOW;
+    const inFlight = this.tPlay >= this.tFire - 0.05 && this.tPlay <= this.killT;
+    const rate = inFlight ? SLOW * 0.3 : this.tPlay > this.killT && this.tPlay < this.killT + 0.25 ? SLOW * 0.25 : this.tPlay > this.killT + 0.6 ? SLOW * 2 : SLOW;
     this.tPlay += dt * rate;
     // hold on the overhead shot for a moment once the recording runs out
     if (this.tPlay >= this.t1) { this.hold += dt; this.tPlay = this.t1 - 1e-4; if (this.hold > 1.2) { this.stop(); return; } }
@@ -137,11 +196,17 @@ export class Replay {
     }
 
     // balls in the air
-    const bs = (k < 0.5 ? a : b).balls, n = Math.min(256, bs.length / 6);
+    const bs = (k < 0.5 ? a : b).balls; let n = Math.min(255, bs.length / 6);
+    // the kill ball: on its smoothed path (in step with the chase camera) and a touch bigger; hide the raw copy near it
+    const kOn = this.ballAt(this.tPlay, this.kp);
+    let drawn = 0;
     for (let j = 0; j < n; j++) {
+      if (kOn && (bs[j * 6] - this.kp.x) ** 2 + (bs[j * 6 + 1] - this.kp.y) ** 2 + (bs[j * 6 + 2] - this.kp.z) ** 2 < 0.6 * 0.6) { this.kcol.setRGB(bs[j * 6 + 3], bs[j * 6 + 4], bs[j * 6 + 5]); continue; }
       this.m.makeTranslation(bs[j * 6], bs[j * 6 + 1], bs[j * 6 + 2]);
-      this.ballMesh.setMatrixAt(j, this.m); this.ballMesh.setColorAt(j, this.col.setRGB(bs[j * 6 + 3], bs[j * 6 + 4], bs[j * 6 + 5]));
+      this.ballMesh.setMatrixAt(drawn, this.m); this.ballMesh.setColorAt(drawn++, this.col.setRGB(bs[j * 6 + 3], bs[j * 6 + 4], bs[j * 6 + 5]));
     }
+    if (kOn) { this.m.makeScale(1.6, 1.6, 1.6).setPosition(this.kp); this.ballMesh.setMatrixAt(drawn, this.m); this.ballMesh.setColorAt(drawn++, this.kcol); }
+    n = drawn;
     this.ballMesh.count = n; this.ballMesh.instanceMatrix.needsUpdate = true; if (this.ballMesh.instanceColor) this.ballMesh.instanceColor.needsUpdate = true;
 
     // camera: behind the winner looking at the loser, then up and over to look down on the kill
@@ -155,10 +220,32 @@ export class Replay {
     const overLook = L.clone().setY(0.6);
     // swing starts a little before the kill and is done shortly after it
     const sw0 = Math.max(this.t0 + 1.0, this.killT - 1.2), sw1 = Math.max(sw0 + 1.0, this.killT + 0.5);
-    const s = THREE.MathUtils.smoothstep(this.tPlay, sw0, sw1);
-    camera.position.lerpVectors(follow, over, s);
+    let s = THREE.MathUtils.smoothstep(this.tPlay, sw0, sw1);
     camera.up.set(0, 1, 0);
-    camera.lookAt(followLook.lerp(overLook, s));
+    if (this.tFire < Infinity) {
+      // chase the kill ball in: behind it and a touch above, looking where it's going; hold on the hit; then rise
+      const bp = new THREE.Vector3();
+      const flying = this.ballAt(this.tPlay, bp);
+      if (flying) {
+        if (this.prevBall.lengthSq() > 0 && bp.distanceToSquared(this.prevBall) > 1e-6) this.ballDir.lerp(bp.clone().sub(this.prevBall).normalize(), 0.5).normalize();
+        this.prevBall.copy(bp);
+      }
+      const want = flying ? 1 : this.tPlay < this.tFire ? 0 : Math.min(1, Math.max(0, 1 - (this.tPlay - this.killT - 0.25) / 0.6));
+      this.chase += (want - this.chase) * Math.min(1, dt * (want > this.chase ? 6 : 2.5));
+      const dirB = this.ballDir, sideB = new THREE.Vector3(-dirB.z, 0, dirB.x).normalize();
+      const at = flying ? bp : this.hitP;
+      const chasePos = at.clone().addScaledVector(dirB, flying ? -0.9 : -1.5).addScaledVector(sideB, 0.18).add(new THREE.Vector3(0, flying ? 0.12 : 0.3, 0));
+      const chaseLook = flying ? bp.clone().addScaledVector(dirB, 3) : this.hitP.clone();
+      // the overhead swing waits until the hold on the hit is done
+      s = THREE.MathUtils.smoothstep(this.tPlay, this.killT + 0.5, this.killT + 1.5);
+      const basePos = follow.clone().lerp(over, s), baseLook = followLook.clone().lerp(overLook, s);
+      const c = this.chase * (1 - s);
+      camera.position.lerpVectors(basePos, chasePos, c);
+      camera.lookAt(baseLook.lerp(chaseLook, c));
+    } else {
+      camera.position.lerpVectors(follow, over, s);
+      camera.lookAt(followLook.lerp(overLook, s));
+    }
     camera.updateMatrixWorld();
   }
 }

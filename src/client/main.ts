@@ -279,7 +279,7 @@ function endRound(won: boolean) {
   if (round !== 'live') return;
   round = 'over'; bot.frozen = true;
   if (won) wins++; else losses++;
-  lastWon = won; replay.kill(won);
+  lastWon = won; replay.kill(won, paint.lastHit);
 }
 function showRoundOver() {
   const won = lastWon;

@@ -38,6 +38,8 @@ export class Paint {
     live.forEach((b, i) => { b.p.toArray(out, i * 6); out[i * 6 + 3] = b.color.r; out[i * 6 + 4] = b.color.g; out[i * 6 + 5] = b.color.b; });
     return out;
   }
+  /** the last ball that hit a player: where it struck, its velocity and how long it flew (the replay finds it from this) */
+  lastHit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null;
   private mesh: THREE.InstancedMesh;
   private splats: THREE.Mesh[] = [];
   private splatIdx = 0;
@@ -235,6 +237,7 @@ export class Paint {
 
       if (hitT) {
         const p = this.a.clone().lerp(this.b, bestT);
+        this.lastHit = { p: p.clone(), v: ball.v.clone(), age: ball.t };
         hitT.onHit(p, ball.owner);
         ball.alive = false;
       } else if (wh) {
