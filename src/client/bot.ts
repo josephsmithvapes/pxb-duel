@@ -554,17 +554,23 @@ export class BotBody {
     }
     // wrap the fingers round the grips
     const curlE = new THREE.Euler();
-    for (const [sd, list, sgn] of [['R', this.fingersR, 1], ['L', this.fingersL, -1]] as const) {
+    // finger offsets are defined the right-hand way; the left hand gets them through the bone mirror,
+    // so a mirrored grip's fingers match the other side exactly
+    const fingerOffset = (f: THREE.Bone, q: THREE.Quaternion) => {
+      if (/LeftHand/.test(f.name)) { const Sm = this.S[f.name]; if (Sm) q = toQ(Sm.clone().invert().multiply(RM(q)).multiply(Sm)); }
+      this.touch(f); f.quaternion.multiply(q);
+    };
+    const D = THREE.MathUtils.degToRad;
+    for (const [sd, list] of [['R', this.fingersR], ['L', this.fingersL]] as const) {
       const fs = g.fingers?.[sd]; if (!fs) continue;
       for (const f of list) {
-        const key = f.name.replace(/^mixamorig(Left|Right)Hand/, ''), v = fs[key]; if (!v) continue;
-        this.touch(f);
-        f.quaternion.multiply(new THREE.Quaternion().setFromEuler(curlE.set(THREE.MathUtils.degToRad(v[1]) * sgn, THREE.MathUtils.degToRad(v[2]) * sgn, THREE.MathUtils.degToRad(v[0]) * sgn)));
+        const v = fs[f.name.replace(/^mixamorig(Left|Right)Hand/, '')]; if (!v) continue;
+        fingerOffset(f, new THREE.Quaternion().setFromEuler(curlE.set(D(v[1]), D(v[2]), D(v[0]))));
       }
     }
-    for (const [list, amt, sgn] of [[this.fingersR, g.curlR, 1], [this.fingersL, g.curlL, -1]] as const) {
+    for (const [list, amt] of [[this.fingersR, g.curlR], [this.fingersL, g.curlL]] as const) {
       if (!amt) continue;
-      for (const f of list) { this.touch(f); const thumb = /Thumb/.test(f.name); curlE.set(0, 0, sgn * amt * (thumb ? 0.5 : 1.3)); f.quaternion.multiply(new THREE.Quaternion().setFromEuler(curlE)); }
+      for (const f of list) { const thumb = /Thumb/.test(f.name); fingerOffset(f, new THREE.Quaternion().setFromEuler(curlE.set(0, 0, amt * (thumb ? 0.5 : 1.3)))); }
     }
     // a quick flinch on top of whatever is playing
     if (this.spine && flinch > 0) this.touch(this.spine);
