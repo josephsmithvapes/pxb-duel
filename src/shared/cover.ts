@@ -13,7 +13,7 @@ export interface MountSpot {
 }
 
 /** Eye height tucked behind each kind of bunker, and whether you can shoot over it. */
-function heights(b: Bunker): { eye: number; topEye: number } {
+export function heights(b: Bunker): { eye: number; topEye: number } {
   switch (b.kind) {
     case 'temple': return { eye: Math.min(1.5, b.h - 0.12), topEye: 0 };
     case 'dorito': return { eye: 0.92, topEye: 0 }; // pyramid: kneel low, shoot round the sides

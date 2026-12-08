@@ -1,3 +1,5 @@
+import { DepthOfField } from './dof';
+import { TuckAids, AIDS, saveAids, type AidId } from './tuckaids';
 import '@fontsource/barlow-condensed/500.css';
 import '@fontsource/barlow-condensed/600.css';
 import '@fontsource/barlow-condensed/700.css';
@@ -40,6 +42,10 @@ vm.load('models/viewmodel.glb').catch((e) => console.error('viewmodel', e));
 
 const input = new Input(canvas);
 const paint = new Paint(world.scene, [...world.solids, world.ground]);
+const dof = new DepthOfField(renderer);
+const aids = new TuckAids(world.scene, world.solids);
+const threat: THREE.Vector3[] = [];
+let settleU: number | undefined, sinceFire = 99;
 paint.weather(world.solids, world.ground); // old dried paint so the field looks played on
 // practice bot tucks behind the far temple nearest the middle
 // both players start tucked behind the middle of their home brick, inside the field
@@ -87,6 +93,7 @@ const hitsEl = $('hits'), accEl = $('acc'), accBar = $('accBar'), fpsEl = $('fps
 const stanceChips = Array.from(document.querySelectorAll<HTMLElement>('#stanceBar div'));
 const mountBtn = $('mount'), mountTxt = $('mountTxt'), coverHint = $('coverHint');
 const gauge = $('gauge') as HTMLCanvasElement, g2 = gauge.getContext('2d')!;
+const expoEl = $('expo'), dialEl = $('dial') as HTMLCanvasElement, dialG = dialEl.getContext('2d')!;
 /**
  * Cover zones: a small icon of the bunker you're on, split into four zones with gaps —
  * left edge, right edge, top, and bottom (step off). The zone you push toward lights up.
@@ -258,6 +265,15 @@ function buildTunePanel() {
   const brow = document.createElement('div'); brow.className = 'row';
   for (const d of Object.keys(DIFFICULTY) as Difficulty[]) { const b = document.createElement('button'); b.textContent = DIFFICULTY[d].label; b.className = 'diff'; b.dataset.d = d; b.addEventListener('click', () => setDiff(d)); brow.append(b); }
   panel.append(bh, brow); queueMicrotask(() => setDiff(bot.difficulty));
+  // tuck help: try each and keep what works
+  const th = document.createElement('h2'); th.textContent = 'TUCK HELP'; th.style.marginTop = '14px';
+  const trowA = document.createElement('div'); trowA.className = 'row';
+  for (const id of Object.keys(AIDS) as AidId[]) {
+    const b = document.createElement('button'); b.textContent = AIDS[id]; b.classList.toggle('primary', aids.on[id]);
+    b.addEventListener('click', () => { aids.on[id] = !aids.on[id]; b.classList.toggle('primary', aids.on[id]); saveAids(aids.on); });
+    trowA.append(b);
+  }
+  panel.append(th, trowA);
   // team kit: you pick yours; the practice bot wears the other team
   const kh = document.createElement('h2'); kh.textContent = 'KIT'; kh.style.marginTop = '14px';
   const trow = document.createElement('div'); trow.className = 'row';
@@ -388,13 +404,13 @@ function frame(now: number) {
     acc += dt;
     while (acc >= STEP) {
       const pi: PlayerInput = { moveX: i.moveX, moveY: i.moveY, yawDelta: first ? -i.lookX : 0, pitchDelta: first ? i.lookY : 0, sprint: i.sprint, lean: i.lean, popUp: i.popUp, stance: first && i.stance, fire: i.fire,
-        mount: first && i.mount, mountTarget: target, oppX: bot.group.position.x, oppZ: bot.group.position.z };
+        mount: first && i.mount, mountTarget: target, oppX: bot.group.position.x, oppZ: bot.group.position.z, settleU: aids.on.settle ? settleU : undefined };
       stepPlayer(player, pi, STEP);
       first = false; acc -= STEP;
     }
     if (first) { player.yaw -= i.lookX; player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch + i.lookY)); if (i.stance || i.mount) stepPlayer(player, { moveX: 0, moveY: 0, yawDelta: 0, pitchDelta: 0, sprint: false, lean: i.lean, popUp: i.popUp, stance: i.stance, fire: false, mount: i.mount, mountTarget: target, oppX: bot.group.position.x, oppZ: bot.group.position.z }, 0); }
     cooldown -= dt;
-    if (i.fire && cooldown <= 0 && player.canFire) { fireBall(); cooldown = 1 / BALL.rof; }
+    if (i.fire && cooldown <= 0 && player.canFire) { fireBall(); sinceFire = 0; cooldown = 1 / BALL.rof; }
   }
 
   const [ex, ey, ez] = eyePosition(player);
@@ -414,6 +430,31 @@ function frame(now: number) {
 
   paint.update(dt);
   world.tick(dt);
+  // tuck help: what she could see of you from where her eyes can be
+  {
+    const inCover = started && player.mode === 'cover' && !!player.spot;
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+    settleU = aids.update(dt, bot.threatEyes(threat), inCover, player.spot, player.x, player.z, camera.position, right, camera.position.y, player.lateral, player.off);
+    const peeking = player.peekLock !== 0;
+    const e = aids.on.meter && inCover ? aids.exposure * (peeking ? 0.4 : 1) : 0;
+    expoEl.style.opacity = String(Math.min(1, e * 1.4));
+    const side = aids.exposureSide;
+    expoEl.style.background = side > 0 ? 'linear-gradient(to left, rgba(255,70,85,.55), transparent 22%)' : side < 0 ? 'linear-gradient(to right, rgba(255,70,85,.55), transparent 22%)' : 'radial-gradient(ellipse at center, transparent 55%, rgba(255,70,85,.5) 100%)';
+    dialEl.classList.toggle('on', aids.on.dial && inCover);
+    if (aids.on.dial && inCover && player.spot) {
+      const sp = player.spot; const flip = right.x * sp.tx + right.z * sp.tz >= 0 ? 1 : -1;
+      aids.drawDial(dialG, dialEl.width, dialEl.height, sp, player.lateral + player.head, flip);
+    }
+  }
+  // focus: depth of field when fully peeked out, tunnel focus on top once it's a gunfight
+  {
+    sinceFire += dt;
+    const out = started && player.mode === 'cover' && !player.looking && (player.peekSide !== 0 || player.rise > 0.5) && player.exposed > 0.85;
+    const fight = out && (sinceFire < 1.2 || bot.sinceShot < 1.2);
+    const ease = (v: number, t: number, r: number) => v + (t - v) * Math.min(1, dt * r);
+    dof.amount = ease(dof.amount, out ? 1 : 0, 6); dof.tunnel = ease(dof.tunnel, fight ? 1 : 0, 5);
+    dof.focus = Math.max(4, camera.position.distanceTo(bot.group.position) * 1.0);
+  }
   puffs.update(dt);
   { const [ex, ey, ez] = eyePosition(player); bot.update(dt, player.x, player.z, { x: player.x, z: player.z, eye: new THREE.Vector3(ex, ey, ez), paint }); }
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
@@ -444,7 +485,8 @@ function frame(now: number) {
   crossParts.t.style.top = -gap - 6 + 'px'; crossParts.b.style.top = gap + 'px';
 
   renderer.clear();
-  renderer.render(world.scene, camera);
+  if ((dof.amount > 0.01 || dof.tunnel > 0.01) && !ov) dof.render(world.scene, camera);
+  else renderer.render(world.scene, camera);
   if (vm.loaded && !ov) { renderer.clearDepth(); renderer.render(vm.scene, vm.camera); }
 
   frames++; fpsT += dt;
@@ -453,4 +495,4 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };

@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { segmentCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
 import { BUNKERS, type Bunker } from '../shared/field';
+import { heights } from '../shared/cover';
 import { applyKit, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
@@ -659,6 +660,19 @@ export class PeekBot implements HitTarget {
     if (this.char) this.char.play(this.moves.tucked.clip, 0, this.moves.tucked.speed);
   }
   isDown() { return this.dead > 0; }
+  /** where her eyes can be in the next moment: out at either edge of her bunker, or wherever she is if she's moving */
+  threatEyes(out: THREE.Vector3[] = []): THREE.Vector3[] {
+    out.length = 0;
+    const p = this.group.position;
+    // eye height like a player playing that bunker (kneeling behind a brick, standing at a tall one)
+    const H = !this.run && !this.startPos && this.cover ? heights(this.cover).eye : 1.42;
+    out.push(new THREE.Vector3(p.x, H, p.z));
+    if (!this.run && !this.startPos && this.cover) {
+      const w = this.peekDist + 0.32;
+      out.push(new THREE.Vector3(this.cover.x - w, H, this.coverZ), new THREE.Vector3(this.cover.x + w, H, this.coverZ));
+    }
+    return out;
+  }
 
   constructor(scene: THREE.Scene, homeX: number, homeZ: number) {
     const mat = new THREE.MeshToonMaterial({ color: 0x2c4f86 });
@@ -711,7 +725,10 @@ export class PeekBot implements HitTarget {
     return best;
   }
 
+  /** seconds since she last fired (for the gunfight tunnel focus) */
+  sinceShot = 99;
   private shoot(v: BotView) {
+    this.sinceShot = 0;
     if (!this.char) return;
     const D = DIFFICULTY[this.difficulty];
     const muzzle = this.char.gun.localToWorld(new THREE.Vector3(0, 0.1, 0.32));
@@ -726,6 +743,7 @@ export class PeekBot implements HitTarget {
   update(dt: number, faceX: number, faceZ: number, view?: BotView) {
     const D = DIFFICULTY[this.difficulty];
     this.flash = Math.max(0, this.flash - dt * 3);
+    this.sinceShot += dt;
     this.time += dt; this.flinch = Math.max(0, this.flinch - dt * 4);
     const facingSign = Math.sign(faceZ - this.group.position.z) || 1;
 

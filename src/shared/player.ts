@@ -15,6 +15,7 @@ export interface PlayerInput {
   mount: boolean; // pressed this step
   mountTarget: number; // bunker index the crosshair picked, -1 if none
   oppX: number; oppZ: number; // where the opponent is, so we tuck in on the safe side
+  settleU?: number; // tuck help: when not peeking, slide here along the face (covered from her)
 }
 
 export type Stance = 'stand' | 'kneel';
@@ -190,7 +191,7 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   else if (s.peekDepth === 1 && along < 0.7) s.peekDepth = 0;
 
   // body slides up to the edge but stays covered; only the head and marker lean past it
-  let target = 0, headTarget = 0;
+  let target = s.peekLock === 0 && i.settleU !== undefined ? Math.max(sp.uMin + COVER.bodyInset, Math.min(sp.uMax - COVER.bodyInset, i.settleU)) : 0, headTarget = 0;
   if (s.peekLock === 1 || s.peekLock === -1) {
     const sgn = s.peekLock;
     target = sgn > 0 ? Math.max(0, sp.uMax - COVER.bodyInset) : Math.min(0, sp.uMin + COVER.bodyInset);
