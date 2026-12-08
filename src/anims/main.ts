@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, loadBotMoves, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -127,7 +127,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   pauseBtn.onclick = () => { paused = !paused; pauseBtn.classList.toggle('on', paused); pauseBtn.textContent = paused ? 'PLAY' : 'PAUSE'; };
   const frow = el('div', { className: 'row2' });
   el('button', { textContent: 'FORM HANDS', className: 'on', title: 'snap both hands onto the grip and front grip; the marker stays put', onclick: () => body!.formHands() }, frow);
-  el('button', { textContent: 'SET HAND ANCHORS', title: 'save where the hands sit on the marker now as the FORM HANDS points', onclick: (e: MouseEvent) => { body!.saveHandAnchors(); flash(e.target as HTMLButtonElement, 'SET'); } }, frow);
+  el('button', { textContent: 'SET HAND ANCHORS', title: 'save where the hands sit on the marker now, with their finger shapes and curls, as what FORM HANDS uses', onclick: (e: MouseEvent) => { body!.saveHandAnchors(); flash(e.target as HTMLButtonElement, 'SET'); } }, frow);
   el('button', { textContent: 'AUTO ANCHORS', title: 'go back to the built-in hand anchor points', onclick: (e: MouseEvent) => { localStorage.removeItem('pxb.bothandanchors.v1'); flash(e.target as HTMLButtonElement, 'RESET'); } }, frow);
   const grow1 = el('div', { className: 'row2' });
   el('button', { textContent: 'SNAP OTHER HAND', onclick: () => body!.snapOther() }, grow1);
@@ -135,19 +135,52 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   el('button', { textContent: 'RESET L', onclick: () => body!.resetHand('L') }, grow1);
   const orow = el('div', { className: 'row2' });
   const otherBtn = el('button', {}, orow);
-  otherBtn.onclick = () => { body!.g.other.on = !body!.g.other.on; if (body!.g.other.on && body!.g.other.w < 0.05) body!.g.other.w = 1; };
+  otherBtn.onclick = () => { body!.hold(); body!.g.other.on = !body!.g.other.on; if (body!.g.other.on && body!.g.other.w < 0.05) body!.g.other.w = 1; };
   const sliders: { r: HTMLInputElement; v: HTMLElement; get: () => number }[] = [];
   const slider = (label: string, min: number, max: number, get: () => number, set: (v: number) => void) => {
     const box = el('div', { className: 'move' });
     el('div', { className: 'lbl', textContent: label }, box);
     const r = el('input', { type: 'range', min: String(min), max: String(max), step: '0.01' }, box);
     const v = el('span', { className: 'val' }, box);
-    r.oninput = () => set(parseFloat(r.value));
+    r.oninput = () => { body!.hold(); set(parseFloat(r.value)); };
     sliders.push({ r, v, get });
   };
   slider('OTHER HAND BLEND (CLIP ↔ MARKER)', 0, 1, () => body!.g.other.w, (v) => (body!.g.other.w = v));
   slider('RIGHT FINGER CURL', -0.5, 1, () => body!.g.curlR, (v) => (body!.g.curlR = v));
   slider('LEFT FINGER CURL', -0.5, 1, () => body!.g.curlL, (v) => (body!.g.curlL = v));
+  // ---- knuckles: every finger joint, per hand ----
+  const fbox = el('div', { className: 'move' });
+  el('div', { className: 'lbl', textContent: 'FINGERS (KNUCKLES)' }, fbox);
+  let fHand: 'R' | 'L' = 'R', fFinger = 'Index', fJoint = 1;
+  const segRow = (labels: string[], cur: () => string, set: (v: string) => void) => {
+    const r = el('div', { className: 'row2' }, fbox);
+    const bs = labels.map((l) => el('button', { textContent: l, onclick: () => { set(l); bs.forEach((b: HTMLButtonElement) => b.classList.toggle('on', b.textContent === cur())); syncF(); } }, r));
+    bs.forEach((b: HTMLButtonElement) => b.classList.toggle('on', b.textContent === cur()));
+  };
+  segRow(['RIGHT', 'LEFT'], () => (fHand === 'R' ? 'RIGHT' : 'LEFT'), (v) => (fHand = v === 'RIGHT' ? 'R' : 'L'));
+  segRow(['THUMB', 'INDEX', 'MIDDLE', 'RING', 'PINKY'], () => fFinger.toUpperCase(), (v) => (fFinger = v[0] + v.slice(1).toLowerCase()));
+  segRow(['1', '2', '3'], () => String(fJoint), (v) => (fJoint = +v));
+  const fKey = () => fFinger + fJoint;
+  const fsl: HTMLInputElement[] = [], fv: HTMLElement[] = [];
+  ['BEND', 'SPREAD', 'TWIST'].forEach((lab, i) => {
+    el('div', { className: 'lbl', textContent: lab, style: 'margin-top:4px' }, fbox);
+    const r = el('input', { type: 'range', min: '-90', max: '90', step: '1', value: '0' }, fbox);
+    const v = el('span', { className: 'val', textContent: '0°' }, fbox);
+    r.oninput = () => {
+      body!.hold(); const g = body!.g; g.fingers = g.fingers ?? { R: {}, L: {} };
+      const cur = g.fingers[fHand][fKey()] ?? [0, 0, 0]; cur[i] = parseFloat(r.value); g.fingers[fHand][fKey()] = cur;
+      v.textContent = r.value + '°';
+    };
+    fsl.push(r); fv.push(v);
+  });
+  const syncF = () => { const cur = body!.g.fingers?.[fHand]?.[fKey()] ?? [0, 0, 0]; cur.forEach((x, i) => { fsl[i].value = String(Math.round(x)); fv[i].textContent = Math.round(x) + '°'; }); };
+  const frow2 = el('div', { className: 'row2' }, fbox);
+  el('button', { textContent: 'RESET KNUCKLE', onclick: () => { body!.hold(); delete body!.g.fingers?.[fHand]?.[fKey()]; syncF(); } }, frow2);
+  el('button', { textContent: 'RESET FINGER', onclick: () => { body!.hold(); for (const n of [1, 2, 3]) delete body!.g.fingers?.[fHand]?.[fFinger + n]; syncF(); } }, frow2);
+  el('button', { textContent: 'RESET HAND', onclick: () => { body!.hold(); if (body!.g.fingers) body!.g.fingers[fHand] = {}; syncF(); } }, frow2);
+  void FINGER_JOINTS;
+  setInterval(() => { if (!fsl.some((r) => r === document.activeElement)) syncF(); }, 500);
+
   const grow2 = el('div', { className: 'row2' });
   el('button', { textContent: 'SAVE FOR THIS CLIP', className: 'on', onclick: (e: MouseEvent) => { body!.gripSet.clips[body!.currentClip()] = body!.gripData(); saveGripSet(body!.gripSet); flash(e.target as HTMLButtonElement, 'SAVED'); } }, grow2);
   el('button', { textContent: 'SAVE AS DEFAULT', className: 'on', onclick: (e: MouseEvent) => { body!.gripSet.all = body!.gripData(); saveGripSet(body!.gripSet); flash(e.target as HTMLButtonElement, 'SAVED'); } }, grow2);

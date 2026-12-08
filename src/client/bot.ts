@@ -92,7 +92,10 @@ const toQ = (m: THREE.Matrix4) => new THREE.Quaternion().setFromRotationMatrix(m
  */
 export interface BotGrip { anchor: 'R' | 'L'; gun: PQ; delta: { R: PQ; L: PQ }; target: { R: PQ; L: PQ }; other: { on: boolean; w: number }; curlR: number; curlL: number;
   /** extra rotation per body bone on top of the clip (local quaternions), e.g. chin up toward the target */
-  bones?: Record<string, number[]> }
+  bones?: Record<string, number[]>;
+  /** per knuckle [bend, spread, twist] in degrees, on top of the curl, e.g. fingers.R['Index2'] */
+  fingers?: { R: Record<string, number[]>; L: Record<string, number[]> } }
+export const FINGER_JOINTS = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'].flatMap((f) => [1, 2, 3].map((n) => f + n));
 /** body bones you can pose in Bot Setup */
 export const POSE_BONES = ['Head', 'Neck', 'Spine2', 'Spine1', 'Spine', 'Hips', 'RightShoulder', 'LeftShoulder', 'RightUpLeg', 'LeftUpLeg', 'RightLeg', 'LeftLeg', 'RightFoot', 'LeftFoot'];
 /** grips: one for all clips, plus per-clip overrides */
@@ -268,6 +271,7 @@ export class BotBody {
       out.delta[o] = pq(Sc.clone().multiply(d).multiply(Sc));
     }
     out.curlR = g.curlL; out.curlL = g.curlR;
+    if (g.fingers) out.fingers = { R: { ...g.fingers.L }, L: { ...g.fingers.R } };
     if (g.bones) {
       out.bones = {};
       for (const [n, q] of Object.entries(g.bones)) {
@@ -283,6 +287,8 @@ export class BotBody {
     if (instant || !this.g || this.g.anchor !== g.anchor) { this.g = cloneGrip(g); this.goal = null; this.syncObjects(); }
     else this.goal = cloneGrip(g);
   }
+  /** editor: stop easing toward the saved grip so live edits stick */
+  hold() { this.goal = null; }
   /** copy of the live grip, for saving */
   gripData(): BotGrip { return cloneGrip(this.g); }
   /** live grip -> scene objects (marker parent and placement, hand spots) */
@@ -304,6 +310,13 @@ export class BotBody {
     a.other = { on: b.other.on, w: a.other.w + ((b.other.on ? b.other.w : 0) - a.other.w) * k };
     if (!b.other.on && a.other.w < 0.01) a.other.on = false;
     a.curlR += (b.curlR - a.curlR) * k; a.curlL += (b.curlL - a.curlL) * k;
+    if (a.fingers || b.fingers) {
+      a.fingers = a.fingers ?? { R: {}, L: {} };
+      for (const sd of ['R', 'L'] as const) {
+        const ks = new Set([...Object.keys(a.fingers[sd]), ...Object.keys(b.fingers?.[sd] ?? {})]);
+        for (const kk of ks) { const x = a.fingers[sd][kk] ?? [0, 0, 0], y = b.fingers?.[sd]?.[kk] ?? [0, 0, 0]; a.fingers[sd][kk] = x.map((v, i) => v + (y[i] - v) * k); }
+      }
+    }
     const names = new Set([...Object.keys(a.bones ?? {}), ...Object.keys(b.bones ?? {})]);
     if (names.size) {
       a.bones = a.bones ?? {};
@@ -379,7 +392,7 @@ export class BotBody {
   }
   resetBone(name: string | null) { if (!this.g.bones) return; if (name) delete this.g.bones[name]; else this.g.bones = {}; this.goal = null; }
   /** the hand anchor points: saved ones, else the automatic grip's */
-  handAnchors(): { trigger: PQ; support: PQ } {
+  handAnchors(): { trigger: PQ; support: PQ; fingers?: { trigger: Record<string, number[]>; support: Record<string, number[]> }; curl?: { trigger: number; support: number } } {
     try { const s = localStorage.getItem(BOT_HAND_ANCHORS_KEY); if (s) return JSON.parse(s); } catch { /* storage unavailable */ }
     return { trigger: this.auto.target.R, support: this.auto.target.L };
   }
@@ -401,6 +414,10 @@ export class BotBody {
     const t = new THREE.Vector3(), tq = new THREE.Quaternion(); this.spotFor(O).decompose(t, tq, new THREE.Vector3());
     this.g.target[O] = { pos: t.toArray(), quat: tq.toArray() };
     this.g.other.on = true; if (this.g.other.w < 0.05) this.g.other.w = 1;
+    // the default hand shape that goes with the anchor points
+    const ha = this.handAnchors();
+    if (ha.fingers) this.g.fingers = A === 'R' ? { R: { ...ha.fingers.trigger }, L: { ...ha.fingers.support } } : { L: { ...ha.fingers.trigger }, R: { ...ha.fingers.support } };
+    if (ha.curl) { if (A === 'R') { this.g.curlR = ha.curl.trigger; this.g.curlL = ha.curl.support; } else { this.g.curlL = ha.curl.trigger; this.g.curlR = ha.curl.support; } }
     this.syncObjects(); this.goal = null;
   }
   /** save where the hands sit on the marker now as the anchor points FORM HANDS uses */
@@ -416,7 +433,9 @@ export class BotBody {
       r.decompose(p, q, new THREE.Vector3());
       return { pos: p.toArray(), quat: q.toArray() };
     };
-    try { localStorage.setItem(BOT_HAND_ANCHORS_KEY, JSON.stringify({ trigger: rel(A), support: rel(O) })); } catch { /* ignore */ }
+    const f = this.g.fingers ?? { R: {}, L: {} };
+    const curl = { trigger: A === 'R' ? this.g.curlR : this.g.curlL, support: A === 'R' ? this.g.curlL : this.g.curlR };
+    try { localStorage.setItem(BOT_HAND_ANCHORS_KEY, JSON.stringify({ trigger: rel(A), support: rel(O), fingers: { trigger: { ...f[A] }, support: { ...f[O] } }, curl })); } catch { /* ignore */ }
   }
   /** put the non-anchor hand back on the marker's grip */
   snapOther() { const o = this.g.anchor === 'R' ? 'L' : 'R'; const t = new THREE.Vector3(), q = new THREE.Quaternion(); this.spotFor(o).decompose(t, q, new THREE.Vector3()); this.g.target[o] = { pos: t.toArray(), quat: q.toArray() }; this.syncObjects(); this.goal = null; }
@@ -535,6 +554,14 @@ export class BotBody {
     }
     // wrap the fingers round the grips
     const curlE = new THREE.Euler();
+    for (const [sd, list, sgn] of [['R', this.fingersR, 1], ['L', this.fingersL, -1]] as const) {
+      const fs = g.fingers?.[sd]; if (!fs) continue;
+      for (const f of list) {
+        const key = f.name.replace(/^mixamorig(Left|Right)Hand/, ''), v = fs[key]; if (!v) continue;
+        this.touch(f);
+        f.quaternion.multiply(new THREE.Quaternion().setFromEuler(curlE.set(THREE.MathUtils.degToRad(v[1]) * sgn, THREE.MathUtils.degToRad(v[2]) * sgn, THREE.MathUtils.degToRad(v[0]) * sgn)));
+      }
+    }
     for (const [list, amt, sgn] of [[this.fingersR, g.curlR, 1], [this.fingersL, g.curlL, -1]] as const) {
       if (!amt) continue;
       for (const f of list) { this.touch(f); const thumb = /Thumb/.test(f.name); curlE.set(0, 0, sgn * amt * (thumb ? 0.5 : 1.3)); f.quaternion.multiply(new THREE.Quaternion().setFromEuler(curlE)); }
