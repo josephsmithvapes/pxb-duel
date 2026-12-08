@@ -60,7 +60,7 @@ export const COVER = {
   peekMax: 0.5, // and this far past it at full push
   outRate: 20, // exponential snap speeds (per second); back is faster than out
   backRate: 30,
-  maxSpeed: 4.6, // m/s when gliding along long cover
+  maxSpeed: 9, // m/s cap, so long bunkers get you to the edge quickly instead of a slow glide
   riseRate: 9,
   offSideDelay: 0.22, // hand switch before you can shoot out of your weak side
 };

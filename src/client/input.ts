@@ -25,7 +25,7 @@ export class Input {
   private stick = { id: -1, ox: 0, oy: 0, x: 0, y: 0 };
   private lookTouchId = -1; private lookLast = { x: 0, y: 0 };
   private peek = { id: -1, ox: 0, oy: 0, lean: 0, up: 0 };
-  private fireTouch = -1;
+  private fireTouch = -1; private fireLast = { x: 0, y: 0 };
   private stancePressed = false;
   private mountPressed = false;
   private padStancePrev = false;
@@ -70,7 +70,7 @@ export class Input {
       document.body.classList.add('touch');
       for (const t of Array.from(e.changedTouches)) {
         const el = document.elementFromPoint(t.clientX, t.clientY);
-        if (el && (el === fireEl || fireEl.contains(el))) { this.fireTouch = t.identifier; fireEl.classList.add('on'); }
+        if (el && (el === fireEl || fireEl.contains(el))) { this.fireTouch = t.identifier; this.fireLast = { x: t.clientX, y: t.clientY }; fireEl.classList.add('on'); }
         else if (el && (el === peekEl || peekEl.contains(el))) {
           this.peek.id = t.identifier;
           const r = peekEl.getBoundingClientRect();
@@ -102,6 +102,10 @@ export class Input {
         } else if (t.identifier === this.lookTouchId) {
           this.touchLookDX += t.clientX - this.lookLast.x; this.touchLookDY += t.clientY - this.lookLast.y;
           this.lookLast = { x: t.clientX, y: t.clientY };
+        } else if (t.identifier === this.fireTouch) {
+          // the fire button is also a look surface: hold to shoot, drag to track
+          this.touchLookDX += t.clientX - this.fireLast.x; this.touchLookDY += t.clientY - this.fireLast.y;
+          this.fireLast = { x: t.clientX, y: t.clientY };
         } else if (t.identifier === this.peek.id) {
           this.updatePeek(t.clientX, t.clientY, peekKnob);
         }

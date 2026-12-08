@@ -7,7 +7,7 @@
 //  cover - tucked behind that bunker; the move stick now peeks: sideways = out an edge
 //          (how far you push = how much of you shows), up = over the top, let go = snap back
 import { resolveCircle, rayToCover, PLAYER_RADIUS, FIELD, BUNKERS } from './field';
-import { mountSpot, peekTarget, COVER, type MountSpot } from './cover';
+import { mountSpot, COVER, type MountSpot } from './cover';
 
 export interface PlayerInput {
   moveX: number; moveY: number; yawDelta: number; pitchDelta: number;
@@ -40,6 +40,9 @@ export interface PlayerState {
   canFire: boolean;
   exposed: number; // 0..1 rough exposure, for HUD / audio
   backHold: number;
+  peekLock: number; // committed peek: 0 none, ±1 tangent side, 2 over the top
+  peekFlip: number; // camera-right vs tangent, frozen while a peek is held
+  peekDepth: number; // 0 = edge (eye past), 1 = wide
   runStall: number; runLast: number;
 }
 
@@ -57,7 +60,7 @@ export function newPlayer(side: 1 | -1): PlayerState {
     x: 0, z: FIELD.startZ * side, yaw: side === 1 ? 0 : Math.PI, pitch: 0, mode: 'free', stance: 'stand',
     eyeH: TUNING.eyeStand, lean: 0, leanOffset: 0, popUp: 0, sprinting: false, sprintLock: 0,
     slide: 0, slideDirX: 0, slideDirZ: 0, speed: 0,
-    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0,
+    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0,
     runStall: 0, runLast: 0,
   };
 }
@@ -88,6 +91,7 @@ export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
 }
 
 function leaveCover(s: PlayerState) {
+  s.peekLock = 0; s.peekDepth = 0;
   s.mode = 'free'; s.stance = s.spot && s.spot.eye < 1.2 ? 'kneel' : 'stand';
   s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0;
 }
@@ -124,7 +128,7 @@ function stepRun(s: PlayerState, _i: PlayerInput, dt: number) {
   // arrive, or give up if something is in the way
   const nd = Math.hypot(sp.x - s.x, sp.z - s.z);
   if (nd < 0.12) {
-    s.x = sp.x; s.z = sp.z; s.mode = 'cover'; s.sprinting = false; s.slide = 0; s.speed = 0; s.lateral = 0; return;
+    s.x = sp.x; s.z = sp.z; s.mode = 'cover'; s.peekLock = 0; s.peekDepth = 0; s.sprinting = false; s.slide = 0; s.speed = 0; s.lateral = 0; return;
   }
   if (moved < step * 0.35) s.runStall += dt; else s.runStall = 0; // blocked by something
   s.runLast = nd;
@@ -133,36 +137,58 @@ function stepRun(s: PlayerState, _i: PlayerInput, dt: number) {
 
 function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   const sp = s.spot!;
-  // stick is relative to where you're looking: push toward camera-right peeks camera-right
-  const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
-  const flip = rx * sp.tx + rz * sp.tz >= 0 ? 1 : -1;
-  const stickX = Math.max(-1, Math.min(1, i.moveX + i.lean)); // lean keys / bumpers also work
-  const target = peekTarget(stickX * flip, sp.uMin, sp.uMax);
+  const sx = Math.max(-1, Math.min(1, i.moveX + i.lean)); // lean keys / bumpers also work
+  const sy = Math.max(-1, Math.min(1, i.moveY + i.popUp));
+  const mag = Math.hypot(sx, sy);
+
+  // --- read the stick as a few clear choices, not a free analog wander ---
+  // Start a peek only once the stick is clearly pushed, pick ONE direction, and keep it
+  // until the thumb comes back to centre. The side is frozen relative to the camera at
+  // that moment, so turning to aim while peeking never flips you to the other edge.
+  if (s.peekLock === 0) {
+    if (mag > 0.45) {
+      if (sy > 0.5 && Math.abs(sy) > Math.abs(sx) * 1.3 && sp.topEye > 0) s.peekLock = 2;
+      else if (Math.abs(sx) > Math.abs(sy) * 0.8) {
+        const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
+        s.peekFlip = rx * sp.tx + rz * sp.tz >= 0 ? 1 : -1;
+        s.peekLock = Math.sign(sx) * s.peekFlip;
+      }
+      s.peekDepth = 0;
+    }
+  } else if (mag < 0.25) s.peekLock = 0;
+  // depth: two steps with hysteresis, so tiny thumb wobble doesn't move you
+  const along = s.peekLock === 2 ? sy : Math.abs(sx);
+  if (s.peekDepth === 0 && along > 0.88) s.peekDepth = 1;
+  else if (s.peekDepth === 1 && along < 0.7) s.peekDepth = 0;
+
+  let target = 0;
+  if (s.peekLock === 1 || s.peekLock === -1) {
+    const reach = s.peekDepth ? COVER.peekMax : COVER.peekMin + 0.1;
+    target = s.peekLock > 0 ? sp.uMax + reach : sp.uMin - reach;
+  }
   const out = Math.abs(target) > Math.abs(s.lateral);
-  const rate = out ? COVER.outRate : COVER.backRate;
-  const next = expo(s.lateral, target, rate, dt);
-  const maxStep = COVER.maxSpeed * dt * (Math.abs(target - s.lateral) > 0.8 ? 1 : 3); // long glides are capped, short peeks snap
+  const next = expo(s.lateral, target, out ? COVER.outRate : COVER.backRate, dt);
+  const maxStep = COVER.maxSpeed * dt;
   s.lateral += Math.max(-maxStep, Math.min(maxStep, next - s.lateral));
 
   // over the top (low bunkers only)
-  const wantRise = sp.topEye > 0 ? Math.max(0, Math.min(1, (i.moveY + i.popUp - 0.35) / 0.45)) : 0;
+  const wantRise = s.peekLock === 2 ? (s.peekDepth ? 1 : 0.7) : 0;
   s.rise = expo(s.rise, wantRise, wantRise > s.rise ? 1 / TUNING.popUpTime : 1 / 0.07, dt);
   s.eyeH = expo(s.eyeH, sp.eye + (sp.topEye ? (sp.topEye - sp.eye) * s.rise : 0), 14, dt);
 
-  // pull the stick back and hold to step off
-  if (i.moveY < -0.7) { s.backHold += dt; if (s.backHold > 0.25) { leaveCover(s); s.backHold = 0; return; } } else s.backHold = 0;
+  // pull the stick straight back and hold to step off
+  if (s.peekLock === 0 && sy < -0.75 && Math.abs(sx) < 0.5) { s.backHold += dt; if (s.backHold > 0.3) { leaveCover(s); s.backHold = 0; return; } } else s.backHold = 0;
 
   [s.x, s.z] = resolveCircle(sp.x + sp.tx * s.lateral, sp.z + sp.tz * s.lateral, PLAYER_RADIUS);
 
-  // how far past the edge are we (camera-relative side)?
   const pastR = s.lateral - (sp.uMax - 0.2), pastL = (sp.uMin + 0.2) - s.lateral;
-  const sideOut = pastR > 0 ? 1 : pastL > 0 ? -1 : 0;
-  const camSide = sideOut * flip; // +1 = camera-right
+  const tanSide = pastR > 0 ? 1 : pastL > 0 ? -1 : 0;
+  const camSide = tanSide * s.peekFlip; // +1 = camera-right at the moment the peek started
   s.peekSide = camSide;
   const amount = Math.max(0, Math.max(pastR, pastL)) / 0.6;
   s.exposed = Math.min(1, Math.max(amount, s.rise));
   s.lean = expo(s.lean, camSide * Math.min(1, amount * 1.4), 18, dt);
-  s.leanOffset = 0; s.speed = Math.abs(next - s.lateral) / Math.max(dt, 1e-4) * 0.3; s.sprinting = false; s.slide = 0;
+  s.leanOffset = 0; s.speed = 0; s.sprinting = false; s.slide = 0;
   // right-handed: peeking out the left side costs a quick hand switch before you can shoot
   s.offSideT = camSide < 0 ? s.offSideT + dt : 0;
   s.canFire = !(camSide < 0 && s.offSideT < COVER.offSideDelay);
