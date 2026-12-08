@@ -78,7 +78,8 @@ const sfx = new Sfx();
 const puffs = new MuzzlePuffs(world.scene);
 
 
-const spawnPlayer = () => { const p = newPlayer(1); p.x = 0; p.z = spawnZ(1); return p; };
+// player starts on the far (downfield) side of the home brick, facing the opponent
+const spawnPlayer = () => { const p = newPlayer(1); const b = brickFor(1); p.x = 0; p.z = b.z - (b.hz + 0.55); return p; };
 let player = spawnPlayer();
 let shots = 0, cooldown = 0, started = false;
 const $ = (id: string) => document.getElementById(id)!;
@@ -200,7 +201,11 @@ $('roNo').addEventListener('click', () => {
   document.getElementById('start')!.style.display = '';
 });
 function tickRound(dt: number) {
-  if (round !== 'countdown') return;
+  if (round !== 'countdown') {
+    // GO stays up briefly after play goes live, then hides
+    if (countT > -0.7) { countT -= dt; if (countT <= -0.7) countEl.style.display = 'none'; }
+    return;
+  }
   const before = Math.ceil(countT); countT -= dt; const now = Math.ceil(countT);
   if (countT > 0) { countEl.textContent = String(now); countEl.className = ''; if (now !== before) sfx.tick(); }
   else if (countT > -0.7) { if (countEl.textContent !== 'GO') { countEl.textContent = 'GO'; countEl.className = 'go'; round = 'live'; bot.frozen = false; sfx.go(); } }
