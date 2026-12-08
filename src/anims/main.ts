@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -43,6 +43,38 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   info.textContent = `${clips.length} clips`;
   const nice = (c: string) => (c.endsWith('~M') ? '⇋ ' : '') + c.replace(/~M$/, '').replace(/^m_/, '★ ').replace(/_/g, ' ').toUpperCase();
 
+  // ---- travel preview: start and end points on the ground, the body moved between them the way the game does it ----
+  const mk = (col: number) => { const m = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.3, 32), new THREE.MeshBasicMaterial({ color: col, side: THREE.DoubleSide })); m.rotation.x = -Math.PI / 2; m.position.y = 0.01; m.visible = false; scene.add(m); return m; };
+  const startMk = mk(0x3cff96), endMk = mk(0xff4655);
+  const lane = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]), new THREE.LineDashedMaterial({ color: 0xece8e1, dashSize: 0.2, gapSize: 0.12 }));
+  lane.visible = false; scene.add(lane);
+  let trav: { k: BotState; t: number; dur: number; L: number; len: number; hold: number } | null = null;
+  const moveLen = (k: BotState) => { const m = moves[k], [a, b] = body!.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); };
+  function travel(k: BotState) {
+    const L = k === 'dive' ? 8 : k === 'breakout' ? 2.2 : 5;
+    const len = moveLen(k), dur = k === 'run' ? L / 5.5 : Math.max(L / 5.5, len);
+    trav = { k, t: 0, dur, L, len, hold: 0 };
+    startMk.position.set(0, 0.01, 0); endMk.position.set(0, 0.01, L);
+    lane.geometry.setFromPoints([new THREE.Vector3(0, 0.02, 0), new THREE.Vector3(0, 0.02, L)]); lane.computeLineDistances();
+    startMk.visible = endMk.visible = lane.visible = true;
+    orbit.target.set(0, 0.9, L / 2); camera.position.set(L * 0.9 + 3, 2.4, L / 2); orbit.update();
+  }
+  function stepTravel(dt: number) {
+    if (!trav || !body) return;
+    const r = trav;
+    if (r.t < r.dur) {
+      r.t += dt;
+      const k = Math.min(1, r.t / r.dur);
+      body.root.position.set(0, 0, r.L * k);
+      // same rule as the game: breakout plays over the whole leg; a dive runs, then blends into the dive to land on the end point
+      const mv = r.k === 'breakout' ? moves.breakout : r.k === 'dive' && r.dur - r.t <= r.len ? moves.dive : moves.run;
+      body.play(mv.clip, mv.fade ?? 0.12, mv.speed, r.k !== 'run' && mv !== moves.run);
+    } else if ((r.hold += dt) > 1.2) {
+      trav = null; body.root.position.set(0, 0, 0); startMk.visible = endMk.visible = lane.visible = false;
+      body.play(moves.aim.clip, 0.2, moves.aim.speed); orbit.target.set(0, 0.9, 0); orbit.update();
+    }
+  }
+
   // ---- MOVES: which clip the bot plays for each thing she does ----
   heading('BOT MOVES');
   el('div', { className: 'hint', textContent: 'Pick the clip for each move. ★ = your custom clips. Saved moves apply in the game after a refresh.' });
@@ -63,6 +95,11 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     sel.onchange = () => { moves[k].clip = sel.value; prev(); };
     sp.oninput = () => { moves[k].speed = parseFloat(sp.value); spv.textContent = moves[k].speed.toFixed(2) + '×'; prev(); };
     el('button', { textContent: 'PREVIEW', onclick: prev }, box);
+    // blend: how long it takes to fade into this move from whatever was playing
+    const fd = el('input', { type: 'range', min: '0', max: '0.8', step: '0.02', value: String(moves[k].fade ?? 0.12) }, box);
+    const fdv = el('span', { className: 'val', textContent: 'blend in ' + (moves[k].fade ?? 0.12).toFixed(2) + 's' }, box);
+    fd.oninput = () => { moves[k].fade = parseFloat(fd.value); fdv.textContent = 'blend in ' + moves[k].fade!.toFixed(2) + 's'; };
+    if (k === 'run' || k === 'dive' || k === 'breakout') el('button', { textContent: 'PREVIEW TRAVEL', onclick: () => travel(k) }, box);
     const hint = el('div', { className: 'hint' }, box);
     const showGrip = () => { hint.textContent = body!.hasOwnGrip(moves[k].clip) ? 'This clip has its own grip settings' : 'Uses the default grip'; };
     showGrip(); sel.addEventListener('change', showGrip);
@@ -81,7 +118,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   anchorBtns.R.onclick = () => body!.swapAnchor('R'); anchorBtns.L.onclick = () => body!.swapAnchor('L');
   // handles
   const trow = el('div', { className: 'row2' });
-  type Edit = 'gun' | 'R' | 'L' | 'bone' | 'pack';
+  type Edit = 'gun' | 'R' | 'L' | 'bone' | 'pack' | 'hips' | 'footR' | 'footL' | 'follow';
   let editing: Edit | null = null;
   const proxy = { R: new THREE.Object3D(), L: new THREE.Object3D() }; scene.add(proxy.R, proxy.L);
   const editBtns = {} as Record<Edit, HTMLButtonElement>;
@@ -95,13 +132,33 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   editBtns.gun = el('button', { textContent: 'MARKER', onclick: () => pick('gun') }, trow);
   editBtns.R = el('button', { textContent: 'RIGHT HAND', onclick: () => pick('R') }, trow);
   editBtns.L = el('button', { textContent: 'LEFT HAND', onclick: () => pick('L') }, trow);
+  // drag the marker and her body follows (hips, knees, torso), arms finish the move
+  const gproxy = new THREE.Object3D(); scene.add(gproxy);
+  editBtns.follow = el('button', { textContent: 'DRAG MARKER · BODY FOLLOWS', title: 'move the marker and her whole body adjusts: hips drop (knees bend, feet stay put), torso bends toward it, arms do the rest', onclick: () => {
+    editing = editing === 'follow' ? null : 'follow';
+    for (const [kk, bt] of Object.entries(editBtns)) bt.classList.toggle('on', kk === editing);
+    if (!editing) { gizmo.detach(); return; }
+    body!.gun.getWorldPosition(gproxy.position); body!.gun.getWorldQuaternion(gproxy.quaternion);
+    gizmo.attach(gproxy); orbit.target.copy(gproxy.position); orbit.update();
+  } }, el('div', { className: 'row2' }));
+  let followStart: { g: ReturnType<BotBody['gripData']>; m: THREE.Matrix4 } | null = null;
   let dragging = false, spotsBefore = body.spotsWorld();
-  gizmo.addEventListener('dragging-changed', (e) => { dragging = !!e.value; if (dragging) spotsBefore = body!.spotsWorld(); });
+  gizmo.addEventListener('dragging-changed', (e) => {
+    dragging = !!e.value; if (dragging) spotsBefore = body!.spotsWorld();
+    if (dragging && editing === 'follow') { body!.gun.updateMatrixWorld(true); followStart = { g: body!.gripData(), m: body!.gun.matrixWorld.clone() }; }
+  });
   gizmo.addEventListener('objectChange', () => {
     if (editing === 'gun') body!.markerMoved(spotsBefore);
     else if (editing === 'bone') body!.boneRotated(boneSel.value, bproxy.quaternion);
     else if (editing === 'pack') body!.packMoved(pproxy.position, pproxy.quaternion);
-    else if (editing) body!.handMoved(editing, proxy[editing].position, proxy[editing].quaternion);
+    else if (editing === 'hips') body!.hipsMoved(lproxy.position);
+    else if (editing === 'footR' || editing === 'footL') body!.footMoved(editing === 'footR' ? 'R' : 'L', lproxy.position);
+    else if (editing === 'follow' && followStart) {
+      gproxy.updateMatrixWorld(true);
+      const sc = new THREE.Vector3(); followStart.m.decompose(new THREE.Vector3(), new THREE.Quaternion(), sc);
+      body!.dragPose(followStart.g, followStart.m, new THREE.Matrix4().compose(gproxy.position, gproxy.quaternion, sc));
+    }
+    else if (editing === 'R' || editing === 'L') body!.handMoved(editing, proxy[editing].position, proxy[editing].quaternion);
   });
   // body bones: pick one, then POSE BONE to rotate it (e.g. lift the chin toward where she's shooting)
   const brow = el('div', { className: 'move' });
@@ -120,6 +177,19 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   } }, brow2);
   el('button', { textContent: 'RESET BONE', onclick: () => body!.resetBone(boneSel.value) }, brow2);
   el('button', { textContent: 'RESET ALL', onclick: () => body!.resetBone(null) }, brow2);
+  // hips and feet: move them, legs bend to fit (stance width, knee bend)
+  const lproxy = new THREE.Object3D(); scene.add(lproxy);
+  const legRow = el('div', { className: 'row2' }, brow);
+  const legBtn = (k: 'hips' | 'footL' | 'footR', t: string) => { editBtns[k] = el('button', { textContent: t, onclick: () => {
+    editing = editing === k ? null : k;
+    for (const [kk, bt] of Object.entries(editBtns)) bt.classList.toggle('on', kk === editing);
+    if (!editing) { gizmo.detach(); return; }
+    gizmo.setMode('translate'); modeBtn.textContent = 'MOVE';
+    syncLeg(); gizmo.attach(lproxy); orbit.target.copy(lproxy.position); orbit.update();
+  } }, legRow); };
+  legBtn('hips', 'HIPS'); legBtn('footL', 'LEFT FOOT'); legBtn('footR', 'RIGHT FOOT');
+  el('button', { textContent: 'RESET LEGS', onclick: () => body!.resetLegs() }, legRow);
+  const syncLeg = () => { if (editing === 'hips') body!.hipsWorld(lproxy.position); else if (editing === 'footL') body!.footWorld('L', lproxy.position); else if (editing === 'footR') body!.footWorld('R', lproxy.position); };
   boneSel.onchange = () => { if (editing === 'bone') { const bn = body!.poseBones[boneSel.value]; orbit.target.copy(bn.getWorldPosition(new THREE.Vector3())); orbit.update(); } };
   // gear: where the pod pack sits on her
   const packRow = el('div', { className: 'move' });
@@ -207,6 +277,55 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   el('button', { textContent: 'COPY', onclick: (e: MouseEvent) => {
     navigator.clipboard?.writeText(JSON.stringify({ grips: body!.gripSet, moves })).catch(() => {}); flash(e.target as HTMLButtonElement, 'COPIED');
   } }, grow3);
+  // ---- timeline: playhead, start and end points of the clip ----
+  const hdrClip = document.getElementById('hdrClip')!, hdrUse = document.getElementById('hdrUse')!;
+  const tlc = document.getElementById('tlc') as HTMLCanvasElement, tg = tlc.getContext('2d')!;
+  const tlTime = document.getElementById('tlTime')!, tlTrim = document.getElementById('tlTrim')!, tlBtns = document.getElementById('tlBtns')!;
+  const PAD = 20;
+  const tx = (t: number, L: number) => PAD + (t / Math.max(1e-3, L)) * (tlc.width - PAD * 2);
+  const ttime = (x: number, L: number) => Math.max(0, Math.min(L, ((x - PAD) / (tlc.width - PAD * 2)) * L));
+  const curTrim = (): [number, number] => body!.trimOf(body!.currentClip());
+  const setTrim = (a: number, b: number) => { const c = body!.currentClip().replace(/~M$/, ''); body!.trims[c] = [Math.min(a, b - 0.03), Math.max(b, a + 0.03)]; };
+  function drawTimeline() {
+    const c = body!.currentClip(), L = body!.clipLength(c), [a, b] = curTrim(), t = body!.curTime() % Math.max(L, 1e-3);
+    const W = tlc.width, H = tlc.height; tg.clearRect(0, 0, W, H);
+    tg.fillStyle = '#1c2530'; tg.fillRect(PAD, 40, W - PAD * 2, 28);
+    tg.fillStyle = 'rgba(255,70,85,.35)'; tg.fillRect(tx(a, L), 40, tx(b, L) - tx(a, L), 28);
+    tg.fillStyle = '#ece8e155'; tg.font = '20px system-ui';
+    for (let s = 0; s <= L; s += 0.5) { const x = tx(s, L); tg.fillRect(x, 70, 2, s % 1 === 0 ? 12 : 6); if (s % 1 === 0) tg.fillText(s.toFixed(0) + 's', x + 4, 100); }
+    for (const [v, col, lbl] of [[a, '#3cff96', 'START'], [b, '#ff4655', 'END']] as const) {
+      const x = tx(v, L); tg.fillStyle = col; tg.fillRect(x - 3, 30, 6, 46);
+      tg.beginPath(); tg.moveTo(x - 12, 6); tg.lineTo(x + 12, 6); tg.lineTo(x, 28); tg.fill();
+      tg.font = 'bold 18px system-ui'; tg.fillText(lbl, lbl === 'END' ? x - 14 - tg.measureText(lbl).width : x + 14, 22);
+    }
+    const x = tx(t, L); tg.fillStyle = '#fff'; tg.fillRect(x - 1.5, 36, 3, 36);
+    tlTime.textContent = t.toFixed(2) + ' s / ' + L.toFixed(2) + ' s';
+    tlTrim.textContent = 'START ' + a.toFixed(2) + ' s · END ' + b.toFixed(2) + ' s';
+  }
+  let tlDrag: 'a' | 'b' | 'head' | null = null;
+  const tlPos = (e: PointerEvent) => { const r = tlc.getBoundingClientRect(); return ((e.clientX - r.left) / r.width) * tlc.width; };
+  tlc.addEventListener('pointerdown', (e) => {
+    const L = body!.clipLength(body!.currentClip()), [a, b] = curTrim(), x = tlPos(e);
+    tlDrag = Math.abs(x - tx(a, L)) < 18 ? 'a' : Math.abs(x - tx(b, L)) < 18 ? 'b' : 'head';
+    tlc.setPointerCapture(e.pointerId); tlMove(e);
+  });
+  const tlMove = (e: PointerEvent) => {
+    if (!tlDrag) return;
+    const L = body!.clipLength(body!.currentClip()), v = ttime(tlPos(e), L), [a, b] = curTrim();
+    if (tlDrag === 'a') setTrim(v, b); else if (tlDrag === 'b') setTrim(a, v);
+    setPaused(true); body!.seek(tlDrag === 'head' ? v : tlDrag === 'a' ? curTrim()[0] : curTrim()[1]);
+  };
+  tlc.addEventListener('pointermove', tlMove);
+  tlc.addEventListener('pointerup', () => { tlDrag = null; });
+  const setPaused = (p: boolean) => { paused = p; pauseBtn.classList.toggle('on', paused); pauseBtn.textContent = paused ? 'PLAY' : 'PAUSE'; };
+  el('button', { textContent: '|◀ START POSE', onclick: () => { setPaused(true); body!.seek(curTrim()[0]); } }, tlBtns);
+  el('button', { textContent: 'PLAY / PAUSE', onclick: () => setPaused(!paused) }, tlBtns);
+  el('button', { textContent: 'END POSE ▶|', onclick: () => { setPaused(true); body!.seek(curTrim()[1] - 1e-3); } }, tlBtns);
+  el('button', { textContent: 'START HERE', onclick: () => setTrim(body!.curTime(), curTrim()[1]) }, tlBtns);
+  el('button', { textContent: 'END HERE', onclick: () => setTrim(curTrim()[0], body!.curTime()) }, tlBtns);
+  el('button', { textContent: 'SAVE POINTS', className: 'on', onclick: (e: MouseEvent) => { saveTrims(body!.trims); flash(e.target as HTMLButtonElement, 'SAVED'); } }, tlBtns);
+  el('button', { textContent: 'CLEAR POINTS', onclick: () => { delete body!.trims[body!.currentClip().replace(/~M$/, '')]; saveTrims(body!.trims); } }, tlBtns);
+
   // keep the panel and handles in step with the live grip
   (window as unknown as { __afterUpdate: () => void }).__afterUpdate = () => {
     if (!body) return;
@@ -217,6 +336,13 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     for (const sl of sliders) { const v = sl.get(); if (document.activeElement !== sl.r) sl.r.value = String(v); sl.v.textContent = v.toFixed(2); }
     for (const sd of ['R', 'L'] as const) if (!(dragging && editing === sd)) { body.hand[sd].getWorldPosition(proxy[sd].position); body.hand[sd].getWorldQuaternion(proxy[sd].quaternion); }
     if (!(dragging && editing === 'pack')) body.packRestWorld(pproxy.position, pproxy.quaternion);
+    if (!dragging) syncLeg();
+    if (!(dragging && editing === 'follow')) { body.gun.getWorldPosition(gproxy.position); body.gun.getWorldQuaternion(gproxy.quaternion); }
+    // what's being edited, up top
+    const used = (Object.keys(moves) as BotState[]).filter((k) => moves[k].clip === c || moves[k].clip + '~M' === c || moves[k].clip === c + '~M').map((k) => BOT_STATES[k].label);
+    hdrClip.textContent = nice(c);
+    hdrUse.textContent = used.length ? 'USED FOR: ' + used.join(' · ') : 'NOT USED BY ANY MOVE';
+    drawTimeline();
     if (!(dragging && editing === 'bone')) { const bn = body.poseBones[boneSel.value]; if (bn) { bn.getWorldPosition(bproxy.position); bn.getWorldQuaternion(bproxy.quaternion); } }
   };
 
@@ -254,10 +380,11 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   }, 400);
   body.play(moves.aim.clip, 0, moves.aim.speed);
 
+  (window as unknown as { __trav: (d: number) => void }).__trav = stepTravel;
   (window as unknown as { __an: unknown }).__an = { play: (n: string) => body!.play(n), clips, camera, orbit, body, gizmo, kit: (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); } };
   (window as unknown as { __kit: unknown }).__kit = (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); };
 });
 
 function flash(b: HTMLButtonElement, t: string) { const o = b.textContent; b.textContent = t; setTimeout(() => (b.textContent = o), 1100); }
 const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => { const dt = clock.getDelta(); body?.update(paused ? 0 : dt, 0, 0); (window as unknown as { __afterUpdate?: () => void }).__afterUpdate?.(); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { const dt = clock.getDelta(); (window as unknown as { __trav?: (d: number) => void }).__trav?.(paused ? 0 : dt); if (body) body.trimHold = !paused; body?.update(paused ? 0 : dt, 0, 0); (window as unknown as { __afterUpdate?: () => void }).__afterUpdate?.(); renderer.render(scene, camera); });

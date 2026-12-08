@@ -79,16 +79,24 @@ class Spring {
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
 export const BOT_MOVES_KEY = 'pxb.botmoves.v1';
-export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'death';
+export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'dive' | 'breakout' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
   aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
   strafeL: { label: 'STEP OUT LEFT', clip: 'walk_left', speed: 1 },
   strafeR: { label: 'STEP OUT RIGHT', clip: 'walk_right', speed: 1 },
   run: { label: 'RUN TO NEXT BUNKER', clip: 'sprint_forward', speed: 1 },
+  dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
+  breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1 },
   death: { label: 'HIT / ELIMINATED', clip: 'death_from_the_front', speed: 1 },
 };
-export type BotMoves = Record<BotState, { clip: string; speed: number }>;
+/** fade = seconds to blend into this move from whatever was playing */
+export type BotMoves = Record<BotState, { clip: string; speed: number; fade?: number }>;
+/** start and end point (seconds) of each clip, set in Bot Setup; the game plays only that stretch */
+export const BOT_TRIM_KEY = 'pxb.bottrim.v1';
+export type Trims = Record<string, [number, number]>;
+export function loadTrims(): Trims { try { return JSON.parse(localStorage.getItem(BOT_TRIM_KEY) || '{}'); } catch { return {}; } }
+export function saveTrims(t: Trims) { try { localStorage.setItem(BOT_TRIM_KEY, JSON.stringify(t)); } catch { /* ignore */ } }
 /** peeks to her left play the right-side moves mirrored (marker switches hands, like first person) */
 export const BOT_MIRROR_KEY = 'pxb.botmirror.v1';
 /** where the pod pack sits on her (its bone's rest, in hips space) and its size; set in Bot Setup */
@@ -119,6 +127,10 @@ const toQ = (m: THREE.Matrix4) => new THREE.Quaternion().setFromRotationMatrix(m
 export interface BotGrip { anchor: 'R' | 'L'; gun: PQ; delta: { R: PQ; L: PQ }; target: { R: PQ; L: PQ }; other: { on: boolean; w: number }; curlR: number; curlL: number;
   /** extra rotation per body bone on top of the clip (local quaternions), e.g. chin up toward the target */
   bones?: Record<string, number[]>;
+  /** hips moved off the clip (her space, metres: x = her left, y = up, z = forward), e.g. lower = more knee bend */
+  hips?: number[];
+  /** each foot moved off the clip (her space, metres), e.g. wider stance; legs bend to reach */
+  feet?: { R: number[]; L: number[] };
   /** per knuckle [bend, spread, twist] in degrees, on top of the curl, e.g. fingers.R['Index2'] */
   fingers?: { R: Record<string, number[]>; L: Record<string, number[]> } }
 export const FINGER_JOINTS = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'].flatMap((f) => [1, 2, 3].map((n) => f + n));
@@ -249,6 +261,10 @@ export class BotBody {
   private armSpace = new THREE.Matrix4();
   private clips = new Map<string, THREE.AnimationClip>();
   poseBones: Record<string, THREE.Bone> = {};
+  /** the clip's hips and feet this frame, before offsets (world) */
+  animHips = new THREE.Vector3();
+  private hipsPrev: THREE.Vector3 | null = null;
+  animFoot = { R: { pos: new THREE.Vector3(), quat: new THREE.Quaternion() }, L: { pos: new THREE.Vector3(), quat: new THREE.Quaternion() } };
   /** each posable bone's local rotation from the clip this frame (before offsets) */
   private clipLocal: Record<string, THREE.Quaternion> = {};
   chest!: THREE.Bone;
@@ -265,6 +281,16 @@ export class BotBody {
   private springs: Spring[] = [];
   private fingersL: THREE.Bone[] = []; private fingersR: THREE.Bone[] = [];
   currentClip() { return this.cur?.getClip().name ?? ''; }
+  /** start/end points per clip (mirrored clips share their original's) */
+  trims: Trims = loadTrims();
+  /** keep playback inside the start/end points (the editor turns this off while scrubbing) */
+  trimHold = true;
+  private base(n: string) { return n.endsWith(MIRROR_SUFFIX) ? n.slice(0, -MIRROR_SUFFIX.length) : n; }
+  clipLength(n: string) { return this.clips.get(this.base(n))?.duration ?? 0; }
+  trimOf(n: string): [number, number] { const t = this.trims[this.base(n)]; const L = this.clipLength(n); return t ? [Math.max(0, t[0]), Math.min(L, t[1])] : [0, L]; }
+  /** playing time of the current clip, and scrubbing it */
+  curTime() { return this.cur?.time ?? 0; }
+  seek(t: number) { if (this.cur) { this.cur.time = t; this.cur.paused = false; } }
   clipNames() { return [...this.clips.keys()].filter((n) => !this.isMirror(n)); }
   hasOwnGrip(clip: string) { return !!this.gripSet.clips[clip]; }
   /** ready a mirrored clip so it can be played */
@@ -286,6 +312,8 @@ export class BotBody {
     const other = (sd: 'R' | 'L') => (sd === 'R' ? 'L' : 'R') as 'R' | 'L';
     const A2 = other(g.anchor);
     const out: BotGrip = cloneGrip(g);
+    if (g.hips) out.hips = [-g.hips[0], g.hips[1], g.hips[2]];
+    if (g.feet) out.feet = { R: [-g.feet.L[0], g.feet.L[1], g.feet.L[2]], L: [-g.feet.R[0], g.feet.R[1], g.feet.R[2]] };
     out.anchor = A2;
     // marker in the new anchor hand: S^-1 · T · Mlat
     out.gun = pq(handS[A2].clone().invert().multiply(mat(g.gun)).multiply(Mlat));
@@ -365,6 +393,9 @@ export class BotBody {
     a.other = { on: b.other.on, w: a.other.w + ((b.other.on ? b.other.w : 0) - a.other.w) * k };
     if (!b.other.on && a.other.w < 0.01) a.other.on = false;
     a.curlR += (b.curlR - a.curlR) * k; a.curlL += (b.curlL - a.curlL) * k;
+    const lv = (x: number[] | undefined, y: number[] | undefined) => { const u = x ?? [0, 0, 0], v = y ?? [0, 0, 0]; return u.map((t, i) => t + (v[i] - t) * k); };
+    if (a.hips || b.hips) a.hips = lv(a.hips, b.hips);
+    if (a.feet || b.feet) a.feet = { R: lv(a.feet?.R, b.feet?.R), L: lv(a.feet?.L, b.feet?.L) };
     if (a.fingers || b.fingers) {
       a.fingers = a.fingers ?? { R: {}, L: {} };
       for (const sd of ['R', 'L'] as const) {
@@ -476,6 +507,61 @@ export class BotBody {
     this.g.bones[name] = base.clone().invert().multiply(local).toArray();
     this.goal = null;
   }
+  /** editor: hips dragged to this world position (stored as an offset from the clip, in her space) */
+  hipsMoved(w: THREE.Vector3) {
+    const iq = this.root.getWorldQuaternion(new THREE.Quaternion()).invert();
+    this.g.hips = w.clone().sub(this.animHips).applyQuaternion(iq).toArray(); this.goal = null;
+  }
+  footMoved(sd: 'R' | 'L', w: THREE.Vector3) {
+    const iq = this.root.getWorldQuaternion(new THREE.Quaternion()).invert();
+    this.g.feet = this.g.feet ?? { R: [0, 0, 0], L: [0, 0, 0] };
+    this.g.feet[sd] = w.clone().sub(this.animFoot[sd].pos).applyQuaternion(iq).toArray(); this.goal = null;
+  }
+  resetLegs() { delete this.g.hips; delete this.g.feet; this.goal = null; }
+  /** where the hips / a foot are now (world) */
+  hipsWorld(out: THREE.Vector3) { return this.poseBones['Hips']?.getWorldPosition(out) ?? out; }
+  footWorld(sd: 'R' | 'L', out: THREE.Vector3) { return this.poseBones[(sd === 'R' ? 'Right' : 'Left') + 'Foot']?.getWorldPosition(out) ?? out; }
+  /**
+   * Drag the marker and the body follows: from the pose when the drag started (`start`), the marker
+   * has moved to `target` (world). The hips take part of the move (down = knees bend, feet stay planted),
+   * the torso bends toward it, and the arms do the rest so the marker lands exactly there.
+   */
+  dragPose(start: BotGrip, gunStart: THREE.Matrix4, target: THREE.Matrix4, share = { hips: 1, torso: 1 }) {
+    const g = cloneGrip(start);
+    const p0 = new THREE.Vector3(), p1 = new THREE.Vector3(), q1 = new THREE.Quaternion(), sc = new THREE.Vector3();
+    gunStart.decompose(p0, new THREE.Quaternion(), sc); target.decompose(p1, q1, sc);
+    const rq = this.root.getWorldQuaternion(new THREE.Quaternion());
+    const D = p1.clone().sub(p0).applyQuaternion(rq.clone().invert()); // her space, metres
+    const h = new THREE.Vector3().fromArray(start.hips ?? [0, 0, 0]);
+    const dh = new THREE.Vector3(D.x * 0.35, D.y < 0 ? D.y * 0.8 : D.y * 0.3, D.z * 0.25).multiplyScalar(share.hips);
+    h.add(dh); h.y = Math.max(-0.5, Math.min(0.12, h.y));
+    g.hips = h.toArray();
+    // torso: bend toward what the hips didn't cover (forward/back and side to side)
+    const rest = D.clone().sub(dh), torso = 0.45;
+    const fwdA = Math.atan2(rest.z, torso) * 0.7 * share.torso, sideA = Math.atan2(rest.x, torso) * 0.7 * share.torso;
+    const qw = new THREE.Quaternion().setFromEuler(new THREE.Euler(fwdA, 0, -sideA, 'XYZ'));
+    const qWorld = rq.clone().multiply(qw).multiply(rq.clone().invert());
+    g.bones = { ...(start.bones ?? {}) };
+    for (const [n, w] of [['Spine', 0.3], ['Spine1', 0.35], ['Spine2', 0.35]] as const) {
+      const bn = this.poseBones[n]; if (!bn) continue;
+      const part = new THREE.Quaternion().slerp(qWorld, w);
+      const bw = bn.getWorldQuaternion(new THREE.Quaternion());
+      const local = bw.clone().invert().multiply(part).multiply(bw);
+      const o = new THREE.Quaternion().fromArray(start.bones?.[n] ?? [0, 0, 0, 1]).multiply(local);
+      g.bones[n] = o.toArray();
+    }
+    this.g = g; this.goal = null;
+    // settle the body, then put the anchor hand where the marker must be
+    this.update(0, 0, 0);
+    const A = g.anchor, gunLocal = this.W(this.gun).premultiply(this.W(this.hand[A]).invert());
+    const handW = target.clone().multiply(gunLocal.invert());
+    const hp = new THREE.Vector3(), hq = new THREE.Quaternion(); handW.decompose(hp, hq, new THREE.Vector3());
+    const cq = this.chest.getWorldQuaternion(new THREE.Quaternion()), ci = cq.clone().invert();
+    const scale = this.root.children[0].scale.x || 1, ah = this.animHand[A];
+    this.g.delta[A] = { pos: hp.clone().sub(ah.pos).applyQuaternion(ci).divideScalar(scale).toArray(), quat: ci.clone().multiply(hq).multiply(ah.quat.clone().invert()).multiply(cq).toArray() };
+    this.syncObjects(); this.goal = null;
+    this.update(0, 0, 0);
+  }
   resetBone(name: string | null) { if (!this.g.bones) return; if (name) delete this.g.bones[name]; else this.g.bones = {}; this.goal = null; }
   /** the hand anchor points: saved ones, else the automatic grip's */
   handAnchors(): { trigger: PQ; support: PQ; fingers?: { trigger: Record<string, number[]>; support: Record<string, number[]> }; curl?: { trigger: number; support: number } } {
@@ -572,6 +658,7 @@ export class BotBody {
     if (once) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
     if (a === this.cur) return;
     a.reset().setEffectiveWeight(1).play();
+    a.time = this.trimOf(name)[0];
     if (this.cur) this.cur.crossFadeTo(a, fade, false);
     this.cur = a;
   }
@@ -584,7 +671,20 @@ export class BotBody {
   update(dt: number, flinch: number, flash: number, lean = 0, side?: THREE.Vector3) {
     for (const [b, q] of this.touched) b.quaternion.copy(q);
     this.touched.clear();
+    if (this.hipsPrev) { this.poseBones['Hips']?.position.copy(this.hipsPrev); this.hipsPrev = null; }
     this.mixer.update(dt);
+    if (this.cur && this.trimHold) {
+      const [t0, t1] = this.trimOf(this.currentClip());
+      if (t1 - t0 > 0.02 && this.cur.time > t1) {
+        if (this.cur.loop === THREE.LoopOnce) { this.cur.time = t1; this.mixer.update(0); }
+        else { this.cur.time = t0 + ((this.cur.time - t1) % (t1 - t0)); this.mixer.update(0); }
+      } else if (this.cur.time < t0) { this.cur.time = t0; this.mixer.update(0); }
+    }
+    // where the clip puts the hips and feet, before any offsets
+    this.root.updateMatrixWorld(true);
+    const hipsB = this.poseBones['Hips'];
+    if (hipsB) hipsB.getWorldPosition(this.animHips);
+    for (const sd of ['R', 'L'] as const) { const f = this.poseBones[(sd === 'R' ? 'Right' : 'Left') + 'Foot']; if (f) { f.getWorldPosition(this.animFoot[sd].pos); f.getWorldQuaternion(this.animFoot[sd].quat); } }
     if (side && Math.abs(lean) > 0.001) {
       const up = new THREE.Vector3(0, 1, 0), axis = new THREE.Vector3().crossVectors(up, side).normalize();
       // spread the tilt over the spine; neck counters a little so the head stays level-ish
@@ -604,6 +704,17 @@ export class BotBody {
     if (this.currentClip() !== this.gripClip) { this.gripClip = this.currentClip(); this.setGrip(this.gripFor(this.gripClip)); }
     this.easeGrip(dt > 0 ? Math.min(1, dt * 10) : 1);
     const g = this.g, A = g.anchor, O = A === 'R' ? 'L' : 'R';
+    // hips moved off the clip (lower = deeper knee bend); feet stay put, legs bend to reach
+    const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion());
+    const hasLegs = !!(g.hips && g.hips.some((v) => Math.abs(v) > 1e-4)) || !!(g.feet && [...g.feet.R, ...g.feet.L].some((v) => Math.abs(v) > 1e-4));
+    if (hasLegs && hipsB && hipsB.parent) {
+      if (g.hips) {
+        const w = this.animHips.clone().add(new THREE.Vector3().fromArray(g.hips).applyQuaternion(rootQ));
+        hipsB.parent.updateMatrixWorld(true);
+        this.hipsPrev = hipsB.position.clone();
+        hipsB.position.copy(hipsB.parent.worldToLocal(w)); hipsB.updateMatrixWorld(true);
+      }
+    }
     // body pose offsets on top of the clip (parents first, so the order in POSE_BONES is root-ward last: apply in reverse)
     for (const n of [...POSE_BONES].reverse()) {
       const bn = this.poseBones[n]; if (!bn) continue;
@@ -612,6 +723,21 @@ export class BotBody {
       this.touch(bn); bn.quaternion.multiply(new THREE.Quaternion().fromArray(o));
     }
     this.root.updateMatrixWorld(true);
+    if (hasLegs) {
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(rootQ);
+      for (const sd of ['R', 'L'] as const) {
+        const S = sd === 'R' ? 'Right' : 'Left';
+        const u = this.poseBones[S + 'UpLeg'], k = this.poseBones[S + 'Leg'], f = this.poseBones[S + 'Foot'];
+        if (!u || !k || !f) continue;
+        const off = g.feet?.[sd]; const P = this.animFoot[sd].pos.clone();
+        if (off) P.add(new THREE.Vector3().fromArray(off).applyQuaternion(rootQ));
+        this.touch(u); this.touch(k); this.touch(f);
+        // knee points the way it does in the clip (forward-ish)
+        const knee = k.getWorldPosition(new THREE.Vector3()).addScaledVector(fwd, 0.4);
+        reach(u, k, f, P, knee, 1);
+        f.quaternion.copy(f.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(this.animFoot[sd].quat)); f.updateMatrixWorld(true);
+      }
+    }
     const sideW = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld); // her left
     const cq = this.chest.getWorldQuaternion(new THREE.Quaternion());
     const scale = this.root.children[0].scale.x || 1;
@@ -694,7 +820,9 @@ export class PeekBot implements HitTarget {
   /** the bunker she's playing and where she tucks behind it */
   private cover!: Bunker; private home!: Bunker; private coverZ = 0; private peekDist = 0.35;
   /** advancing to the next bunker */
-  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3 } | null = null;
+  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'dive' | 'breakout' } | null = null;
+  /** how long a move's clip lasts at its speed, start to end point */
+  private moveLen(k: BotState) { if (!this.char) return 0.8; const m = this.moves[k], [a, b] = this.char.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); }
   /** round start: out in the open on the side of her brick facing you, until GO */
   private startPos: THREE.Vector3 | null = null;
   private peeks = 0; private outFor = 0; private fireT = 0;
@@ -756,6 +884,8 @@ export class PeekBot implements HitTarget {
   private char: BotBody | null = null;
   /** her character model (for the replay recorder) */
   get charRoot() { return this.char?.root ?? null; }
+  /** clip playing now (for checks) */
+  get clipNow() { return this.char?.currentClip() ?? ''; }
   /** which clip plays for each thing she does (set in Bot Setup) */
   moves = loadBotMoves();
   autoMirror = loadAutoMirror();
@@ -817,7 +947,7 @@ export class PeekBot implements HitTarget {
       const sp = this.startPos; this.startPos = null;
       const side = Math.random() < 0.5 ? -1 : 1;
       const corner = new THREE.Vector3(this.home.x + side * (this.home.hx + 0.5), 0, this.home.z);
-      this.run = { from: sp.clone(), to: corner, t: 0, dur: sp.distanceTo(corner) / 5.5, next: this.home, then: new THREE.Vector3(this.cover.x, 0, this.coverZ) };
+      this.run = { from: sp.clone(), to: corner, t: 0, dur: Math.max(sp.distanceTo(corner) / 5.5, this.moveLen('breakout')), next: this.home, then: new THREE.Vector3(this.cover.x, 0, this.coverZ), kind: 'breakout' };
     } else if (this.run) {
       // pushing up: sprint to the next bunker (hard bots shoot on the move)
       const r = this.run; r.t += dt;
@@ -839,7 +969,8 @@ export class PeekBot implements HitTarget {
               const away = -(Math.sign(faceZ - nb.z) || 1);
               const to = new THREE.Vector3(nb.x, 0, nb.z + away * (nb.hz + 0.45));
               const from = this.group.position.clone();
-              this.run = { from, to, t: 0, dur: from.distanceTo(to) / 5.5, next: nb }; this.peeks = 0;
+              const dist = from.distanceTo(to), far = dist > 6;
+              this.run = { from, to, t: 0, dur: far ? Math.max(dist / 5.5, this.moveLen('dive')) : dist / 5.5, next: nb, kind: far ? 'dive' : 'run' }; this.peeks = 0;
             }
           }
         } else { this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist; this.out = true; this.timer = rnd(D.out); this.outFor = 0; this.fireT = D.reaction; }
@@ -858,8 +989,15 @@ export class PeekBot implements HitTarget {
 
     if (this.char) {
       if (this.dead <= 0) {
-        let mv: { clip: string; speed: number };
-        if (this.run) mv = this.moves.run;
+        let mv: { clip: string; speed: number; fade?: number }, once = false;
+        if (this.run) {
+          // breakout at GO plays its clip over the whole leg; a dive into a far bunker runs first and
+          // blends into the dive so it lands as she arrives
+          const r = this.run;
+          if (r.kind === 'breakout') { mv = this.moves.breakout; once = true; }
+          else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
+          else mv = this.moves.run;
+        }
         else {
           const moving = Math.abs(this.target - this.offset) > 0.03;
           const dirX = Math.sign(this.target - this.offset) * facingSign;
@@ -870,7 +1008,7 @@ export class PeekBot implements HitTarget {
             mv = { clip: base.clip.endsWith('~M') ? base.clip.slice(0, -2) : base.clip + '~M', speed: base.speed };
           } else mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
         }
-        this.char.play(mv.clip, 0.12, mv.speed);
+        this.char.play(mv.clip, mv.fade ?? 0.12, mv.speed, once);
       }
       this.lean += ((this.out && this.dead <= 0 && !this.run ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
       this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));
