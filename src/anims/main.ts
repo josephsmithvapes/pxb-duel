@@ -65,10 +65,10 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
 
   // ---- GRIP: marker in her right hand, left hand on the marker, finger wrap ----
   heading('BOT GRIP');
-  el('div', { className: 'hint', textContent: 'The marker sits on her chest; both hands reach onto it. Pick what the handle moves: MARKER, RIGHT HAND or LEFT HAND. MOVE/ROTATE switches the handle. SNAP puts both hands back on the grips. PAUSE holds a pose.' });
+  el('div', { className: 'hint', textContent: 'The marker is held in her right hand. MARKER moves it in that hand (the grip in her palm). LEFT HAND sets where her left hand grabs; her arm reaches there. MOVE/ROTATE switches the handle. SNAP puts the left hand back on the front grip. PAUSE holds a pose.' });
   const trow = el('div', { className: 'row2' });
   let editing: 'gun' | 'R' | 'L' | null = null;
-  const order = ['gun', 'R', 'L'];
+  const order = ['gun', 'L'];
   const tgtBtn = (label: string, k: 'gun' | 'R' | 'L') => el('button', { textContent: label, onclick: () => {
     editing = editing === k ? null : k;
     trow.querySelectorAll('button').forEach((x: HTMLButtonElement) => x.classList.remove('on'));
@@ -77,7 +77,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     const obj = k === 'gun' ? body!.gun : body!.targets[k];
     gizmo.attach(obj); orbit.target.copy(obj.getWorldPosition(new THREE.Vector3())); orbit.update();
   } }, trow);
-  tgtBtn('MARKER', 'gun'); tgtBtn('RIGHT HAND', 'R'); tgtBtn('LEFT HAND', 'L');
+  tgtBtn('MARKER', 'gun'); tgtBtn('LEFT HAND', 'L');
   const grow = el('div', { className: 'row2' });
   const modeBtn = el('button', { textContent: 'MOVE' }, grow);
   const pauseBtn = el('button', { textContent: 'PAUSE' }, grow);
@@ -92,9 +92,9 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     r.oninput = () => { v.textContent = parseFloat(r.value).toFixed(2); on(parseFloat(r.value)); };
   };
   const ikRow = el('div', { className: 'row2' });
-  const ikBtn = el('button', { textContent: body.leftIK.on ? 'HANDS ON MARKER: ON' : 'HANDS ON MARKER: OFF', className: body.leftIK.on ? 'on' : '' }, ikRow);
-  ikBtn.onclick = () => { body!.leftIK.on = !body!.leftIK.on; ikBtn.textContent = body!.leftIK.on ? 'HANDS ON MARKER: ON' : 'HANDS ON MARKER: OFF'; ikBtn.classList.toggle('on', body!.leftIK.on); };
-  slider('HANDS BLEND (CLIP ↔ MARKER)', 0, 1, body.leftIK.w, (v) => (body!.leftIK.w = v));
+  const ikBtn = el('button', { textContent: body.leftIK.on ? 'LEFT HAND ON MARKER: ON' : 'LEFT HAND ON MARKER: OFF', className: body.leftIK.on ? 'on' : '' }, ikRow);
+  ikBtn.onclick = () => { body!.leftIK.on = !body!.leftIK.on; ikBtn.textContent = body!.leftIK.on ? 'LEFT HAND ON MARKER: ON' : 'LEFT HAND ON MARKER: OFF'; ikBtn.classList.toggle('on', body!.leftIK.on); };
+  slider('LEFT HAND BLEND (CLIP ↔ MARKER)', 0, 1, body.leftIK.w, (v) => (body!.leftIK.w = v));
   slider('RIGHT FINGER CURL', -0.5, 1, body.curl.R, (v) => (body!.curl.R = v));
   slider('LEFT FINGER CURL', -0.5, 1, body.curl.L, (v) => (body!.curl.L = v));
   const grow2 = el('div', { className: 'row2' });

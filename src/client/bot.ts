@@ -57,7 +57,7 @@ class Spring {
 }
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
-export const BOT_GRIP_KEY = 'pxb.botgrip.v2', BOT_MOVES_KEY = 'pxb.botmoves.v1';
+export const BOT_GRIP_KEY = 'pxb.botgrip.v3', BOT_MOVES_KEY = 'pxb.botmoves.v1';
 export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
@@ -103,8 +103,8 @@ export class BotBody {
     this.spine = B(char, 'Spine1');
     this.spines = ['Spine', 'Spine1', 'Spine2', 'Neck'].map((n) => B(char, n)).filter(Boolean);
 
-    // marker anchored to her chest, both hands reaching onto its grips (set up in the aiming pose)
-    const rh = B(char, 'RightHand'), rf = B(char, 'RightHandMiddle1'), chest = B(char, 'Spine2');
+    // marker held in her right hand (pistol grip in the palm); left hand reaches the front grip (set up in the aiming pose)
+    const rh = B(char, 'RightHand'), rf = B(char, 'RightHandMiddle1');
     this.play('idle_aiming', 0); this.mixer.update(0.01); this.root.updateMatrixWorld(true);
     const gun = new THREE.Group(); marker.rotation.y = -Math.PI / 2; gun.add(marker); // barrel along +Z
     marker.updateMatrixWorld(true);
@@ -116,9 +116,9 @@ export class BotBody {
     const up = new THREE.Vector3(0, 1, 0); const right = new THREE.Vector3().crossVectors(up, fwd).normalize(); up.crossVectors(fwd, right);
     const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, fwd));
     const world = new THREE.Matrix4().compose(palm.clone().sub(this.gripPts.R.clone().applyQuaternion(q)), q, new THREE.Vector3(1, 1, 1));
-    // into chest space (undo the character scale so the marker stays real size)
-    chest.matrixWorld.clone().invert().multiply(world).decompose(gun.position, gun.quaternion, gun.scale);
-    chest.add(gun);
+    // into the right hand's space (undo the character scale so the marker stays real size)
+    rh.matrixWorld.clone().invert().multiply(world).decompose(gun.position, gun.quaternion, gun.scale);
+    rh.add(gun);
     this.gun = gun; this.autoGrip = { pos: gun.position.clone(), quat: gun.quaternion.clone() };
     for (const n of ['LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand']) this.arm[n] = B(char, n);
     // hand targets live on the marker
@@ -153,7 +153,7 @@ export class BotBody {
   leftIK = { on: true, w: 1 };
   curl = { R: 0.55, L: 0.55 };
   /** put both hand targets back on the marker's grips (keeps their angles) */
-  snapToGrips() { for (const sd of ['R', 'L'] as const) this.targets[sd].position.copy(this.gripPts[sd]); }
+  snapToGrips() { this.targets.L.position.copy(this.gripPts.L); }
   /** fabric spring feel: baggy by default */
   fabric = { stiff: 0.07, damp: 0.12, grav: 3 };
   private arm: Record<string, THREE.Bone> = {};
@@ -205,9 +205,9 @@ export class BotBody {
     if (this.leftIK.on && this.leftIK.w > 0) {
       const a = this.arm, w = this.leftIK.w;
       const side = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld); // her left
-      for (const sd of ['R', 'L'] as const) {
-        const S = sd === 'R' ? 'Right' : 'Left', tgt = this.targets[sd];
-        const pole = a[S + 'ForeArm'].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, -0.35, 0)).addScaledVector(side, sd === 'R' ? -0.25 : 0.25);
+      for (const sd of ['L'] as const) { // the right hand holds the marker; only the left reaches
+        const S = 'Left', tgt = this.targets[sd];
+        const pole = a[S + 'ForeArm'].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, -0.35, 0)).addScaledVector(side, 0.25);
         reach(a[S + 'Arm'], a[S + 'ForeArm'], a[S + 'Hand'], tgt.getWorldPosition(new THREE.Vector3()), pole, w);
         const cur = a[S + 'Hand'].getWorldQuaternion(new THREE.Quaternion()).slerp(tgt.getWorldQuaternion(new THREE.Quaternion()), w);
         a[S + 'Hand'].quaternion.copy(a[S + 'Hand'].parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(cur));
