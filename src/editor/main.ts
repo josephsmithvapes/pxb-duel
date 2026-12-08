@@ -12,6 +12,7 @@ import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type A
 import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, HAND_ON_BUNKER, loadCoverCfg, saveCoverCfg, faceDist, faceShift, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker, BunkerKind } from '../shared/field';
+import { COVER } from '../shared/cover';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $('c') as HTMLCanvasElement;
@@ -44,11 +45,14 @@ let side: Side = 'R';
 let editing: Side | 'G' = 'R';
 let poses: GunPoses = {}; let defaults: GunPoses = {};
 let poseBunker = 'any'; let poseAction: PoseAction = 'rest';
+/** playing IN the bunker (tight, hands on it) or OFF it (a few steps back) */
+let playOff = false;
+const onBunker = () => !playOff && HAND_ON_BUNKER.includes(poseAction);
 let barrelMesh: THREE.Mesh | null = null;
 let coverCfg = loadCoverCfg();
 const curDist = () => faceDist(coverCfg, poseBunker === 'any' ? null : poseBunker);
 /** hand-on-bunker poses are stored for a bunker face 0.38 m away and shown at the set distance */
-const dz = () => (HAND_ON_BUNKER.includes(poseAction) ? faceShift(curDist()) : 0);
+const dz = () => (onBunker() ? faceShift(curDist()) : 0);
 let jointKey = 'Index1';
 const jointDot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 12, 10), new THREE.MeshBasicMaterial({ color: 0xffd23f, depthTest: false }));
 jointDot.renderOrder = 11;
@@ -68,7 +72,7 @@ gizmo.addEventListener('objectChange', () => {
     rightCarry.updateMatrix();
     const gm = rightCarry.matrix.clone().multiply(grip.invert());
     const gp = new THREE.Vector3(), gq = new THREE.Quaternion(), gs = new THREE.Vector3(); gm.decompose(gp, gq, gs);
-    const key = poseKey(), cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction);
+    const key = poseKey(), cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction, playOff);
     poses[key] = { ...structuredClone(cur), pos: [gp.x, gp.y, gp.z - dz()], quat: [gq.x, gq.y, gq.z, gq.w] };
     rig.gun.position.copy(gp); rig.gun.quaternion.copy(gq); rig.gun.updateMatrixWorld(true);
     freeHandSync(); rig.solve(); syncPoseUI(); return;
@@ -79,7 +83,7 @@ gizmo.addEventListener('objectChange', () => {
     a.quat = [freeHandle.quaternion.x, freeHandle.quaternion.y, freeHandle.quaternion.z, freeHandle.quaternion.w];
     freeHandSync(); rig.solve(); syncPoseUI(); return;
   }
-  if (editing === 'G') { const cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction); poses[poseKey()] = { ...structuredClone(cur), pos: [rig.gun.position.x, rig.gun.position.y, rig.gun.position.z - dz()], quat: [rig.gun.quaternion.x, rig.gun.quaternion.y, rig.gun.quaternion.z, rig.gun.quaternion.w] }; syncPoseUI(); }
+  if (editing === 'G') { const cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction, playOff); poses[poseKey()] = { ...structuredClone(cur), pos: [rig.gun.position.x, rig.gun.position.y, rig.gun.position.z - dz()], quat: [rig.gun.quaternion.x, rig.gun.quaternion.y, rig.gun.quaternion.z, rig.gun.quaternion.w] }; syncPoseUI(); }
   else writeHandle(side);
   rig.solve();
 });
@@ -92,12 +96,12 @@ function mark(color: number) {
   return g;
 }
 
-const isLook = () => HAND_ON_BUNKER.includes(poseAction);
+const isLook = () => onBunker();
 /** The anchor the hand controls edit: the left hand's bunker anchor in a look pose, else the marker anchor. */
 function currentAnchor(s: Side = side): Anchor {
   if (s === 'L' && isLook()) {
     const key = poseKey();
-    const cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction);
+    const cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction, playOff);
     if (!poses[key] || poses[key] === defaults[key] || !poses[key].hand) poses[key] = structuredClone(cur);
     return poses[key].hand!;
   }
@@ -105,7 +109,7 @@ function currentAnchor(s: Side = side): Anchor {
 }
 function freeHandSync() {
   if (!rig) return;
-  const p = poses.rest ? poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction) : null;
+  const p = poses.rest ? poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction, playOff) : null;
   const shifted = p?.hand ? { ...p.hand, pos: [p.hand.pos[0], p.hand.pos[1], p.hand.pos[2] + dz()] as [number, number, number] } : null;
   rig.free.L = shifted ? { anchor: shifted, w: 1 } : null;
   if (shifted) { freeHandle.position.set(...shifted.pos); freeHandle.quaternion.set(...shifted.quat); }
@@ -173,7 +177,8 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', 
 });
 
 // --- marker poses ---
-const poseKey = () => (poseBunker === 'any' ? poseAction : poseBunker + '.' + poseAction);
+const actKey = (a: string) => (playOff ? 'off.' : '') + a;
+const poseKey = () => (poseBunker === 'any' ? actKey(poseAction) : poseBunker + '.' + actKey(poseAction));
 const HAS_TOP: Record<string, boolean> = { any: true, temple: false, dorito: false, brick: true, tube: true };
 const context = new THREE.Group(); scene.add(context);
 const vinylMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4 });
@@ -192,7 +197,8 @@ function showContext() {
   if (!kind || !rig) return;
   const k = KINDS[kind], b = k.b;
   const m = new THREE.Mesh(bunkerGeometry(b), vinylMat);
-  const face = HAND_ON_BUNKER.includes(poseAction) || poseAction === 'tuck' ? -curDist() : -0.38; // tucked: the head leans in to the set distance
+  // tucked IN: the head leans in to the set distance; OFF: stepped back from the face
+  const face = playOff ? -(0.38 + COVER.offDist) : onBunker() ? -curDist() : -0.38;
   const eye = poseAction === 'top' ? k.top || k.eye : k.eye;
   const x = LOOKX[poseAction] ? LOOKX[poseAction]!(b.hx) : poseAction === 'peekR' ? -0.04 - b.hx : poseAction === 'peekL' ? 0.04 + b.hx : 0;
   m.position.set(x, -eye, face - b.hz);
@@ -203,7 +209,7 @@ function showContext() {
 }
 function applyPose() {
   if (!rig || !poses.rest) return;
-  const p = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction);
+  const p = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction, playOff);
   rig.gun.position.set(p.pos[0], p.pos[1], p.pos[2] + dz()); rig.gun.quaternion.set(...p.quat); rig.gun.updateMatrixWorld(true);
   freeHandSync();
   rig.solve();
@@ -212,17 +218,19 @@ function syncPoseUI() {
   ($('dist') as HTMLInputElement).value = String(Math.round(curDist() * 100)); $('distV').textContent = String(Math.round(curDist() * 100));
   document.querySelectorAll<HTMLButtonElement>('#bunkerSeg button').forEach((b) => {
     b.classList.toggle('on', b.dataset.b === poseBunker);
-    b.classList.toggle('custom', Object.keys(poses).some((k) => k.startsWith(b.dataset.b + '.')) && !!defaults.rest);
+    b.classList.toggle('custom', Object.keys(poses).some((k) => k.startsWith(b.dataset.b + '.') && k.includes('.off.') === playOff) && !!defaults.rest);
   });
   document.querySelectorAll<HTMLButtonElement>('#actionSeg button, #lookSeg button').forEach((b) => {
     b.classList.toggle('on', b.dataset.a === poseAction);
     b.disabled = b.dataset.a === 'top' && !HAS_TOP[poseBunker];
-    const key = poseBunker === 'any' ? b.dataset.a! : poseBunker + '.' + b.dataset.a;
+    const key = poseBunker === 'any' ? actKey(b.dataset.a!) : poseBunker + '.' + actKey(b.dataset.a!);
     b.classList.toggle('custom', !!poses[key] && poses[key] !== defaults[key]);
   });
   const key = poseKey();
   const own = !!poses[key] && (poseBunker !== 'any' || poses[key] !== defaults[key]);
-  $('poseInfo').textContent = (poseBunker === 'any' ? 'ANY BUNKER' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + poseAction.toUpperCase() + (own ? ' — your pose' : poseBunker === 'any' ? ' — default' : ' — using the ANY pose');
+  document.querySelectorAll<HTMLButtonElement>('#playSeg button').forEach((b) => b.classList.toggle('on', (b.dataset.p === 'off') === playOff));
+  ($('dist') as HTMLInputElement).disabled = playOff;
+  $('poseInfo').textContent = (playOff ? 'OFF · ' : 'IN · ') + (poseBunker === 'any' ? 'ANY BUNKER' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + poseAction.toUpperCase() + (own ? ' — your pose' : poseBunker === 'any' ? ' — default' : ' — using the ANY pose');
 }
 ($('dist') as HTMLInputElement).addEventListener('input', (e) => {
   const v = parseFloat((e.target as HTMLInputElement).value) / 100;
@@ -235,6 +243,9 @@ document.querySelectorAll<HTMLButtonElement>('#bunkerSeg button').forEach((b) =>
 }));
 document.querySelectorAll<HTMLButtonElement>('#actionSeg button, #lookSeg button').forEach((b) => b.addEventListener('click', () => {
   poseAction = b.dataset.a as PoseAction; applyPose(); showContext(); syncPoseUI(); syncUI();
+}));
+document.querySelectorAll<HTMLButtonElement>('#playSeg button').forEach((b) => b.addEventListener('click', () => {
+  playOff = b.dataset.p === 'off'; applyPose(); showContext(); syncPoseUI(); syncUI();
 }));
 $('resetPose').addEventListener('click', () => {
   const key = poseKey();

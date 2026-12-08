@@ -72,7 +72,10 @@ export const COVER = {
   offSideDelay: 0.22, // hand switch before you can shoot out of your weak side
   switchTime: 0.35, // swapping the marker to the other hand
   lookTap: 0.2, // release the stick within this long = quick look
-  lookHold: 0.3, // how long a tapped quick look stays out
+  lookHold: 0.3,
+  offDist: 1.5, // playing OFF the bunker: a few steps back from the face
+  offRate: 5, // how quickly you step back / in
+ // how long a tapped quick look stays out
 };
 
 /** Lateral target (m along the tangent) for a stick value -1..1, given the edges. */

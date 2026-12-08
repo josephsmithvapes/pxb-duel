@@ -48,7 +48,9 @@ export class HandRig {
   private arms = {} as Record<Side, Arm>;
   curlSign: Record<Side, number> = { R: -1, L: -1 };
   /** a hand placed in eye space instead of on the marker (e.g. braced on the bunker), blended by w */
-  free: Record<Side, { anchor: Anchor; w: number } | null> = { R: null, L: null };
+  free: Record<Side, { anchor: Anchor; w: number; mirrorFrom?: Side } | null> = { R: null, L: null };
+  /** per finger bone: left frame = Mx * right frame * C (bind pose), keyed like 'Index2' */
+  private fingerMirror = new Map<string, THREE.Matrix4>();
   /** left-hand frame = Mx * right-hand frame * handMirror (from the bind pose); used to mirror holds */
   handMirror = new THREE.Matrix4(); handMirrorInv = new THREE.Matrix4();
 
@@ -108,9 +110,24 @@ export class HandRig {
       const sk = skinned.skeleton;
       const bind = (b: THREE.Bone) => new THREE.Matrix4().extractRotation(sk.boneInverses[sk.bones.indexOf(b)].clone().invert());
       const Rr = bind(this.arms.R.hand), Rl = bind(this.arms.L.hand);
-      const Mx = new THREE.Matrix4().makeScale(-1, 1, 1);
-      this.handMirror = Mx.multiply(Rr).invert().multiply(Rl);
+      // the rig's own symmetry plane in bind space (it is not the x = 0 plane: the arms sit rotated)
+      const bpos = (b: THREE.Bone) => new THREE.Vector3().setFromMatrixPosition(sk.boneInverses[sk.bones.indexOf(b)].clone().invert());
+      const nrm = new THREE.Vector3();
+      const pairs: [THREE.Bone, THREE.Bone][] = [[this.arms.R.hand, this.arms.L.hand]];
+      for (const f of FINGERS) for (let n = 0; n < 3; n++) pairs.push([this.arms.R.fingers[f][n], this.arms.L.fingers[f][n]]);
+      for (const [r, l] of pairs) nrm.add(bpos(r).sub(bpos(l)).normalize());
+      nrm.normalize();
+      const Mx = new THREE.Matrix4().set(
+        1 - 2 * nrm.x * nrm.x, -2 * nrm.x * nrm.y, -2 * nrm.x * nrm.z, 0,
+        -2 * nrm.y * nrm.x, 1 - 2 * nrm.y * nrm.y, -2 * nrm.y * nrm.z, 0,
+        -2 * nrm.z * nrm.x, -2 * nrm.z * nrm.y, 1 - 2 * nrm.z * nrm.z, 0,
+        0, 0, 0, 1);
+      this.handMirror = Mx.clone().multiply(Rr).invert().multiply(Rl);
       this.handMirrorInv = this.handMirror.clone().invert();
+      for (const f of FINGERS) for (let n = 0; n < 3; n++) {
+        const r = bind(this.arms.R.fingers[f][n]), l = bind(this.arms.L.fingers[f][n]);
+        this.fingerMirror.set(f + (n + 1), Mx.clone().multiply(r).invert().multiply(l));
+      }
     }
   }
 
@@ -184,20 +201,42 @@ export class HandRig {
     }
   }
 
-  private applyFingers(side: Side) {
-    const arm = this.arms[side], fr = this.free[side];
-    const a = fr && fr.w > 0 ? blendAnchor(this.anchors[side], fr.anchor, Math.min(1, fr.w)) : this.anchors[side];
-    const sgn = this.anchors[side].sign ?? this.curlSign[side];
-    const e = new THREE.Euler(), q = new THREE.Quaternion(), D = THREE.MathUtils.degToRad;
+  /** Finger local rotations a hand would have for these settings (without touching the bones). */
+  private fingerQuats(side: Side, a: Anchor): Map<string, THREE.Quaternion> {
+    const arm = this.arms[side], sgn = this.anchors[side].sign ?? this.curlSign[side];
+    const e = new THREE.Euler(), D = THREE.MathUtils.degToRad, out = new Map<string, THREE.Quaternion>();
     // bend (local X, same axis as curl), twist (along the bone, local Y), spread (local Z)
-    const rot = (b: THREE.Bone, key: string, curlDeg: number) => {
+    const rot = (key: string, b: THREE.Bone, curlDeg: number) => {
       const j = a.joints?.[key] ?? [0, 0, 0];
       e.set(D((curlDeg + j[0]) * sgn), D(j[2]), D(j[1] * sgn), 'XYZ');
-      b.quaternion.copy(arm.fingerRest.get(b)!).multiply(q.setFromEuler(e));
+      out.set(key, arm.fingerRest.get(b)!.clone().multiply(new THREE.Quaternion().setFromEuler(e)));
     };
-    for (const f of ['Middle', 'Ring', 'Pinky']) arm.fingers[f].forEach((b, k) => rot(b, f + (k + 1), a.curl * [1, 1.1, 0.8][k]));
-    arm.fingers.Index.forEach((b, k) => rot(b, 'Index' + (k + 1), a.index * [1, 1.1, 0.8][k]));
-    arm.fingers.Thumb.forEach((b, k) => rot(b, 'Thumb' + (k + 1), a.thumb * [0.6, 1, 1][k]));
+    for (const f of ['Middle', 'Ring', 'Pinky']) arm.fingers[f].forEach((b, k) => rot(f + (k + 1), b, a.curl * [1, 1.1, 0.8][k]));
+    arm.fingers.Index.forEach((b, k) => rot('Index' + (k + 1), b, a.index * [1, 1.1, 0.8][k]));
+    arm.fingers.Thumb.forEach((b, k) => rot('Thumb' + (k + 1), b, a.thumb * [0.6, 1, 1][k]));
+    return out;
+  }
+
+  private applyFingers(side: Side) {
+    const arm = this.arms[side], fr = this.free[side];
+    if (fr && fr.mirrorFrom && fr.mirrorFrom !== side && this.fingerMirror.size) {
+      // the other hand's finger shape, mirrored joint by joint onto this hand
+      const src = this.fingerQuats(fr.mirrorFrom, fr.anchor);
+      const toLeft = side === 'L';
+      for (const f of FINGERS) for (let n = 0; n < 3; n++) {
+        const key = f + (n + 1);
+        const Cc = this.fingerMirror.get(key)!, Cp = n === 0 ? this.handMirror : this.fingerMirror.get(f + n)!;
+        const m = new THREE.Matrix4().makeRotationFromQuaternion(src.get(key)!);
+        // left local = Cp^-1 * right local * Cc ; right local = Cp * left local * Cc^-1
+        const out = toLeft ? Cp.clone().invert().multiply(m).multiply(Cc) : Cp.clone().multiply(m).multiply(Cc.clone().invert());
+        arm.fingers[f][n].quaternion.setFromRotationMatrix(out);
+      }
+      arm.hand.updateMatrixWorld(true);
+      return;
+    }
+    const a = fr && fr.w > 0 ? blendAnchor(this.anchors[side], fr.anchor, Math.min(1, fr.w)) : this.anchors[side];
+    const q = this.fingerQuats(side, a);
+    for (const f of FINGERS) arm.fingers[f].forEach((b, k) => b.quaternion.copy(q.get(f + (k + 1))!));
     arm.hand.updateMatrixWorld(true);
   }
 

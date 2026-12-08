@@ -30,7 +30,8 @@ export function loadSavedPoses(): GunPoses | null {
 }
 export function savePoses(p: GunPoses) { try { localStorage.setItem(POSE_KEY, JSON.stringify(p)); } catch { /* ignore */ } }
 
-export function poseFor(poses: GunPoses, bunker: string | null, action: PoseAction): GunPose {
+export function poseFor(poses: GunPoses, bunker: string | null, action: PoseAction, off = false): GunPose {
+  if (off) { const o = (bunker && poses[bunker + '.off.' + action]) || poses['off.' + action]; if (o) return o; }
   return (bunker && poses[bunker + '.' + action]) || poses[action] || poses.rest;
 }
 
@@ -102,7 +103,12 @@ export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THR
     ({ pos: [x, -0.08, -0.35], quat: [hq.x, hq.y, hq.z, hq.w], curl: -25, index: -28, thumb: -12, on: true });
   const LEAN = 0.34; // head lean in a look (matches COVER.headEdge)
   const look = (gunX: number, handX: number) => ({ ...toPose(gripAt(gunX)), hand: handOn(handX) });
+  // playing OFF the bunker: nothing to touch, so the marker stays in both hands at a low ready
+  const low = toPose(rotAbout(new THREE.Vector3(1, 0, 0), -0.3, pivot, rest));
+  const off = { 'off.rest': toPose(rest), 'off.tuck': low, 'off.peekR': toPose(peekR), 'off.peekL': toPose(peekL), 'off.top': toPose(rest),
+    'off.lookRin': low, 'off.lookRout': low, 'off.lookLin': low, 'off.lookLout': low };
   return {
+    ...off,
     rest: toPose(rest), peekR: toPose(peekR), peekL: toPose(peekL), top: toPose(rest),
     // tucked in the middle of a bunker: marker up, left palm on the bunker
     tuck: look(0.15, -0.1),

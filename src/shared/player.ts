@@ -49,6 +49,8 @@ export interface PlayerState {
   peekHeld: number; // how long the stick has been held on this peek
   lookTimer: number; // auto quick look after a tap
   gunHand: 'R' | 'L'; // which hand holds the marker
+  playOff: boolean; // playing OFF the bunker (stepped back) instead of IN it
+  off: number; // 0 = in, 1 = off (smoothed)
   switchT: number; // >0 while switching hands
   runStall: number; runLast: number;
 }
@@ -67,7 +69,7 @@ export function newPlayer(side: 1 | -1): PlayerState {
     x: 0, z: FIELD.startZ * side, yaw: side === 1 ? 0 : Math.PI, pitch: 0, mode: 'free', stance: 'stand',
     eyeH: TUNING.eyeStand, lean: 0, leanOffset: 0, popUp: 0, sprinting: false, sprintLock: 0,
     slide: 0, slideDirX: 0, slideDirZ: 0, speed: 0,
-    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0, looking: false, lookCam: 0, peekHeld: 0, lookTimer: 0, gunHand: 'R', switchT: 0,
+    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0, looking: false, lookCam: 0, peekHeld: 0, lookTimer: 0, gunHand: 'R', switchT: 0, playOff: false, off: 0,
     runStall: 0, runLast: 0,
   };
 }
@@ -78,7 +80,7 @@ const expo = (v: number, target: number, rate: number, dt: number) => target + (
 
 function startRun(s: PlayerState, i: PlayerInput) {
   s.spot = mountSpot(i.mountTarget, s.x, s.z, i.oppX, i.oppZ);
-  s.mode = 'run'; s.sprinting = true; s.slide = 0; s.lateral = 0; s.rise = 0;
+  s.mode = 'run'; s.sprinting = true; s.slide = 0; s.lateral = 0; s.rise = 0; s.playOff = false; s.off = 0;
   s.runStall = 0; s.runLast = Math.hypot(s.spot.x - s.x, s.spot.z - s.z);
 }
 
@@ -102,7 +104,7 @@ function leaveCover(s: PlayerState) {
   if (s.gunHand !== 'R') { s.gunHand = 'R'; s.switchT = COVER.switchTime; }
   s.peekLock = 0; s.peekDepth = 0; s.head = 0; s.looking = false; s.lookTimer = 0;
   s.mode = 'free'; s.stance = s.spot && s.spot.eye < 1.2 ? 'kneel' : 'stand';
-  s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0;
+  s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0; s.playOff = false; s.off = 0;
 }
 
 function stepRun(s: PlayerState, _i: PlayerInput, dt: number) {
@@ -149,6 +151,10 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   const sx = Math.max(-1, Math.min(1, i.moveX + i.lean)); // lean keys / bumpers also work
   const sy = Math.max(-1, Math.min(1, i.moveY + i.popUp));
   const mag = Math.hypot(sx, sy);
+  // stance button in cover: play IN the bunker (tight) or OFF it (a few steps back)
+  if (i.stance) s.playOff = !s.playOff;
+  s.off = expo(s.off, s.playOff ? 1 : 0, COVER.offRate, dt);
+  if (Math.abs(s.off - (s.playOff ? 1 : 0)) < 0.002) s.off = s.playOff ? 1 : 0;
 
   // --- read the stick as a few clear choices, not a free analog wander ---
   // Start a peek only once the stick is clearly pushed, pick ONE direction, and keep it
@@ -206,7 +212,8 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   // pull the stick straight back and hold to step off
   if (s.peekLock === 0 && sy < -0.75 && Math.abs(sx) < 0.5) { s.backHold += dt; if (s.backHold > 0.3) { leaveCover(s); s.backHold = 0; return; } } else s.backHold = 0;
 
-  [s.x, s.z] = resolveCircle(sp.x + sp.tx * s.lateral, sp.z + sp.tz * s.lateral, PLAYER_RADIUS);
+  const back = -COVER.offDist * s.off; // spot normal points at the bunker: step away from it
+  [s.x, s.z] = resolveCircle(sp.x + sp.tx * s.lateral + sp.nx * back, sp.z + sp.tz * s.lateral + sp.nz * back, PLAYER_RADIUS);
 
   // exposure = how far the head is past the edge
   const headU = s.lateral + s.head;

@@ -74,7 +74,8 @@ export class Viewmodel {
   private poseKind: string | null = null; private poseAction: PoseAction = 'rest'; private poseTo: PoseAction | null = null; private poseT = 0;
   private gripPivot = new THREE.Vector3();
   /** Pose to show; with `to` and `t`, blend between two poses (look start -> look out). */
-  setPose(kind: string | null, action: PoseAction, to: PoseAction | null = null, t = 0) { this.poseKind = kind; this.poseAction = action; this.poseTo = to; this.poseT = t; }
+  private poseOff = false;
+  setPose(kind: string | null, action: PoseAction, to: PoseAction | null = null, t = 0, off = false) { this.poseKind = kind; this.poseAction = action; this.poseTo = to; this.poseT = t; this.poseOff = off; }
   /** which hand holds the marker; the switch is animated */
   gunHand: 'R' | 'L' = 'R';
   /** eye-to-bunker distance for the current bunker */
@@ -100,8 +101,8 @@ export class Viewmodel {
 
   private posed(action: PoseAction, to: PoseAction | null): GunPose {
     const get = (a: PoseAction) => {
-      const p = poseFor(this.poses!, this.poseKind, a);
-      if (!HAND_ON_BUNKER.includes(a)) return p;
+      const p = poseFor(this.poses!, this.poseKind, a, this.poseOff);
+      if (this.poseOff || !HAND_ON_BUNKER.includes(a)) return p;
       // hands on the bunker: move with the bunker as the head leans in
       const dz = faceShift(this.faceDist);
       return { ...p, pos: [p.pos[0], p.pos[1], p.pos[2] + dz] as [number, number, number], hand: p.hand && { ...p.hand, pos: [p.hand.pos[0], p.hand.pos[1], p.hand.pos[2] + dz] as [number, number, number] } };
@@ -157,8 +158,10 @@ export class Viewmodel {
       const p = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(p, q, new THREE.Vector3());
       return { ...f, pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w], on: true };
     };
-    rig.free.R = { anchor: asAnchor(R, this.cur.fR), w: 1 };
-    rig.free.L = { anchor: asAnchor(L, this.cur.fL), w: 1 };
+    // left-handed: each hand copies the other hand's finger shape, mirrored joint by joint
+    const lefty = this.handT > 0.5;
+    rig.free.R = { anchor: asAnchor(R, this.cur.fR), w: 1, mirrorFrom: lefty ? 'L' : undefined };
+    rig.free.L = { anchor: asAnchor(L, this.cur.fL), w: 1, mirrorFrom: lefty ? 'R' : undefined };
   }
 
   private lastDt = 1 / 60;

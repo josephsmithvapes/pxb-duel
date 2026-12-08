@@ -277,7 +277,7 @@ function frame(now: number) {
   const [ex, ey, ez] = eyePosition(player);
   // tucked: lean the head in toward the bunker face (distance set per bunker in the editor)
   const kindNow = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;
-  const wantIn = kindNow ? Math.max(0, FACE_GAP - faceDist(coverCfg, kindNow)) * (1 - Math.min(1, player.rise * 1.5)) : 0;
+  const wantIn = kindNow ? Math.max(0, FACE_GAP - faceDist(coverCfg, kindNow)) * (1 - Math.min(1, player.rise * 1.5)) * (1 - player.off) : 0;
   leanIn += (wantIn - leanIn) * Math.min(1, dt * 10);
   const nIn = player.spot ? [player.spot.nx, player.spot.nz] : [0, 0];
   camera.position.set(ex + nIn[0] * leanIn, ey, ez + nIn[1] * leanIn);
@@ -298,10 +298,10 @@ function frame(now: number) {
       // quick look: blend look start -> look out as the head comes out
       const S = player.lookCam > 0 ? 'R' : 'L';
       const f = Math.min(1, Math.abs(player.head) / 0.34);
-      vm.setPose(kind, `look${S}in` as const, `look${S}out` as const, f);
+      vm.setPose(kind, `look${S}in` as const, `look${S}out` as const, f, player.off > 0.5);
     } else {
       const action = player.mode !== 'cover' ? 'rest' : player.rise > 0.5 ? 'top' : player.peekSide > 0 ? 'peekR' : player.peekSide < 0 ? 'peekL' : 'tuck';
-      vm.setPose(kind, action);
+      vm.setPose(kind, action, null, 0, player.off > 0.5);
     }
     vm.faceDist = faceDist(coverCfg, kind);
   }
@@ -309,10 +309,10 @@ function frame(now: number) {
   vm.solveHands();
   const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.looking ? 'LOOK' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', (c.dataset.s === 'PEEK' || c.dataset.s === 'COVER') && c.dataset.s === state && player.switchT > 0); }
-  const hint = player.mode === 'cover' ? (player.switchT > 0 ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'TAP ◀ ▶ LOOK · HOLD ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'TAP A / D LOOK · HOLD A / D PEEK · W TOP · HOLD S LEAVE') : '') : '';
+  const hint = player.mode === 'cover' ? (player.switchT > 0 ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'TAP ◀ ▶ LOOK · HOLD ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'TAP A / D LOOK · HOLD A / D PEEK · W TOP · C ' + (player.playOff ? 'IN' : 'OFF') + ' · HOLD S LEAVE') : '') : '';
   coverHint.textContent = hint; coverHint.classList.toggle('on', !!hint);
   drawGauge();
-  stanceTxt.textContent = player.stance === 'kneel' ? 'STAND' : 'KNEEL';
+  stanceTxt.textContent = player.mode === 'cover' ? (player.playOff ? 'PLAY IN' : 'PLAY OFF') : player.stance === 'kneel' ? 'STAND' : 'KNEEL';
   // crosshair opens up with spread
   const gap = 4 + spreadDeg() * 5;
   crossParts.l.style.left = -gap - 6 + 'px'; crossParts.r.style.left = gap + 'px';
