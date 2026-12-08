@@ -4,6 +4,7 @@ import '@fontsource/barlow-condensed/700.css';
 import '@fontsource/barlow-condensed/800.css';
 import '@fontsource/barlow/500.css';
 import * as THREE from 'three';
+import { loadKit, saveKit, otherTeam, TEAMS, DESIGNS, type TeamId, type DesignId } from './kits';
 import { buildWorld, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
 import { Paint, BALL, MuzzlePuffs, solveLaunch } from './paint';
@@ -27,6 +28,7 @@ const ARENA_KEY = 'pxb.arena';
 let arena: ArenaId = 'warehouse';
 try { const a = localStorage.getItem(ARENA_KEY); if (a && a in ARENAS) arena = a as ArenaId; } catch { /* storage unavailable */ }
 const world = buildWorld(renderer, arena);
+let kit = loadKit();
 const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 200);
 world.scene.add(camera);
 const vm = new Viewmodel(FOV, 1);
@@ -38,6 +40,7 @@ const paint = new Paint(world.scene, [...world.solids, world.ground]);
 paint.weather(world.solids, world.ground); // old dried paint so the field looks played on
 // practice bot tucks behind the far temple nearest the middle
 const bot = new PeekBot(world.scene, -2.56, -10.1);
+bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100 };
 paint.targets.push(bot);
 const sfx = new Sfx();
 const puffs = new MuzzlePuffs(world.scene);
@@ -180,6 +183,30 @@ function buildTunePanel() {
     arow.append(b);
   }
   panel.append(h, arow);
+  // team kit: you pick yours; the practice bot wears the other team
+  const kh = document.createElement('h2'); kh.textContent = 'KIT'; kh.style.marginTop = '14px';
+  const trow = document.createElement('div'); trow.className = 'row';
+  const drow = document.createElement('div'); drow.className = 'row';
+  const nl = document.createElement('label'); const nn = document.createElement('span'); nn.textContent = 'NUMBER';
+  const ni = document.createElement('input'); ni.type = 'number'; ni.min = '0'; ni.max = '99'; ni.value = String(kit.number); ni.style.width = '64px';
+  nl.append(nn, ni);
+  const refresh = () => {
+    saveKit(kit);
+    bot.setKit({ team: otherTeam(kit.team), design: bot.kit.design, number: (kit.number + 11) % 100 });
+    trow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.team ? 'primary' : ''));
+    drow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.design ? 'primary' : ''));
+  };
+  for (const id of Object.keys(TEAMS) as TeamId[]) {
+    const b = document.createElement('button'); b.textContent = TEAMS[id].label; b.dataset.v = id;
+    b.addEventListener('click', () => { kit = { ...kit, team: id }; refresh(); }); trow.append(b);
+  }
+  for (const id of Object.keys(DESIGNS) as DesignId[]) {
+    const b = document.createElement('button'); b.textContent = DESIGNS[id].label; b.dataset.v = id;
+    b.addEventListener('click', () => { kit = { ...kit, design: id }; refresh(); }); drow.append(b);
+  }
+  ni.addEventListener('change', () => { kit = { ...kit, number: Math.max(0, Math.min(99, parseInt(ni.value) || 0)) }; refresh(); });
+  panel.append(kh, trow, drow, nl);
+  refresh();
 }
 
 // --- firing ---

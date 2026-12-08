@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { segmentCapsule, type HitTarget } from './paint';
 import { BUNKERS } from '../shared/field';
+import { applyKit, DESIGNS, type Kit, type DesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
@@ -114,11 +115,15 @@ export class PeekBot implements HitTarget {
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
       this.char = new BotBody(c, m.scene);
+      applyKit(c.scene, this.kit);
       for (const o of [this.body, mask, hopper]) o.visible = false;
       this.group.add(this.char.root);
     }).catch((e) => console.warn('bot character failed to load', e));
   }
   private char: BotBody | null = null;
+  /** what she wears: the other team's kit (set by the game) */
+  kit: Kit = { team: 'blue', design: 'chevron', number: 23 };
+  setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
 
   update(dt: number, faceX: number, faceZ: number) {
@@ -137,7 +142,12 @@ export class PeekBot implements HitTarget {
     if (this.char) {
       if (this.dead > 0) {
         this.dead -= dt;
-        if (this.dead <= 0) { this.offset = 0; this.target = 0; this.out = false; this.timer = 1; }
+        if (this.dead <= 0) {
+          this.offset = 0; this.target = 0; this.out = false; this.timer = 1;
+          // back in with the next design in her team's set
+          const ds = Object.keys(DESIGNS) as DesignId[];
+          this.setKit({ ...this.kit, design: ds[(ds.indexOf(this.kit.design) + 1) % ds.length] });
+        }
       } else {
         // strafe out / back, aim while out, rifle idle while tucked
         const moving = Math.abs(this.target - this.offset) > 0.03;

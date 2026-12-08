@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { applyKit, loadKit, TEAMS, DESIGNS, type Kit, type TeamId, type DesignId } from '../client/kits';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -20,7 +21,14 @@ addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); ca
 let mixer: THREE.AnimationMixer | null = null; let current: THREE.AnimationAction | null = null;
 const info = document.getElementById('info')!, list = document.getElementById('list')!;
 new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/player_f.glb', (g) => {
+  // scale to real height and dress in your kit
+  const h0 = new THREE.Box3().setFromObject(g.scene).getSize(new THREE.Vector3()).y || 1; g.scene.scale.setScalar(1.72 / h0);
   scene.add(g.scene);
+  let kit: Kit = loadKit(); applyKit(g.scene, kit);
+  const kh = document.createElement('div'); kh.className = 'grp'; kh.textContent = 'KIT'; list.append(kh);
+  for (const t of Object.keys(TEAMS) as TeamId[]) { const b = document.createElement('button'); b.textContent = TEAMS[t].label; b.onclick = () => { kit = { ...kit, team: t }; applyKit(g.scene, kit); }; list.append(b); }
+  for (const d of Object.keys(DESIGNS) as DesignId[]) { const b = document.createElement('button'); b.textContent = DESIGNS[d].label; b.onclick = () => { kit = { ...kit, design: d }; applyKit(g.scene, kit); }; list.append(b); }
+  (window as unknown as { __kit: unknown }).__kit = (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); };
   const box = new THREE.Box3().setFromObject(g.scene); info.textContent = `height ${box.getSize(new THREE.Vector3()).y.toFixed(2)} m · ${g.animations.length} clips`;
   mixer = new THREE.AnimationMixer(g.scene);
   const groups: Record<string, THREE.AnimationClip[]> = { 'RIFLE PACK': [], 'CUSTOM (MESHY)': [] };
@@ -33,7 +41,7 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/player_f.glb', (
       if (c.name === 'idle_aiming') play(c, b);
     }
   }
-  (window as unknown as { __an: unknown }).__an = { play: (n: string) => { const c = g.animations.find((x) => x.name === n); if (c) play(c, null); }, clips: g.animations.map((c) => c.name), mixer };
+  (window as unknown as { __an: unknown }).__an = { play: (n: string) => { const c = g.animations.find((x) => x.name === n); if (c) play(c, null); }, clips: g.animations.map((c) => c.name), mixer, camera, orbit };
 });
 function play(c: THREE.AnimationClip, b: HTMLButtonElement | null) {
   if (!mixer) return;
