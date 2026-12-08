@@ -57,7 +57,7 @@ class Spring {
 }
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
-export const BOT_GRIP_KEY = 'pxb.botgrip.v1', BOT_MOVES_KEY = 'pxb.botmoves.v1';
+export const BOT_GRIP_KEY = 'pxb.botgrip.v2', BOT_MOVES_KEY = 'pxb.botmoves.v1';
 export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
@@ -72,7 +72,7 @@ export function loadBotMoves(): BotMoves {
   try { const s = localStorage.getItem(BOT_MOVES_KEY); if (s) Object.assign(d, JSON.parse(s)); } catch { /* storage unavailable */ }
   return d;
 }
-export interface BotGrip { pos: number[]; quat: number[]; left?: { pos: number[]; quat: number[]; on: boolean; w: number }; curlR?: number; curlL?: number }
+export interface BotGrip { pos: number[]; quat: number[]; right?: { pos: number[]; quat: number[] }; left?: { pos: number[]; quat: number[] }; ik?: { on: boolean; w: number }; curlR?: number; curlL?: number }
 export function loadBotGrip(): BotGrip | null {
   try { const s = localStorage.getItem(BOT_GRIP_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
 }
@@ -103,30 +103,35 @@ export class BotBody {
     this.spine = B(char, 'Spine1');
     this.spines = ['Spine', 'Spine1', 'Spine2', 'Neck'].map((n) => B(char, n)).filter(Boolean);
 
-    // marker in the right hand: grip at the palm, barrel toward the left hand, measured in the aiming pose
-    const rh = B(char, 'RightHand'), lh = B(char, 'LeftHand'), rf = B(char, 'RightHandMiddle1');
+    // marker anchored to her chest, both hands reaching onto its grips (set up in the aiming pose)
+    const rh = B(char, 'RightHand'), rf = B(char, 'RightHandMiddle1'), chest = B(char, 'Spine2');
     this.play('idle_aiming', 0); this.mixer.update(0.01); this.root.updateMatrixWorld(true);
     const gun = new THREE.Group(); marker.rotation.y = -Math.PI / 2; gun.add(marker); // barrel along +Z
     marker.updateMatrixWorld(true);
-    // grip just under the trigger, measured on the marker model (its marker node gets pruned by the optimizer)
-    const g = marker.getObjectByName('Grip');
-    const grip = (g ? g.position.clone() : new THREE.Vector3(-0.17, 0.08, 0.0)).applyMatrix4(marker.matrix);
-    const R = rh.getWorldPosition(new THREE.Vector3()), L = lh.getWorldPosition(new THREE.Vector3()), F = rf.getWorldPosition(new THREE.Vector3());
+    // the marker's two grips, measured on the model (x along the barrel, y up): pistol grip and front grip
+    this.gripPts = { R: new THREE.Vector3(-0.225, 0.05, 0).applyMatrix4(marker.matrix), L: new THREE.Vector3(-0.07, 0.045, 0).applyMatrix4(marker.matrix) };
+    const R = rh.getWorldPosition(new THREE.Vector3()), F = rf.getWorldPosition(new THREE.Vector3());
     const palm = R.clone().lerp(F, 0.6);
-    // barrel straight ahead of her (her facing), not toward the left hand, which clips place all over
-    void L; const fwd = new THREE.Vector3(0, 0, 1).transformDirection(this.root.matrixWorld).normalize();
+    const fwd = new THREE.Vector3(0, 0, 1).transformDirection(this.root.matrixWorld).normalize();
     const up = new THREE.Vector3(0, 1, 0); const right = new THREE.Vector3().crossVectors(up, fwd).normalize(); up.crossVectors(fwd, right);
     const q = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, fwd));
-    const world = new THREE.Matrix4().compose(palm.clone().sub(grip.clone().add(new THREE.Vector3(0, -0.05, 0)).applyQuaternion(q)), q, new THREE.Vector3(1, 1, 1));
-    // into the hand bone's space (undo the character scale so the marker stays real size)
-    const local = rh.matrixWorld.clone().invert().multiply(world);
-    local.decompose(gun.position, gun.quaternion, gun.scale);
-    rh.add(gun);
+    const world = new THREE.Matrix4().compose(palm.clone().sub(this.gripPts.R.clone().applyQuaternion(q)), q, new THREE.Vector3(1, 1, 1));
+    // into chest space (undo the character scale so the marker stays real size)
+    chest.matrixWorld.clone().invert().multiply(world).decompose(gun.position, gun.quaternion, gun.scale);
+    chest.add(gun);
     this.gun = gun; this.autoGrip = { pos: gun.position.clone(), quat: gun.quaternion.clone() };
-    // left-hand target on the marker: under the barrel, ahead of the grip (gun space; barrel runs +Z)
-    this.leftTarget = new THREE.Object3D(); this.leftTarget.name = 'LeftHandTarget';
-    this.leftTarget.position.set(0, -0.04, 0.2); gun.add(this.leftTarget);
     for (const n of ['LeftArm', 'LeftForeArm', 'LeftHand', 'RightArm', 'RightForeArm', 'RightHand']) this.arm[n] = B(char, n);
+    // hand targets live on the marker
+    this.gun.updateMatrixWorld(true);
+    const gq = gun.getWorldQuaternion(new THREE.Quaternion()).invert();
+    for (const sd of ['R', 'L'] as const) {
+      const t = new THREE.Object3D(); t.name = sd === 'R' ? 'RightHandTarget' : 'LeftHandTarget';
+      t.position.copy(this.gripPts[sd]);
+      t.quaternion.copy(gq.clone().multiply(this.arm[sd === 'R' ? 'RightHand' : 'LeftHand'].getWorldQuaternion(new THREE.Quaternion())));
+      gun.add(t); this.targets[sd] = t;
+    }
+    this.leftTarget = this.targets.L;
+    this.autoTargets = { R: { pos: this.targets.R.position.clone(), quat: this.targets.R.quaternion.clone() }, L: { pos: this.targets.L.position.clone(), quat: this.targets.L.quaternion.clone() } };
     char.traverse((o) => {
       const bn = o as THREE.Bone;
       if (bn.isBone && /^spr_/.test(bn.name) && !/_tip$/.test(bn.name)) {
@@ -134,18 +139,21 @@ export class BotBody {
       }
       if (bn.isBone && /Hand(Thumb|Index|Middle|Ring|Pinky)[123]$/.test(bn.name)) (/LeftHand/.test(bn.name) ? this.fingersL : this.fingersR).push(bn);
     });
-    // her hand pose at rest, to set the left hand's default angle on the target
-    this.root.updateMatrixWorld(true);
-    this.leftTarget.quaternion.copy(gun.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(this.arm.LeftHand.getWorldQuaternion(new THREE.Quaternion())));
     this.applyGrip(loadBotGrip());
     this.play('idle', 0);
   }
 
   gun!: THREE.Object3D;
   leftTarget!: THREE.Object3D;
-  /** left hand reaches its target on the marker; weight blends with the clip */
+  /** hand targets on the marker (gun space) */
+  targets = {} as Record<'R' | 'L', THREE.Object3D>;
+  gripPts!: Record<'R' | 'L', THREE.Vector3>;
+  autoTargets!: Record<'R' | 'L', { pos: THREE.Vector3; quat: THREE.Quaternion }>;
+  /** both hands reach their targets; weight blends with the clip's own arms */
   leftIK = { on: true, w: 1 };
-  curl = { R: 0, L: 0 };
+  curl = { R: 0.55, L: 0.55 };
+  /** put both hand targets back on the marker's grips (keeps their angles) */
+  snapToGrips() { for (const sd of ['R', 'L'] as const) this.targets[sd].position.copy(this.gripPts[sd]); }
   /** fabric spring feel: baggy by default */
   fabric = { stiff: 0.07, damp: 0.12, grav: 3 };
   private arm: Record<string, THREE.Bone> = {};
@@ -154,11 +162,14 @@ export class BotBody {
   applyGrip(g: BotGrip | null) {
     if (!g) return;
     this.gun.position.fromArray(g.pos); this.gun.quaternion.fromArray(g.quat);
-    if (g.left) { this.leftTarget.position.fromArray(g.left.pos); this.leftTarget.quaternion.fromArray(g.left.quat); this.leftIK = { on: g.left.on, w: g.left.w }; }
-    this.curl = { R: g.curlR ?? 0, L: g.curlL ?? 0 };
+    if (g.right) { this.targets.R.position.fromArray(g.right.pos); this.targets.R.quaternion.fromArray(g.right.quat); }
+    if (g.left) { this.targets.L.position.fromArray(g.left.pos); this.targets.L.quaternion.fromArray(g.left.quat); }
+    if (g.ik) this.leftIK = { ...g.ik };
+    this.curl = { R: g.curlR ?? 0.55, L: g.curlL ?? 0.55 };
   }
   gripData(): BotGrip {
-    return { pos: this.gun.position.toArray(), quat: this.gun.quaternion.toArray(), left: { pos: this.leftTarget.position.toArray(), quat: this.leftTarget.quaternion.toArray(), on: this.leftIK.on, w: this.leftIK.w }, curlR: this.curl.R, curlL: this.curl.L };
+    const t = (o: THREE.Object3D) => ({ pos: o.position.toArray(), quat: o.quaternion.toArray() });
+    return { pos: this.gun.position.toArray(), quat: this.gun.quaternion.toArray(), right: t(this.targets.R), left: t(this.targets.L), ik: { ...this.leftIK }, curlR: this.curl.R, curlL: this.curl.L };
   }
   /** the grip worked out from her hands, for resetting */
   autoGrip!: { pos: THREE.Vector3; quat: THREE.Quaternion };
@@ -190,16 +201,18 @@ export class BotBody {
       });
     }
     this.root.updateMatrixWorld(true);
-    // left hand onto the marker
+    // both hands onto the marker
     if (this.leftIK.on && this.leftIK.w > 0) {
-      const a = this.arm, t = this.leftTarget.getWorldPosition(new THREE.Vector3());
-      const side = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld);
-      const pole = a.LeftForeArm.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, -0.3, 0)).addScaledVector(side, 0.25);
-      reach(a.LeftArm, a.LeftForeArm, a.LeftHand, t, pole, this.leftIK.w);
-      const want = this.leftTarget.getWorldQuaternion(new THREE.Quaternion());
-      const cur = a.LeftHand.getWorldQuaternion(new THREE.Quaternion()).slerp(want, this.leftIK.w);
-      a.LeftHand.quaternion.copy(a.LeftHand.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(cur));
-      a.LeftHand.updateMatrixWorld(true);
+      const a = this.arm, w = this.leftIK.w;
+      const side = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld); // her left
+      for (const sd of ['R', 'L'] as const) {
+        const S = sd === 'R' ? 'Right' : 'Left', tgt = this.targets[sd];
+        const pole = a[S + 'ForeArm'].getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, -0.35, 0)).addScaledVector(side, sd === 'R' ? -0.25 : 0.25);
+        reach(a[S + 'Arm'], a[S + 'ForeArm'], a[S + 'Hand'], tgt.getWorldPosition(new THREE.Vector3()), pole, w);
+        const cur = a[S + 'Hand'].getWorldQuaternion(new THREE.Quaternion()).slerp(tgt.getWorldQuaternion(new THREE.Quaternion()), w);
+        a[S + 'Hand'].quaternion.copy(a[S + 'Hand'].parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(cur));
+        a[S + 'Hand'].updateMatrixWorld(true);
+      }
     }
     // wrap the fingers round the grips
     const curlE = new THREE.Euler();
