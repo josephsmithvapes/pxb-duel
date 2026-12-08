@@ -17,6 +17,9 @@ npm run dev      # open the printed Network URL on your phone (same Wi-Fi)
 - **Keyboard:** WASD move / peek · mouse look · Space mount · Shift sprint · C kneel/slide · click or F fire · R reset
 - **Controller:** left stick move / peek · R2 fire · A mount · L3 sprint · B kneel/slide
 
+## Hand anchors
+Open `anchors.html` (link: `/pxb-duel/anchors.html`). The hands are locked to anchor points on the marker and the arms reach them with IK, so every animation moves the marker and the hands stay on the grips. Drag or rotate each anchor, adjust grip / trigger finger / thumb curl, then **Save for game** — the game on the same device uses them. **Download** gives `anchors.json` to bake in as the default.
+
 ## Viewmodel tuning
 Tap ⚙ in game to move/rotate/scale the arms and marker. Values save on the device; "Copy values" gives the numbers to bake in.
 

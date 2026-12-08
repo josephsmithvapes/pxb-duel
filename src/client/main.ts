@@ -266,6 +266,7 @@ function frame(now: number) {
   puffs.update(dt);
   bot.update(dt, player.x, player.z);
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
+  vm.solveHands();
   const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', c.dataset.s === 'PEEK' && state === 'PEEK' && !player.canFire); }
   const hint = player.mode === 'cover' ? (!player.canFire ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'STICK ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'A / D PEEK · W TOP · HOLD S LEAVE') : '') : '';

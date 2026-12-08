@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { HandRig, loadSavedAnchors, type Anchors } from './handrig';
 
 export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number }
 export const DEFAULT_TUNE: VMTune = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, scale: 1 };
@@ -17,6 +18,10 @@ export class Viewmodel {
   private mixer?: THREE.AnimationMixer;
   tune: VMTune = { ...DEFAULT_TUNE };
   loaded = false;
+  rig?: HandRig;
+  private gltfRoot?: THREE.Object3D;
+  /** anchors from the editor (or bundled file); null = defaults from the hold pose */
+  pendingAnchors: Anchors | null = loadSavedAnchors();
   private swayX = 0; private swayY = 0; private bobT = 0;
   private sprintBlend = 0;
   private tuck = 0; private sw = 0; private peek = 0;
@@ -34,7 +39,7 @@ export class Viewmodel {
     const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
     const gltf = await loader.loadAsync(url);
     gltf.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.frustumCulled = false; } });
-    this.inner.add(gltf.scene);
+    this.inner.add(gltf.scene); this.gltfRoot = gltf.scene;
     if (gltf.animations.length) {
       this.mixer = new THREE.AnimationMixer(gltf.scene);
       const clip = gltf.animations.find((a) => a.name === 'hold_two_hand') ?? gltf.animations[0];
@@ -62,6 +67,10 @@ export class Viewmodel {
     this.measured = true;
   }
 
+  private afterPose = false;
+  /** Run after the motion transforms are set: arms reach their anchors. */
+  solveHands() { if (this.rig && this.afterPose) { this.camera.updateMatrixWorld(true); this.rig.solve(); } }
+
   fired() { /* markers barely move when they fire: no recoil kick, the puff at the muzzle sells the shot */ }
 
   /** Barrel tip in eye space (camera-relative), from the actual marker model. */
@@ -73,7 +82,12 @@ export class Viewmodel {
 
   update(dt: number, lookDX: number, lookDY: number, speed: number, sprinting: boolean, lean: number, sliding: boolean, tucked = 0, switching = false, peekSide = 0) {
     this.mixer?.update(dt);
-    if (this.barrel && !this.measured && this.mixer) this.measure();
+    if (this.barrel && !this.measured && this.mixer) {
+      this.measure();
+      // hold pose applied: switch to hands-on-anchors and stop the baked clip
+      try { this.rig = new HandRig(this.gltfRoot!); this.rig.setAnchors(this.pendingAnchors); this.mixer = undefined; } // drop the clip without stop(): stop() would snap bones back to the T-pose
+      catch (e) { console.warn('hand rig unavailable, keeping baked pose', e); }
+    }
     const t = this.tune;
     this.pivot.position.set(t.x, t.y, t.z);
     this.pivot.rotation.set(THREE.MathUtils.degToRad(t.rx), THREE.MathUtils.degToRad(t.ry), THREE.MathUtils.degToRad(t.rz));
@@ -100,6 +114,7 @@ export class Viewmodel {
       this.tuck * 0.05 + (pr + pl) * 0.04,
     );
     this.cant.rotation.z = pr * 0.42 - pl * 0.42;
+    this.afterPose = true;
     m.rotation.set(
       -this.sprintBlend * 0.35 + this.tuck * 0.25,
       this.swayX * 0.6 + this.sprintBlend * 0.5,

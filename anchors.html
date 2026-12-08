@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>PXB Duel — Hand Anchors</title>
+<style>
+  :root { --ink: #0f1923; --bone: #ece8e1; --dim: #ece8e199; --red: #ff4655; --ally: #3fe0c5; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1a2430; color: var(--bone); font-family: 'Barlow Condensed', system-ui, sans-serif; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+  #panel { position: fixed; top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); width: 280px; max-height: calc(100vh - 20px); overflow: auto; background: #0f1923f0; border-top: 3px solid var(--red); padding: 12px 14px 14px;
+    clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px)); }
+  h1 { margin: 0; font-size: 22px; letter-spacing: .12em; font-weight: 800; }
+  .hint { font-family: 'Barlow', system-ui, sans-serif; font-size: 11px; color: var(--dim); margin: 2px 0 10px; line-height: 1.35; }
+  .seg { display: flex; gap: 4px; margin: 6px 0 10px; }
+  .seg button, .btns button { flex: 1; padding: 8px 0; font: 700 12px 'Barlow Condensed', system-ui; letter-spacing: .14em; border: 1px solid #ece8e155; background: transparent; color: var(--bone); }
+  .seg button.on { background: var(--bone); color: var(--ink); border-color: var(--bone); }
+  .seg button.R.on { background: var(--red); border-color: var(--red); color: #fff; }
+  .seg button.L.on { background: var(--ally); border-color: var(--ally); color: var(--ink); }
+  label { display: grid; grid-template-columns: 1fr 44px; gap: 0 8px; align-items: center; margin: 8px 0; font-size: 12px; font-weight: 700; letter-spacing: .12em; }
+  label input[type=range] { grid-column: 1 / 3; width: 100%; accent-color: var(--red); }
+  label .v { text-align: right; font-family: 'Barlow', system-ui; font-size: 11px; color: var(--dim); }
+  .row { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 700; letter-spacing: .12em; margin: 8px 0; }
+  .btns { display: flex; gap: 6px; margin-top: 8px; }
+  .btns button.primary { background: var(--red); border-color: var(--red); color: #fff; }
+  h2 { font-size: 13px; letter-spacing: .2em; margin: 14px 0 2px; color: var(--dim); font-weight: 700; }
+  #status { font-family: 'Barlow', system-ui; font-size: 11px; color: var(--ally); min-height: 14px; margin-top: 6px; }
+  a { color: var(--ally); }
+  @media (max-width: 700px) { #panel { width: 230px; padding: 10px; } }
+</style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="panel">
+    <h1>HAND ANCHORS</h1>
+    <div class="hint">Pick a hand, then drag the gizmo on the marker. The arm follows. Saved anchors are used by the game on this device.</div>
+    <div class="seg" id="sideSeg"><button class="R on" data-side="R">RIGHT HAND</button><button class="L" data-side="L">LEFT HAND</button></div>
+    <div class="seg" id="modeSeg"><button class="on" data-mode="translate">MOVE</button><button data-mode="rotate">ROTATE</button></div>
+    <div class="seg" id="viewSeg"><button class="on" data-view="orbit">ORBIT</button><button data-view="fp">FIRST PERSON</button></div>
+    <div class="row"><span>HAND ON GRIP</span><input type="checkbox" id="on" checked /></div>
+    <label><span>GRIP CURL</span><span class="v" id="curlV">0</span><input type="range" id="curl" min="-40" max="60" step="1" value="0" /></label>
+    <label><span>INDEX / TRIGGER</span><span class="v" id="indexV">0</span><input type="range" id="index" min="-40" max="70" step="1" value="0" /></label>
+    <label><span>THUMB</span><span class="v" id="thumbV">0</span><input type="range" id="thumb" min="-40" max="60" step="1" value="0" /></label>
+    <div class="btns"><button id="flip">FLIP CURL DIR</button><button id="resetHand">RESET HAND</button></div>
+    <h2>SAVE</h2>
+    <div class="btns"><button class="primary" id="save">SAVE FOR GAME</button><button id="resetAll">RESET ALL</button></div>
+    <div class="btns"><button id="copy">COPY JSON</button><button id="download">DOWNLOAD</button></div>
+    <div id="status"></div>
+    <div class="hint" style="margin-top:10px">Then open <a href="./">the game</a> — it picks up the saved anchors.</div>
+  </div>
+  <script type="module" src="/src/editor/main.ts"></script>
+</body>
+</html>

@@ -1,0 +1,165 @@
+// Hands anchored to the marker.
+//
+// The marker is taken off the right-hand bone and becomes the thing that moves. Each hand
+// has an anchor on the marker (position + rotation of the wrist, in marker space) and the
+// arms reach it with two-bone IK every frame. Animations then only move the marker or the
+// anchors, and the hands stay exactly on the grips.
+import * as THREE from 'three';
+
+export type Side = 'R' | 'L';
+export interface Anchor {
+  pos: [number, number, number];
+  quat: [number, number, number, number];
+  curl: number; // degrees added to the three fingers that wrap the grip
+  index: number; // degrees added to the index finger (trigger finger on the right)
+  thumb: number; // degrees added to the thumb
+  on: boolean; // false = hand lets go (e.g. left hand during a pod swap)
+  sign?: number; // which way 'curl' bends the fingers on this rig (+1 / -1)
+}
+export type Anchors = Record<Side, Anchor>;
+
+export const ANCHOR_KEY = 'pxb.anchors.v1';
+
+export function loadSavedAnchors(): Anchors | null {
+  try { const s = localStorage.getItem(ANCHOR_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
+}
+export function saveAnchors(a: Anchors) { try { localStorage.setItem(ANCHOR_KEY, JSON.stringify(a)); } catch { /* storage unavailable */ } }
+
+const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb'] as const;
+
+interface Arm {
+  upper: THREE.Bone; fore: THREE.Bone; hand: THREE.Bone;
+  pole: THREE.Vector3; // elbow hint in the rig root's space
+  fingers: Record<string, THREE.Bone[]>;
+  fingerRest: Map<THREE.Bone, THREE.Quaternion>;
+  restHand: THREE.Quaternion; restFore: THREE.Quaternion; restUpper: THREE.Quaternion;
+}
+
+export class HandRig {
+  gun: THREE.Object3D; // the marker (with hopper); move this to animate
+  root: THREE.Object3D;
+  anchors!: Anchors;
+  defaults!: Anchors;
+  private arms = {} as Record<Side, Arm>;
+  curlSign: Record<Side, number> = { R: -1, L: -1 };
+
+  /** Call after the hold pose has been applied once, so defaults match the current look. */
+  constructor(root: THREE.Object3D) {
+    this.root = root;
+    const find = (suffix: string) => {
+      let hit: THREE.Bone | undefined;
+      root.traverse((o) => { if (!hit && (o as THREE.Bone).isBone && o.name.endsWith(suffix)) hit = o as THREE.Bone; });
+      if (!hit) throw new Error('bone not found: ' + suffix);
+      return hit;
+    };
+    const marker = root.getObjectByName('Marker');
+    if (!marker) throw new Error('Marker node not found');
+    root.updateMatrixWorld(true);
+    // take the marker off the hand bone, keeping where it is
+    this.gun = new THREE.Group(); this.gun.name = 'GunRoot';
+    marker.parent!.updateMatrixWorld(true);
+    const gunWorld = marker.matrixWorld.clone();
+    root.add(this.gun);
+    this.gun.matrix.copy(new THREE.Matrix4().copy(root.matrixWorld).invert().multiply(gunWorld));
+    this.gun.matrix.decompose(this.gun.position, this.gun.quaternion, this.gun.scale);
+    this.gun.updateMatrixWorld(true);
+    this.gun.attach(marker);
+
+    const defaults = {} as Anchors;
+    for (const side of ['R', 'L'] as Side[]) {
+      const pre = side === 'R' ? 'Right' : 'Left';
+      const hand = find(pre + 'Hand'), fore = find(pre + 'ForeArm'), upper = find(pre + 'Arm');
+      const fingers: Record<string, THREE.Bone[]> = {};
+      const fingerRest = new Map<THREE.Bone, THREE.Quaternion>();
+      for (const f of FINGERS) {
+        fingers[f] = [1, 2, 3].map((n) => find(pre + 'Hand' + f + n));
+        for (const b of fingers[f]) fingerRest.set(b, b.quaternion.clone());
+      }
+      // elbow hint: where the elbow is in the hold pose, pushed a little further out
+      const e = fore.getWorldPosition(new THREE.Vector3()), s = upper.getWorldPosition(new THREE.Vector3()), w = hand.getWorldPosition(new THREE.Vector3());
+      const mid = s.clone().add(w).multiplyScalar(0.5);
+      const pole = e.clone().add(e.clone().sub(mid).multiplyScalar(1.5));
+      this.arms[side] = {
+        upper, fore, hand, pole: this.root.worldToLocal(pole), fingers, fingerRest,
+        restHand: hand.quaternion.clone(), restFore: fore.quaternion.clone(), restUpper: upper.quaternion.clone(),
+      };
+      // anchor = the hand's current transform in marker space
+      const rel = new THREE.Matrix4().copy(this.gun.matrixWorld).invert().multiply(hand.matrixWorld);
+      const p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+      rel.decompose(p, q, sc);
+      defaults[side] = { pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w], curl: 0, index: 0, thumb: 0, on: true };
+    }
+    this.defaults = defaults;
+    this.anchors = structuredClone(defaults);
+  }
+
+  setAnchors(a: Anchors | null) { this.anchors = a ? structuredClone(a) : structuredClone(this.defaults); }
+
+  /** Marker-space anchor -> world matrix. */
+  anchorWorld(side: Side, out = new THREE.Matrix4()) {
+    const a = this.anchors[side];
+    out.compose(new THREE.Vector3(...a.pos), new THREE.Quaternion(...a.quat), new THREE.Vector3(1, 1, 1));
+    return out.premultiply(this.gun.matrixWorld);
+  }
+
+  private tmp = { s: new THREE.Vector3(), e: new THREE.Vector3(), w: new THREE.Vector3(), t: new THREE.Vector3(), p: new THREE.Vector3(), q: new THREE.Quaternion(), pq: new THREE.Quaternion(), m: new THREE.Matrix4() };
+
+  private setWorldQuat(bone: THREE.Bone, wq: THREE.Quaternion) {
+    bone.parent!.getWorldQuaternion(this.tmp.pq);
+    bone.quaternion.copy(this.tmp.pq.invert().multiply(wq));
+    bone.updateMatrixWorld(true);
+  }
+
+  /** Rotate `bone` so the direction from `from` to `to` (world) swings onto `target`. */
+  private aim(bone: THREE.Bone, from: THREE.Vector3, to: THREE.Vector3, target: THREE.Vector3) {
+    const u = to.clone().sub(from).normalize(), v = target.clone().sub(from).normalize();
+    const dq = new THREE.Quaternion().setFromUnitVectors(u, v);
+    const wq = bone.getWorldQuaternion(new THREE.Quaternion());
+    this.setWorldQuat(bone, dq.multiply(wq));
+  }
+
+  solve() {
+    this.root.updateMatrixWorld(true);
+    for (const side of ['R', 'L'] as Side[]) {
+      const arm = this.arms[side], a = this.anchors[side];
+      // start each frame from the hold pose so the solve never drifts
+      arm.upper.quaternion.copy(arm.restUpper); arm.fore.quaternion.copy(arm.restFore); arm.hand.quaternion.copy(arm.restHand);
+      arm.upper.updateMatrixWorld(true);
+      if (!a.on) { this.applyFingers(side); continue; }
+
+      const target = this.anchorWorld(side, this.tmp.m);
+      const T = new THREE.Vector3().setFromMatrixPosition(target);
+      const S = arm.upper.getWorldPosition(new THREE.Vector3());
+      const E = arm.fore.getWorldPosition(new THREE.Vector3());
+      const W = arm.hand.getWorldPosition(new THREE.Vector3());
+      const L1 = S.distanceTo(E), L2 = E.distanceTo(W);
+      const toT = T.clone().sub(S);
+      const d = Math.max(Math.abs(L1 - L2) + 1e-3, Math.min(L1 + L2 - 1e-3, toT.length()));
+      const dir = toT.normalize();
+      const pole = this.root.localToWorld(arm.pole.clone()).sub(S);
+      pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+      const along = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
+      const h = Math.sqrt(Math.max(0, L1 * L1 - along * along));
+      const Enew = S.clone().addScaledVector(dir, along).addScaledVector(pole, h);
+      const Tc = S.clone().addScaledVector(dir, d);
+
+      this.aim(arm.upper, S, E, Enew);
+      const E2 = arm.fore.getWorldPosition(new THREE.Vector3()), W2 = arm.hand.getWorldPosition(new THREE.Vector3());
+      this.aim(arm.fore, E2, W2, Tc);
+      // hand takes the anchor's rotation exactly
+      this.setWorldQuat(arm.hand, new THREE.Quaternion().setFromRotationMatrix(target));
+      this.applyFingers(side);
+    }
+  }
+
+  private applyFingers(side: Side) {
+    const arm = this.arms[side], a = this.anchors[side], sgn = a.sign ?? this.curlSign[side];
+    const rot = (b: THREE.Bone, deg: number) => {
+      b.quaternion.copy(arm.fingerRest.get(b)!).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(deg * sgn)));
+    };
+    for (const f of ['Middle', 'Ring', 'Pinky']) arm.fingers[f].forEach((b, k) => rot(b, a.curl * [1, 1.1, 0.8][k]));
+    arm.fingers.Index.forEach((b, k) => rot(b, a.index * [1, 1.1, 0.8][k]));
+    arm.fingers.Thumb.forEach((b, k) => rot(b, a.thumb * [0.6, 1, 1][k]));
+    arm.hand.updateMatrixWorld(true);
+  }
+}
