@@ -6,6 +6,7 @@ export interface MountSpot {
   bunker: number;
   x: number; z: number; // where the body sits, tucked
   tx: number; tz: number; // unit tangent along the cover face
+  nx: number; nz: number; // unit normal pointing from the body into the bunker
   uMin: number; uMax: number; // lateral range (along tangent) before the body clears each edge
   eye: number; // tucked eye height
   topEye: number; // eye height when rising over the top (0 = no top slot)
@@ -34,7 +35,7 @@ export function mountSpot(i: number, px: number, pz: number, oppX: number, oppZ:
   const { eye, topEye } = heights(b);
   if (b.shape === 'cyl') {
     const r = b.hx + gap;
-    return { bunker: i, x: b.x - ox * r, z: b.z - oz * r, tx: -oz, tz: ox, uMin: -b.hx, uMax: b.hx, eye, topEye };
+    return { bunker: i, x: b.x - ox * r, z: b.z - oz * r, tx: -oz, tz: ox, nx: ox, nz: oz, uMin: -b.hx, uMax: b.hx, eye, topEye };
   }
   // box: pick the face whose outward normal points most away from the opponent
   const faces = [
@@ -51,9 +52,12 @@ export function mountSpot(i: number, px: number, pz: number, oppX: number, oppZ:
   return {
     bunker: i,
     x: b.x + f.nx * (f.d + gap) + tx * uc, z: b.z + f.nz * (f.d + gap) + tz * uc,
-    tx, tz, uMin: -f.half - uc, uMax: f.half - uc, eye, topEye,
+    tx, tz, nx: -f.nx, nz: -f.nz, uMin: -f.half - uc, uMax: f.half - uc, eye, topEye,
   };
 }
+
+/** body centre to cover face (collision); the camera can lean in closer, see eyeToFace */
+export const FACE_GAP = PLAYER_RADIUS + 0.06;
 
 export const COVER = {
   peekMin: -0.14,

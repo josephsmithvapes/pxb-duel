@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { HandRig, loadSavedAnchors, blendAnchor, type Anchors, type Anchor } from './handrig';
-import { defaultPoses, loadSavedPoses, poseFor, blendPose, mirrorAction, type GunPoses, type GunPose, type PoseAction } from './gunposes';
+import { defaultPoses, loadSavedPoses, poseFor, blendPose, mirrorAction, faceShift, DEFAULT_FACE_DIST, HAND_ON_BUNKER, type GunPoses, type GunPose, type PoseAction } from './gunposes';
 
 export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number; tilt: number }
 export const DEFAULT_TUNE: VMTune = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, scale: 1, tilt: 0 };
@@ -77,6 +77,8 @@ export class Viewmodel {
   setPose(kind: string | null, action: PoseAction, to: PoseAction | null = null, t = 0) { this.poseKind = kind; this.poseAction = action; this.poseTo = to; this.poseT = t; }
   /** which hand holds the marker; the switch is animated */
   gunHand: 'R' | 'L' = 'R';
+  /** eye-to-bunker distance for the current bunker */
+  faceDist = DEFAULT_FACE_DIST;
   private handT = 0; // 0 = right-handed, 1 = left-handed
   private gunLat = new THREE.Matrix4(); // reflection across the marker's own symmetry plane
   private cur: { gun: THREE.Matrix4; R: THREE.Matrix4; L: THREE.Matrix4; fR: Anchor; fL: Anchor } | null = null;
@@ -97,8 +99,15 @@ export class Viewmodel {
   }
 
   private posed(action: PoseAction, to: PoseAction | null): GunPose {
-    const p = poseFor(this.poses!, this.poseKind, action);
-    return to ? blendPose(p, poseFor(this.poses!, this.poseKind, to), this.poseT, blendAnchor) : p;
+    const get = (a: PoseAction) => {
+      const p = poseFor(this.poses!, this.poseKind, a);
+      if (!HAND_ON_BUNKER.includes(a)) return p;
+      // hands on the bunker: move with the bunker as the head leans in
+      const dz = faceShift(this.faceDist);
+      return { ...p, pos: [p.pos[0], p.pos[1], p.pos[2] + dz] as [number, number, number], hand: p.hand && { ...p.hand, pos: [p.hand.pos[0], p.hand.pos[1], p.hand.pos[2] + dz] as [number, number, number] } };
+    };
+    const p = get(action);
+    return to ? blendPose(p, get(to), this.poseT, blendAnchor) : p;
   }
 
   /** World (root-space) targets for the marker and both hands, right-handed. */

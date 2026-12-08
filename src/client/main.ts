@@ -11,7 +11,8 @@ import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
 import { BUNKERS } from '../shared/field';
-import { mountSpot } from '../shared/cover';
+import { mountSpot, FACE_GAP } from '../shared/cover';
+import { loadCoverCfg, faceDist } from './gunposes';
 import { Sfx } from './sfx';
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
@@ -249,6 +250,8 @@ function showTarget() {
 }
 
 // --- main loop: fixed 60 Hz simulation, render every frame ---
+const coverCfg = loadCoverCfg();
+let leanIn = 0;
 const STEP = 1 / 60;
 let acc = 0, last = performance.now(), fpsT = 0, frames = 0;
 let lastLook = { x: 0, y: 0 };
@@ -272,7 +275,12 @@ function frame(now: number) {
   }
 
   const [ex, ey, ez] = eyePosition(player);
-  camera.position.set(ex, ey, ez);
+  // tucked: lean the head in toward the bunker face (distance set per bunker in the editor)
+  const kindNow = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;
+  const wantIn = kindNow ? Math.max(0, FACE_GAP - faceDist(coverCfg, kindNow)) * (1 - Math.min(1, player.rise * 1.5)) : 0;
+  leanIn += (wantIn - leanIn) * Math.min(1, dt * 10);
+  const nIn = player.spot ? [player.spot.nx, player.spot.nz] : [0, 0];
+  camera.position.set(ex + nIn[0] * leanIn, ey, ez + nIn[1] * leanIn);
   camera.rotation.set(player.pitch, player.yaw, -player.lean * THREE.MathUtils.degToRad(9), 'YXZ');
   const ov = (window as unknown as { __ov?: { p: number[]; t: number[] } }).__ov;
   if (ov) { camera.position.fromArray(ov.p); camera.lookAt(ov.t[0], ov.t[1], ov.t[2]); }
@@ -295,6 +303,7 @@ function frame(now: number) {
       const action = player.mode !== 'cover' ? 'rest' : player.rise > 0.5 ? 'top' : player.peekSide > 0 ? 'peekR' : player.peekSide < 0 ? 'peekL' : 'tuck';
       vm.setPose(kind, action);
     }
+    vm.faceDist = faceDist(coverCfg, kind);
   }
   vm.gunHand = player.gunHand;
   vm.solveHands();

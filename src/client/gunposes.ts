@@ -111,3 +111,19 @@ export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THR
     lookLin: look(0.15, -0.1), lookLout: look(0.15 + LEAN, -0.1 + LEAN),
   };
 }
+
+// --- how close the eye sits to the bunker face when tucked, per bunker (editor-set) ---
+export const COVER_KEY = 'pxb.cover.v1';
+export const DEFAULT_FACE_DIST = 0.18;
+/** poses are authored with the bunker face this far ahead of the eye */
+export const REF_FACE_DIST = 0.38;
+export type CoverCfg = Record<string, { dist: number }>;
+export function loadCoverCfg(): CoverCfg {
+  try { const s = localStorage.getItem(COVER_KEY); return s ? JSON.parse(s) : {}; } catch { return {}; }
+}
+export function saveCoverCfg(c: CoverCfg) { try { localStorage.setItem(COVER_KEY, JSON.stringify(c)); } catch { /* ignore */ } }
+export function faceDist(cfg: CoverCfg, bunker: string | null): number {
+  return (bunker && cfg[bunker]?.dist) || cfg.any?.dist || DEFAULT_FACE_DIST;
+}
+/** how far hand-on-bunker poses shift toward the camera so the hands stay on the bunker */
+export const faceShift = (dist: number) => REF_FACE_DIST - dist;
