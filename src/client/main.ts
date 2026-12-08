@@ -1,3 +1,6 @@
+import { setVelocity, loadVelocity } from './paint';
+import { startZoneCentre, START_ZONE } from './world';
+import { VENUE } from '../shared/field';
 import { DepthOfField } from './dof';
 import { Replay } from './replay';
 import { TuckAids, AIDS, saveAids, type AidId } from './tuckaids';
@@ -33,7 +36,10 @@ const FOV = 62; // vertical; ~90° horizontal on a phone in landscape
 const ARENA_KEY = 'pxb.arena';
 let arena: ArenaId = 'warehouse';
 try { const a = localStorage.getItem(ARENA_KEY); if (a && a in ARENAS) arena = a as ArenaId; } catch { /* storage unavailable */ }
-const world = buildWorld(renderer, arena);
+const PARTY_KEY = 'pxb.party.v1';
+let party = true; try { party = localStorage.getItem(PARTY_KEY) !== 'off'; } catch { /* storage unavailable */ }
+const world = buildWorld(renderer, arena, party);
+setVelocity(loadVelocity());
 let kit = loadKit();
 const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 200);
 world.scene.add(camera);
@@ -226,8 +232,32 @@ addEventListener('resize', resize); resize();
 document.getElementById('go')!.addEventListener('click', () => {
   document.getElementById('start')!.style.display = 'none';
   started = true; sfx.unlock();
-  startRound();
+  roam(true);
 });
+/** free roam: range, practice bunkers, walk into your start zone to play */
+function roam(toRange: boolean) {
+  round = 'idle'; roEl.style.display = 'none'; youOut = null;
+  if (toRange) { player = newPlayer(1); player.x = VENUE.range.x - 2.5; player.z = VENUE.range.lineZ + 1.4; }
+  bot.resetRound(player.z); bot.frozen = true;
+  hopper = HOPPER_CAP; showHopper();
+  wasInZone = inStartZone();
+  if (!input.touchActive) canvas.requestPointerLock?.();
+}
+let wasInZone = false;
+const zoneC = startZoneCentre(1);
+const inStartZone = () => Math.abs(player.x - zoneC.x) < START_ZONE.w / 2 && Math.abs(player.z - zoneC.z) < START_ZONE.d / 2;
+// range chronograph: a ball through its window gives a reading
+paint.sensors.push((a, b, _v, sA, sB) => {
+  const R = VENUE.range;
+  if (!(a.z > R.chronoZ && b.z <= R.chronoZ) || sA < 45) return; // fast, going downrange (not a bounce)
+  const k = (a.z - R.chronoZ) / (a.z - b.z || 1), x = a.x + (b.x - a.x) * k, y = a.y + (b.y - a.y) * k;
+  if (Math.abs(x - R.x) > 0.5 || Math.abs(y - R.chronoY) > 0.5) return; // shooting through the station from the line
+  // speed where it crossed the chronograph's window (s = s0 / (1 + k s0 d) along the path)
+  const d = a.distanceTo(b) * k, fps = sA * Math.exp(-BALL.drag * d) / 0.3048; void sB; // quadratic drag: v = v0 e^(-k d)
+  world.setChrono(fps);
+  chronoEl.textContent = 'CHRONO ' + Math.round(fps) + ' FPS'; chronoEl.classList.add('on'); clearTimeout(chronoT); chronoT = window.setTimeout(() => chronoEl.classList.remove('on'), 2500);
+});
+const chronoEl = document.getElementById('chronoHud')!; let chronoT = 0;
 // ---- rounds: 3-2-1-GO, one hit ends it, YES/NO to play again ----
 type Round = 'idle' | 'countdown' | 'live' | 'over';
 let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
@@ -253,9 +283,7 @@ function showRoundOver() {
 }
 $('roYes').addEventListener('click', startRound);
 $('roNo').addEventListener('click', () => {
-  roEl.style.display = 'none'; round = 'idle'; started = false;
-  player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
-  document.getElementById('start')!.style.display = '';
+  roam(false);
 });
 function tickRound(dt: number) {
   if (round !== 'countdown') {
@@ -311,6 +339,22 @@ function buildTunePanel() {
     arow.append(b);
   }
   panel.append(h, arow);
+  // party lights on this map, or plain industrial lighting
+  const lh = document.createElement('h2'); lh.textContent = 'LIGHTS'; lh.style.marginTop = '14px';
+  const lrow = document.createElement('div'); lrow.className = 'row';
+  for (const [on, label] of [[true, 'PARTY'], [false, 'INDUSTRIAL']] as const) {
+    const b = document.createElement('button'); b.textContent = label; if (party === on) b.className = 'primary';
+    b.addEventListener('click', () => { try { localStorage.setItem(PARTY_KEY, on ? 'on' : 'off'); } catch { /* ignore */ } location.reload(); });
+    lrow.append(b);
+  }
+  panel.append(lh, lrow);
+  // muzzle velocity: 250-350 fps, real flight (drop, drag, time to target) follows from it
+  const vl = document.createElement('label'); const vn = document.createElement('span'); vn.textContent = 'VELOCITY';
+  const vv = document.createElement('span'); vv.className = 'val';
+  const vr = document.createElement('input'); vr.type = 'range'; vr.min = '250'; vr.max = '350'; vr.step = '1'; vr.value = String(loadVelocity());
+  const showV = () => { vv.textContent = vr.value + ' fps'; vr.style.setProperty('--p', ((+vr.value - 250) / 100 * 100) + '%'); };
+  vr.addEventListener('input', () => { setVelocity(+vr.value); showV(); }); showV();
+  vl.append(vn, vv, vr); vl.style.marginTop = '14px'; panel.append(vl);
   const bh = document.createElement('h2'); bh.textContent = 'BOT'; bh.style.marginTop = '14px';
   const brow = document.createElement('div'); brow.className = 'row';
   for (const d of Object.keys(DIFFICULTY) as Difficulty[]) { const b = document.createElement('button'); b.textContent = DIFFICULTY[d].label; b.className = 'diff'; b.dataset.d = d; b.addEventListener('click', () => setDiff(d)); brow.append(b); }
@@ -375,16 +419,25 @@ function fireBall() {
   aimRay.set(camera.position, tmpV); aimRay.far = 70;
   const hit = aimRay.intersectObjects([...world.solids, world.ground, bot.group], true)[0];
   aim.copy(hit ? hit.point : camera.position.clone().addScaledVector(tmpV, 60));
-  // the ball flies from just in front of the eye so it lands on the crosshair...
-  origin.copy(camera.position).addScaledVector(tmpV, 0.3);
-  // ...but is drawn leaving the marker's real barrel tip
-  vm.muzzleEye(muzzle).applyMatrix4(camera.matrixWorld);
+  // the ball really leaves the barrel tip, and is launched (with its arc) to come down where the crosshair is
+  // (the gun is drawn with its own camera: carry the tip through the screen so it sits exactly where you see the barrel)
+  {
+    const tip = vm.muzzleEye(muzzle), depth = Math.max(0.05, -tip.z);
+    vm.camera.updateMatrixWorld(); vm.camera.updateProjectionMatrix();
+    const ndc = tip.clone().project(vm.camera), th = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2);
+    muzzle.set(ndc.x * depth * th * camera.aspect, ndc.y * depth * th, -depth).applyMatrix4(camera.matrixWorld);
+  }
+  origin.copy(muzzle);
+  // ...unless the barrel is pushed into cover (tucked tight): then from just in front of the eye
+  const toM = muzzle.clone().sub(camera.position), lm = toM.length();
+  aimRay.set(camera.position, toM.divideScalar(lm || 1)); aimRay.far = lm;
+  if (aimRay.intersectObjects(world.solids, false).length) origin.copy(camera.position).addScaledVector(tmpV, 0.3);
   const dir = solveLaunch(origin, aim);
   const sp = THREE.MathUtils.degToRad(spreadDeg());
   const up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3().crossVectors(dir, up).normalize(), u2 = new THREE.Vector3().crossVectors(right, dir);
   const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * sp;
   dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(u2, Math.sin(a) * r).normalize();
-  paint.fire(origin, dir, 0xff4fa3, 0, muzzle);
+  paint.fire(origin, dir, 0xff4fa3, 0);
   puffs.emit(muzzle, dir);
   shots++; updateStats(); vm.fired(); sfx.shot();
 }
@@ -447,8 +500,9 @@ function frame(now: number) {
   const i = input.read(dt);
   lastLook = { x: i.lookX, y: i.lookY };
   tickRound(dt);
+  bot.hittable = round === 'live';
   if (started) {
-    const live = round === 'live';
+    const live = round === 'live' || round === 'idle';
     if (live) { heldLean = i.lean; heldPop = i.popUp; heldMoveX = i.moveX; heldMoveY = i.moveY; }
     if (!live) {
       // the winner holds the pose they got the kill in (peek, lean, over the top); otherwise hands off
@@ -473,8 +527,9 @@ function frame(now: number) {
       if (Math.abs(player.x) < FIELD.halfWidth + 1.5) player.x += youOut * 1.25 * dt;
       player.speed = 1.25;
     }
+    if (round === 'idle') { const z = inStartZone(); if (z && !wasInZone) startRound(); wasInZone = z; }
     cooldown -= dt;
-    if (i.fire && cooldown <= 0 && player.canFire && hopper > 0) { fireBall(); sinceFire = 0; cooldown = 1 / BALL.rof; hopper--; showHopper(); }
+    if (i.fire && cooldown <= 0 && player.canFire && hopper > 0) { fireBall(); sinceFire = 0; cooldown = 1 / BALL.rof; if (round === 'live') { hopper--; showHopper(); } }
   }
 
   const [ex, ey, ez] = eyePosition(player);
@@ -552,7 +607,8 @@ function frame(now: number) {
   vm.solveHands();
   const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.looking ? 'LOOK' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', (c.dataset.s === 'PEEK' || c.dataset.s === 'COVER') && c.dataset.s === state && player.switchT > 0); }
-  const hint = player.mode === 'cover' ? (player.switchT > 0 ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'TAP ◀ ▶ LOOK · HOLD ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'TAP A / D LOOK · HOLD A / D PEEK · W TOP · C ' + (player.playOff ? 'IN' : 'OFF') + ' · HOLD S LEAVE') : '') : '';
+  const roamHint = started && round === 'idle' && player.mode !== 'cover' ? (Math.abs(player.x) > VENUE.netX ? 'THROUGH THE DOOR IN THE NET → WALK INTO THE GREEN START ZONE BY YOUR BRICK TO PLAY' : 'WALK INTO THE GREEN START ZONE BY YOUR BRICK TO PLAY') : '';
+  const hint = roamHint ? roamHint : player.mode === 'cover' ? (player.switchT > 0 ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'TAP ◀ ▶ LOOK · HOLD ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'TAP A / D LOOK · HOLD A / D PEEK · W TOP · C ' + (player.playOff ? 'IN' : 'OFF') + ' · HOLD S LEAVE') : '') : '';
   coverHint.textContent = hint; coverHint.classList.toggle('on', !!hint);
   drawGauge();
   stanceTxt.textContent = player.mode === 'cover' ? (player.playOff ? 'PLAY IN' : 'PLAY OFF') : player.stance === 'kneel' ? 'STAND' : 'KNEEL';
@@ -572,4 +628,4 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };

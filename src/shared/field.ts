@@ -15,6 +15,8 @@ export interface Bunker {
   hx: number;
   hz: number;
   h: number; // height
+  /** off the field, in the practice area (the bot never plays these) */
+  practice?: boolean;
 }
 
 // 2026 Field of Fire North 1v1 duel layout: 150 x 120 ft field.
@@ -22,6 +24,16 @@ export const FIELD = {
   halfWidth: 18.29, // X (120 ft wide)
   halfLength: 22.86, // Z (150 ft long)
   startZ: 21.6, // start box at the back line
+};
+/** the hall round the field: netting just outside the lines, a range on +X, practice bunkers on -X */
+export const VENUE = {
+  netX: FIELD.halfWidth + 1.5, netZ: FIELD.halfLength + 1.5,
+  halfX: FIELD.halfWidth + 16, halfZ: FIELD.halfLength + 4,
+  /** gaps in the side netting at your end of the field (z range), so you can walk out */
+  door: [FIELD.halfLength - 4.2, FIELD.halfLength - 1.4] as [number, number],
+  /** shooting range: lane centre x, shooting line z (facing -Z), chronograph a metre downrange */
+  range: { x: FIELD.halfWidth + 9, lineZ: FIELD.halfLength - 1, chronoZ: FIELD.halfLength - 2.1, chronoY: 1.32 },
+  practiceX: -(FIELD.halfWidth + 9),
 };
 const FT = 0.3048;
 
@@ -46,10 +58,19 @@ const HALF: Bunker[] = [
 
 const CENTER: Bunker[] = [T(-5.4, 0), D(7, 0)];
 
+// practice area beside the field: one of each to try cover on (two bricks for brick-to-brick)
+const PX = -(18.29 + 9);
+const PRACTICE: Bunker[] = [
+  box('brick', PX, 16, 2.6, 1.0, 1.0), box('brick', PX, 9, 2.6, 1.0, 1.0),
+  box('temple', PX - 2.5, 2, 1.45, 1.45, 1.65), box('dorito', PX + 2.5, 2, 1.6, 1.6, 1.5),
+  box('tube', PX, -5, 0.76, 2.4, 0.76), box('temple', PX + 2.5, -12, 1.45, 1.45, 1.65), box('dorito', PX - 2.5, -12, 1.6, 1.6, 1.5),
+].map((b) => ({ ...b, practice: true }));
+
 export const BUNKERS: Bunker[] = [
   ...HALF,
   ...HALF.map((b) => ({ ...b, z: -b.z })),
   ...CENTER,
+  ...PRACTICE,
 ];
 
 export const PLAYER_RADIUS = 0.32;
@@ -78,8 +99,14 @@ export function resolveCircle(x: number, z: number, r: number): [number, number]
       }
     }
   }
-  x = Math.max(-FIELD.halfWidth + r, Math.min(FIELD.halfWidth - r, x));
-  z = Math.max(-FIELD.halfLength + r, Math.min(FIELD.halfLength - r, z));
+  // the netting round the field is a wall, except the doors in the side nets at your end
+  const V = VENUE;
+  const inX = Math.abs(x) < V.netX, inZ = Math.abs(z) < V.netZ;
+  const atDoor = z > V.door[0] + r * 0.5 && z < V.door[1] - r * 0.5;
+  if (Math.abs(Math.abs(x) - V.netX) < r && Math.abs(z) < V.netZ + r && !atDoor) x = Math.sign(x) * (inX ? V.netX - r : V.netX + r);
+  if (Math.abs(Math.abs(z) - V.netZ) < r && Math.abs(x) < V.netX + r) z = Math.sign(z) * (inZ ? V.netZ - r : V.netZ + r);
+  x = Math.max(-V.halfX + r, Math.min(V.halfX - r, x));
+  z = Math.max(-V.halfZ + r, Math.min(V.halfZ - r, z));
   return [x, z];
 }
 

@@ -7,12 +7,14 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
 THREE.BufferGeometry.prototype.disposeBoundsTree = disposeBoundsTree;
 THREE.Mesh.prototype.raycast = acceleratedRaycast;
-import { BUNKERS, FIELD, type Bunker } from '../shared/field';
+import { BUNKERS, FIELD, VENUE, type Bunker } from '../shared/field';
 
 export interface World {
   scene: THREE.Scene;
   solids: THREE.Mesh[]; // things paint can hit
   ground: THREE.Mesh;
+  /** show a reading on the range chronograph (feet per second) */
+  setChrono: (fps: number) => void;
   /** per-frame ambience (dust drift) */
   tick(dt: number): void;
 }
@@ -40,7 +42,7 @@ export const ARENAS = {
 } as const;
 export type ArenaId = keyof typeof ARENAS;
 
-export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'warehouse'): World {
+export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'warehouse', party = true): World {
   const A = ARENAS[arenaId];
   const scene = new THREE.Scene();
   // soft studio reflections so the vinyl reads as glossy and inflated
@@ -50,8 +52,8 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   // indoor arena: panorama for the surrounding space and for reflections on the vinyl
   scene.background = new THREE.Color(0x10202c);
   // dark hall: the floods do the lighting
-  scene.fog = new THREE.Fog(new THREE.Color(A.fog).multiplyScalar(0.35), 22, 85);
-  scene.environmentIntensity = 0.28;
+  scene.fog = party ? new THREE.Fog(new THREE.Color(A.fog).multiplyScalar(0.35), 22, 85) : new THREE.Fog(new THREE.Color(A.fog).multiplyScalar(0.8), 40, 140);
+  scene.environmentIntensity = party ? 0.28 : 0.6;
   new THREE.TextureLoader().load(A.pano, (tex) => {
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.colorSpace = THREE.SRGBColorSpace;
@@ -63,9 +65,10 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   });
 
   // cool fluorescent overheads
-  const hemi = new THREE.HemisphereLight(A.sky, A.ground, 0.15);
+  const hemi = new THREE.HemisphereLight(A.sky, A.ground, party ? 0.15 : 0.85);
   scene.add(hemi);
-  const rave = addRaveLights(scene); void A.key;
+  // party: rave lights and lasers; off: plain industrial high-bays
+  const rave = party ? addRaveLights(scene) : addIndustrialLights(scene, A.key);
 
   const grad = toonGradient();
   // blue astroturf; the floor around the field matches the panorama's floor so they blend
@@ -115,7 +118,7 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
 
   // hung curtains / tarp walls around the field
   const wallMat = new THREE.MeshToonMaterial({ color: A.wall, gradientMap: grad });
-  const WH = 2.6, gapX = W + 4, gapZ = L + 4;
+  const WH = 2.6, gapX = VENUE.halfX, gapZ = VENUE.halfZ;
   for (const [w, x, z, ry] of [[gapX * 2, 0, gapZ, 0], [gapX * 2, 0, -gapZ, 0], [gapZ * 2, gapX, 0, Math.PI / 2], [gapZ * 2, -gapX, 0, Math.PI / 2]] as const) {
     const wall = new THREE.Mesh(new THREE.BoxGeometry(w, WH, 0.3, Math.ceil(w / 3), 1, 1), wallMat);
     // gentle sag between panels so it reads as hung tarp, not concrete
@@ -129,13 +132,16 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
 
   const solids: THREE.Mesh[] = [];
   for (const b of BUNKERS) { const m = bunkerMesh(b); scene.add(m); solids.push(m); }
+  addStartZones(scene);
+  const chrono = addRange(scene, solids);
+  addPracticeArea(scene);
 
   // fast ray tests against the real inflatable shapes (paint, aim, viewmodel collision)
   for (const m of solids) if ((m as THREE.Mesh).isMesh) (m as THREE.Mesh).geometry.computeBoundsTree();
   for (const m of solids) { m.castShadow = true; m.receiveShadow = true; }
   turf.receiveShadow = true; floor.receiveShadow = true;
   const dust = addDust(scene);
-  return { scene, solids, ground: turf, tick: (dt: number) => { if (!(dt > 0)) return; dust(dt); rave(dt); } };
+  return { scene, solids, ground: turf, setChrono: chrono, tick: (dt: number) => { if (!(dt > 0)) return; dust(dt); rave(dt); } };
 }
 
 /** Netting, posts, hanging lights, flag stations and pit gear around the field. */
@@ -143,7 +149,12 @@ function addSurroundings(scene: THREE.Scene, W: number, L: number, gapX: number,
   const metal = new THREE.MeshStandardMaterial({ color: 0x2a2b2f, roughness: 0.5, metalness: 0.6 });
   const NET_H = 5.5, nx = W + 1.5, nz = L + 1.5;
   // safety netting on posts all round the field
-  for (const [len, x, z, ry] of [[nx * 2, 0, nz, 0], [nx * 2, 0, -nz, 0], [nz * 2, nx, 0, Math.PI / 2], [nz * 2, -nx, 0, Math.PI / 2]] as const) {
+  // side nets come in two pieces with a door gap at your end of the field
+  const [d0, d1] = VENUE.door;
+  const sideA = (d0 + nz) , sideB = nz - d1; // lengths: from -nz to d0, and from d1 to nz
+  const nets: [number, number, number, number][] = [[nx * 2, 0, nz, 0], [nx * 2, 0, -nz, 0]];
+  for (const sx of [nx, -nx]) nets.push([sideA, sx, (-nz + d0) / 2, Math.PI / 2], [sideB, sx, (d1 + nz) / 2, Math.PI / 2]);
+  for (const [len, x, z, ry] of nets) {
     const net = new THREE.Mesh(new THREE.PlaneGeometry(len, NET_H), new THREE.MeshBasicMaterial({ map: netTexture([len / 0.11, NET_H / 0.11]), transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, color: 0x9a9aa0 }));
     net.position.set(x, NET_H / 2, z); net.rotation.y = ry; scene.add(net);
     // weighted skirt along the bottom
@@ -324,4 +335,110 @@ function addDust(scene: THREE.Scene) {
     }
     geo.attributes.position.needsUpdate = true;
   };
+}
+
+
+/** plain industrial high-bay lighting (party lights off): even, cool-white overheads, soft shadows */
+function addIndustrialLights(scene: THREE.Scene, keyCol: number) {
+  const key = new THREE.DirectionalLight(keyCol, 1.6);
+  key.position.set(-8, 30, 6); key.target.position.set(0, 0, 0);
+  key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+  const sc = key.shadow.camera; sc.left = -40; sc.right = 40; sc.top = 32; sc.bottom = -32; sc.near = 1; sc.far = 80;
+  key.shadow.bias = -0.0005; key.shadow.normalBias = 0.03; key.shadow.radius = 3;
+  scene.add(key, key.target);
+  const fill = new THREE.DirectionalLight(0xe8f0ff, 0.5); fill.position.set(12, 20, -10); scene.add(fill);
+  // a few big overhead pools so it isn't flat
+  for (const [x, z] of [[-9, -12], [9, -12], [-9, 12], [9, 12], [VENUE.range.x, 4], [VENUE.practiceX, 4]]) {
+    const sp = new THREE.SpotLight(0xfff4e6, 60, 26, 0.9, 0.6, 1.6); sp.position.set(x, 11, z); sp.target.position.set(x, 0, z);
+    scene.add(sp, sp.target);
+  }
+  return (_dt: number) => { /* steady */ };
+}
+
+/** painted text on the floor */
+function floorText(scene: THREE.Scene, text: string, x: number, z: number, w: number, rotY = 0, col = '#f2f2f2') {
+  const cv = document.createElement('canvas'); cv.width = 512; cv.height = 128;
+  const g = cv.getContext('2d')!; g.fillStyle = col; g.font = 'bold 92px system-ui, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(text, 256, 68);
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, w / 4), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), transparent: true, depthWrite: false, opacity: 0.85 }));
+  m.rotation.set(-Math.PI / 2, 0, rotY); m.position.set(x, 0.012, z); scene.add(m); return m;
+}
+function floorRect(scene: THREE.Scene, x: number, z: number, w: number, d: number, col: number, t = 0.08) {
+  const mat = new THREE.MeshBasicMaterial({ color: col });
+  for (const [ww, dd, xx, zz] of [[w, t, x, z - d / 2], [w, t, x, z + d / 2], [t, d, x - w / 2, z], [t, d, x + w / 2, z]]) {
+    const l = new THREE.Mesh(new THREE.PlaneGeometry(ww, dd), mat); l.rotation.x = -Math.PI / 2; l.position.set(xx, 0.012, zz); scene.add(l);
+  }
+}
+
+/** the start zones: a marked box where each player starts, beside the home brick */
+export const START_ZONE = { w: 1.8, d: 1.4 };
+export function startZoneCentre(side: 1 | -1) {
+  const b = BUNKERS.filter((k) => k.kind === 'brick' && !k.practice).reduce((a, k) => (Math.abs(k.z - FIELD.startZ * side) < Math.abs(a.z - FIELD.startZ * side) ? k : a));
+  return { x: b.x, z: b.z - side * (b.hz + 0.55) };
+}
+function addStartZones(scene: THREE.Scene) {
+  for (const side of [1, -1] as const) {
+    const c = startZoneCentre(side);
+    floorRect(scene, c.x, c.z, START_ZONE.w, START_ZONE.d, side === 1 ? 0x3cff96 : 0xff4655, 0.07);
+    floorText(scene, 'START', c.x, c.z - side * (START_ZONE.d / 2 + 0.35), 1.6, side === 1 ? 0 : Math.PI, side === 1 ? '#3cff96' : '#ff4655');
+  }
+}
+
+/** shooting range beside the field: line, chronograph, plate targets at 10-40 m */
+function addRange(scene: THREE.Scene, solids: THREE.Mesh[]) {
+  const R = VENUE.range, metal = new THREE.MeshStandardMaterial({ color: 0x2a2b2f, roughness: 0.5, metalness: 0.6 });
+  // lane edges and the firing line
+  const laneW = 8, far = R.lineZ - 44;
+  floorRect(scene, R.x, (R.lineZ + far) / 2, laneW, R.lineZ - far, 0xffd23a, 0.06);
+  const fl = new THREE.Mesh(new THREE.PlaneGeometry(laneW, 0.12), new THREE.MeshBasicMaterial({ color: 0xff4655 })); fl.rotation.x = -Math.PI / 2; fl.position.set(R.x, 0.013, R.lineZ); scene.add(fl);
+  floorText(scene, 'RANGE', R.x, R.lineZ + 0.9, 2.6);
+  // plate targets on stands
+  const plate = new THREE.MeshStandardMaterial({ color: 0xe9e4da, roughness: 0.8 });
+  const ring = (cv: HTMLCanvasElement) => { const g = cv.getContext('2d')!; g.fillStyle = '#e9e4da'; g.fillRect(0, 0, 256, 256); for (const [r, c] of [[120, '#1b1b1f'], [90, '#e9e4da'], [60, '#1b1b1f'], [30, '#ff4655']] as const) { g.fillStyle = c; g.beginPath(); g.arc(128, 128, r, 0, 7); g.fill(); } };
+  for (const [d, x] of [[10, -1.6], [20, 1.4], [30, -1.0], [40, 1.2]]) {
+    const z = R.lineZ - d, size = 0.45 + d * 0.012;
+    const cv = document.createElement('canvas'); cv.width = cv.height = 256; ring(cv);
+    const t = new THREE.Mesh(new THREE.BoxGeometry(size, size, 0.03), [plate, plate, plate, plate, new THREE.MeshStandardMaterial({ map: new THREE.CanvasTexture(cv), roughness: 0.8 }), plate]);
+    t.position.set(R.x + x, 1.3, z); scene.add(t); t.geometry.computeBoundsTree(); solids.push(t);
+    const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.3, 6), metal); leg.position.set(R.x + x, 0.65 - size / 2 + 0.05, z - 0.03); scene.add(leg);
+    floorText(scene, d + ' m', R.x + x, z + 0.8, 1.4);
+    const ml = new THREE.Mesh(new THREE.PlaneGeometry(laneW, 0.05), new THREE.MeshBasicMaterial({ color: 0xf2f2f2, transparent: true, opacity: 0.5 })); ml.rotation.x = -Math.PI / 2; ml.position.set(R.x, 0.012, z); scene.add(ml);
+  }
+  // backstop netting at the far end
+  const bs = new THREE.Mesh(new THREE.PlaneGeometry(laneW + 2, 4), new THREE.MeshBasicMaterial({ map: netTexture([(laneW + 2) / 0.11, 4 / 0.11]), transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, color: 0x9a9aa0 }));
+  bs.position.set(R.x, 2, far - 1); scene.add(bs);
+  // chronograph on a tripod just downrange of the line: the ball flies through its window
+  const chrono = new THREE.Group(); chrono.position.set(R.x, R.chronoY, R.chronoZ);
+  const body = new THREE.MeshStandardMaterial({ color: 0x18181c, roughness: 0.5, metalness: 0.3 });
+  const base = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.05, 0.3), body); base.position.y = -0.17; chrono.add(base);
+  for (const sx of [-0.16, 0.16]) for (const sz of [-0.12, 0.12]) { const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 0.34, 4), metal); rod.position.set(sx, 0, sz); chrono.add(rod); }
+  const cv = document.createElement('canvas'); cv.width = 256; cv.height = 96;
+  const tex = new THREE.CanvasTexture(cv);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.11), new THREE.MeshBasicMaterial({ map: tex }));
+  screen.position.set(0, -0.12, 0.155); screen.rotation.x = -0.5; chrono.add(screen);
+  for (const sx of [-1, 1]) { const tl = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1.2, 5), metal); tl.position.set(sx * 0.18, -0.78, 0); tl.rotation.z = sx * 0.2; chrono.add(tl); }
+  scene.add(chrono);
+  // big readout board above the lane, readable from the line
+  const bcv = document.createElement('canvas'); bcv.width = 512; bcv.height = 160; const btex = new THREE.CanvasTexture(bcv);
+  const board = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 0.75), new THREE.MeshBasicMaterial({ map: btex }));
+  board.position.set(R.x, 3.2, R.lineZ - 6); scene.add(board);
+  const show = (fps: number) => {
+    for (const [c, t, big] of [[cv, tex, false], [bcv, btex, true]] as const) {
+      const g = c.getContext('2d')!; g.fillStyle = '#0b120e'; g.fillRect(0, 0, c.width, c.height);
+      g.fillStyle = fps > 300 ? '#ff4655' : '#3cff96'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.font = `bold ${big ? 96 : 60}px ui-monospace, monospace`;
+      g.fillText(fps > 0 ? Math.round(fps) + ' FPS' : '--- FPS', c.width / 2, c.height / 2 + 4);
+      if (big) { g.font = '22px system-ui'; g.fillStyle = '#ece8e1aa'; g.fillText('CHRONOGRAPH · FIELD LIMIT 300', c.width / 2, 20); }
+      t.needsUpdate = true;
+    }
+  };
+  show(0);
+  return show;
+}
+
+/** practice area: a pad, a sign; the bunkers themselves are in BUNKERS (practice: true) */
+function addPracticeArea(scene: THREE.Scene) {
+  const x = VENUE.practiceX;
+  floorRect(scene, x, 2, 10, 34, 0x7b2bff, 0.06);
+  floorText(scene, 'PRACTICE BUNKERS', x, 19.8, 4.2);
 }

@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { splatTextures, dripTexture } from './textures';
 
 export const BALL = {
-  speed: 86, // m/s at the muzzle (~280 fps)
+  speed: 86, // m/s at the muzzle (~280 fps); set from the velocity setting (250-350 fps)
   // effective gravity: backspin from modern barrels gives a little lift, so the stream
   // stays flatter than a dead drop over typical 1v1 distances
   gravity: 6.5,
@@ -30,6 +30,8 @@ const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 export class Paint {
   private balls: Ball[] = [];
+  /** things that watch every ball step (a -> b, velocity), e.g. the range chronograph */
+  sensors: ((a: THREE.Vector3, b: THREE.Vector3, v: THREE.Vector3, speedA: number, speedB: number) => void)[] = [];
   /** balls in the air right now: x, y, z, r, g, b each (for the replay) */
   ballSnapshot() {
     const live = this.balls.filter((b) => b.alive), out = new Float32Array(live.length * 6);
@@ -87,7 +89,9 @@ export class Paint {
     if (!ball) return;
     ball.alive = true; ball.t = 0; ball.owner = owner;
     if (drawFrom) ball.off.subVectors(drawFrom, origin); else ball.off.set(0, 0, 0);
-    ball.p.copy(origin); ball.v.copy(dir).normalize().multiplyScalar(BALL.speed);
+    // shot-to-shot velocity spread off the chrono baseline: mostly 2-10 fps, now and then 20-30 fps
+    const off = (Math.random() < 0.88 ? 2 + Math.random() * 8 : 20 + Math.random() * 10) * (Math.random() < 0.5 ? -1 : 1);
+    ball.p.copy(origin); ball.v.copy(dir).normalize().multiplyScalar(Math.max(20, BALL.speed + off * 0.3048));
     ball.color.set(color);
   }
 
@@ -207,11 +211,15 @@ export class Paint {
       if (!ball.alive) continue;
       ball.t += dt;
       this.a.copy(ball.p);
-      const sp = ball.v.length();
-      ball.v.multiplyScalar(Math.max(0, 1 - BALL.drag * sp * dt));
-      ball.v.y -= BALL.gravity * dt;
-      ball.p.addScaledVector(ball.v, dt);
+      // quadratic drag, solved exactly for the step (so flight doesn't depend on frame rate):
+      // speed s(t) = s0 / (1 + k s0 t), distance = ln(1 + k s0 t) / k
+      const sp = ball.v.length(), kd = BALL.drag;
+      const f = 1 + kd * sp * dt, sp1 = sp / f, dist = sp > 1e-6 ? Math.log(f) / kd : 0;
+      const dirx = sp > 1e-6 ? ball.v.x / sp : 0, diry = sp > 1e-6 ? ball.v.y / sp : 0, dirz = sp > 1e-6 ? ball.v.z / sp : 0;
+      ball.p.x += dirx * dist; ball.p.y += diry * dist - 0.5 * BALL.gravity * dt * dt; ball.p.z += dirz * dist;
+      ball.v.multiplyScalar(1 / f); ball.v.y -= BALL.gravity * dt;
       this.b.copy(ball.p);
+      for (const sn of this.sensors) sn(this.a, this.b, ball.v, sp, sp1);
 
       // players first
       let hitT: HitTarget | null = null, bestT = 2;
@@ -404,3 +412,9 @@ export class MuzzlePuffs {
     });
   }
 }
+
+/** muzzle velocity setting, feet per second (250-350), saved */
+export const VELOCITY_KEY = 'pxb.velocity.v1';
+export function loadVelocity(): number { try { const v = parseFloat(localStorage.getItem(VELOCITY_KEY) || ''); if (v >= 250 && v <= 350) return v; } catch { /* ignore */ } return 285; }
+/** the setting is what the range chronograph reads from the firing line (~1.5 m out), so the muzzle is a touch faster */
+export function setVelocity(fps: number) { BALL.speed = fps * 0.3048 * Math.exp(BALL.drag * 1.5); try { localStorage.setItem(VELOCITY_KEY, String(fps)); } catch { /* ignore */ } }

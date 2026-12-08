@@ -923,7 +923,7 @@ export class PeekBot implements HitTarget {
     let best: Bunker | null = null, bd = 1e9;
     for (const b of BUNKERS) {
       const dz = (b.z - this.cover.z) * fwd;
-      if (dz < 1.5 || dz > 11 || b.z * fwd > 1.0) continue;
+      if (b.practice || dz < 1.5 || dz > 11 || b.z * fwd > 1.0) continue;
       const d = Math.hypot(b.x - this.cover.x, dz);
       if (d < bd) { bd = d; best = b; }
     }
@@ -1056,8 +1056,10 @@ export class PeekBot implements HitTarget {
     return legs === null ? top : top === null ? legs : Math.min(legs, top);
   }
 
+  /** off between rounds (range / practice time) */
+  hittable = true;
   onHit() {
-    if (this.dead > 0) return;
+    if (this.dead > 0 || !this.hittable) return;
     this.hits++; this.flash = 1; this.onHitCb?.();
     if (this.char && this.roundMode) {
       // eliminated: front-grip hand up, walk off to the nearest sideline
