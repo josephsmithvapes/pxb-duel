@@ -1,4 +1,5 @@
 import { DepthOfField } from './dof';
+import { Replay } from './replay';
 import { TuckAids, AIDS, saveAids, type AidId } from './tuckaids';
 import '@fontsource/barlow-condensed/500.css';
 import '@fontsource/barlow-condensed/600.css';
@@ -46,6 +47,21 @@ const dof = new DepthOfField(renderer);
 const aids = new TuckAids(world.scene, world.solids);
 const threat: THREE.Vector3[] = [];
 let settleU: number | undefined, sinceFire = 99;
+const replay = new Replay(world.scene, kit);
+replay.onDone = () => { document.body.classList.remove('replaying'); showRoundOver(); };
+const skipReplay = () => { if (replay.playing) replay.stop(); };
+addEventListener('pointerdown', skipReplay); addEventListener('keydown', skipReplay);
+let lastWon = false;
+/** which clip your stand-in body plays in the replay */
+function yourClip() {
+  const m = bot.moves;
+  if (player.mode === 'run' || (player.mode === 'free' && player.speed > 2.5)) return m.run;
+  if (player.mode === 'cover' && (player.peekSide !== 0 || player.rise > 0.5)) {
+    return player.peekSide < 0 ? { clip: m.aim.clip.endsWith('~M') ? m.aim.clip.slice(0, -2) : m.aim.clip + '~M', speed: m.aim.speed } : m.aim;
+  }
+  if (player.mode === 'cover') return m.tucked;
+  return m.aim;
+}
 paint.weather(world.solids, world.ground); // old dried paint so the field looks played on
 // practice bot tucks behind the far temple nearest the middle
 // both players start tucked behind the middle of their home brick, inside the field
@@ -187,7 +203,7 @@ let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
 const countEl = $('count'), roEl = $('roundOver');
 function startRound() {
   player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
-  roEl.style.display = 'none';
+  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit);
   round = 'countdown'; countT = 3.0; countEl.style.display = 'flex';
   if (!input.touchActive) canvas.requestPointerLock?.();
 }
@@ -195,11 +211,13 @@ function endRound(won: boolean) {
   if (round !== 'live') return;
   round = 'over'; bot.frozen = true;
   if (won) wins++; else losses++;
-  setTimeout(() => {
-    const t = $('roTitle'); t.textContent = won ? 'ELIMINATED HER' : "YOU'RE OUT"; t.className = won ? 'win' : 'lose';
-    $('roScore').textContent = `${wins} — ${losses}`;
-    roEl.style.display = 'flex'; document.exitPointerLock?.();
-  }, 1100);
+  lastWon = won; replay.kill(won);
+}
+function showRoundOver() {
+  const won = lastWon;
+  const t = $('roTitle'); t.textContent = won ? 'ELIMINATED HER' : "YOU'RE OUT"; t.className = won ? 'win' : 'lose';
+  $('roScore').textContent = `${wins} — ${losses}`;
+  roEl.style.display = 'flex'; document.exitPointerLock?.();
 }
 $('roYes').addEventListener('click', startRound);
 $('roNo').addEventListener('click', () => {
@@ -456,7 +474,20 @@ function frame(now: number) {
     dof.focus = Math.max(4, camera.position.distanceTo(bot.group.position) * 1.0);
   }
   puffs.update(dt);
+  if (replay.playing) {
+    replay.update(dt, bot.group, bot.charRoot, camera);
+    renderer.clear(); renderer.render(world.scene, camera);
+    return;
+  }
   { const [ex, ey, ez] = eyePosition(player); bot.update(dt, player.x, player.z, { x: player.x, z: player.z, eye: new THREE.Vector3(ex, ey, ez), paint }); }
+  if (started && (round === 'live' || round === 'over')) {
+    replay.record(dt, bot.group, bot.charRoot, { x: player.x, z: player.z, eyeY: camera.position.y, yaw: player.yaw, lean: player.lean, clip: yourClip() }, paint.ballSnapshot());
+    if (round === 'over' && replay.readyToPlay) {
+      document.body.classList.add('replaying'); document.exitPointerLock?.();
+      dof.amount = 0; dof.tunnel = 0;
+      replay.start();
+    }
+  }
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
   {
     const kind = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;

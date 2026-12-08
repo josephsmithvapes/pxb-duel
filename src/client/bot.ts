@@ -703,6 +703,8 @@ export class PeekBot implements HitTarget {
     this.group.position.set(b.x, 0, this.coverZ);
   }
   private char: BotBody | null = null;
+  /** her character model (for the replay recorder) */
+  get charRoot() { return this.char?.root ?? null; }
   /** which clip plays for each thing she does (set in Bot Setup) */
   moves = loadBotMoves();
   autoMirror = loadAutoMirror();

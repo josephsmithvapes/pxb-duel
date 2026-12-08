@@ -30,6 +30,12 @@ const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 export class Paint {
   private balls: Ball[] = [];
+  /** balls in the air right now: x, y, z, r, g, b each (for the replay) */
+  ballSnapshot() {
+    const live = this.balls.filter((b) => b.alive), out = new Float32Array(live.length * 6);
+    live.forEach((b, i) => { b.p.toArray(out, i * 6); out[i * 6 + 3] = b.color.r; out[i * 6 + 4] = b.color.g; out[i * 6 + 5] = b.color.b; });
+    return out;
+  }
   private mesh: THREE.InstancedMesh;
   private splats: THREE.Mesh[] = [];
   private splatIdx = 0;
