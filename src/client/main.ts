@@ -128,6 +128,7 @@ function buildTunePanel() {
   const rows: [keyof VMTune, string, number, number, number][] = [
     ['x', 'Left / right', -0.3, 0.3, 0.005], ['y', 'Down / up', -0.3, 0.3, 0.005], ['z', 'Further / closer', -0.4, 0.3, 0.005],
     ['rx', 'Barrel down / up', -20, 20, 0.5], ['ry', 'Angle out / in', -25, 25, 0.5], ['rz', 'Cant', -30, 30, 0.5],
+    ['tilt', 'Barrel tilt', -10, 10, 0.25],
     ['scale', 'Scale', 0.5, 1.5, 0.01],
   ];
   const code = document.createElement('code');
@@ -266,6 +267,11 @@ function frame(now: number) {
   puffs.update(dt);
   bot.update(dt, player.x, player.z);
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
+  {
+    const kind = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;
+    const action = player.mode !== 'cover' ? 'rest' : player.rise > 0.5 ? 'top' : player.peekSide > 0 ? 'peekR' : player.peekSide < 0 ? 'peekL' : 'rest';
+    vm.setPose(kind, action);
+  }
   vm.solveHands();
   const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', c.dataset.s === 'PEEK' && state === 'PEEK' && !player.canFire); }

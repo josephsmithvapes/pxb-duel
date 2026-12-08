@@ -9,6 +9,9 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type Anchor } from '../client/handrig';
+import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, type GunPoses, type PoseAction } from '../client/gunposes';
+import { bunkerGeometry } from '../client/bunkers';
+import type { Bunker, BunkerKind } from '../shared/field';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const canvas = $('c') as HTMLCanvasElement;
@@ -38,6 +41,10 @@ addEventListener('resize', resize); resize();
 
 let rig: HandRig | null = null;
 let side: Side = 'R';
+let editing: Side | 'G' = 'R';
+let poses: GunPoses = {}; let defaults: GunPoses = {};
+let poseBunker = 'any'; let poseAction: PoseAction = 'rest';
+let barrelMesh: THREE.Mesh | null = null;
 let jointKey = 'Index1';
 const jointDot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 12, 10), new THREE.MeshBasicMaterial({ color: 0xffd23f, depthTest: false }));
 jointDot.renderOrder = 11;
@@ -46,7 +53,12 @@ const gizmo = new TransformControls(camera, canvas);
 gizmo.setSize(0.8);
 scene.add(gizmo.getHelper());
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !(e as unknown as { value: boolean }).value; });
-gizmo.addEventListener('objectChange', () => { if (!rig) return; writeHandle(side); rig.solve(); });
+gizmo.addEventListener('objectChange', () => {
+  if (!rig) return;
+  if (editing === 'G') { poses[poseKey()] = { pos: [rig.gun.position.x, rig.gun.position.y, rig.gun.position.z], quat: [rig.gun.quaternion.x, rig.gun.quaternion.y, rig.gun.quaternion.z, rig.gun.quaternion.w] }; syncPoseUI(); }
+  else writeHandle(side);
+  rig.solve();
+});
 
 function mark(color: number) {
   const g = new THREE.Group();
@@ -71,9 +83,12 @@ function syncUI() {
   const a = rig.anchors[side];
   for (const k of ['curl', 'index', 'thumb'] as const) { ($(k) as HTMLInputElement).value = String(a[k]); $(k + 'V').textContent = String(a[k]); }
   ($('on') as HTMLInputElement).checked = a.on;
-  document.querySelectorAll<HTMLButtonElement>('#sideSeg button').forEach((b) => b.classList.toggle('on', b.dataset.side === side));
-  gizmo.attach(handles[side]);
-  syncJoint();
+  document.querySelectorAll<HTMLButtonElement>('#sideSeg button').forEach((b) => b.classList.toggle('on', b.dataset.side === editing));
+  $('poseBox').style.display = editing === 'G' ? 'block' : 'none';
+  $('handBox').style.display = editing === 'G' ? 'none' : 'block';
+  for (const s2 of ['R', 'L'] as Side[]) handles[s2].visible = editing !== 'G';
+  gizmo.attach(editing === 'G' ? rig.gun : handles[side]);
+  syncJoint(); syncPoseUI();
 }
 const status = (t: string) => { $('status').textContent = t; setTimeout(() => { if ($('status').textContent === t) $('status').textContent = ''; }, 2500); };
 
@@ -89,10 +104,78 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', 
   for (const s of ['R', 'L'] as Side[]) {
     rig.gun.add(handles[s]); handles[s].add(mark(s === 'R' ? 0xff4655 : 0x3fe0c5)); readHandle(s);
   }
+  root.traverse((o) => { if (o.name === 'barrel') barrelMesh = ((o as THREE.Mesh).isMesh ? o : o.getObjectByProperty('isMesh', true)) as THREE.Mesh; });
+  if (barrelMesh) {
+    const pivot = new THREE.Vector3(...rig.anchors.R.pos).applyMatrix4(rig.gun.matrix);
+    defaults = defaultPoses(rig.gun, barrelMesh, pivot);
+    poses = { ...defaults, ...(loadSavedPoses() ?? {}) };
+  }
+  applyPose();
   rig.solve();
   const gp = rig.gun.getWorldPosition(new THREE.Vector3());
   orbit.target.copy(gp); camera.position.copy(gp).add(new THREE.Vector3(0.75, 0.22, 0.55)); orbit.update();
   syncUI();
+});
+
+// --- marker poses ---
+const poseKey = () => (poseBunker === 'any' ? poseAction : poseBunker + '.' + poseAction);
+const HAS_TOP: Record<string, boolean> = { any: true, temple: false, dorito: false, brick: true, tube: true };
+const context = new THREE.Group(); scene.add(context);
+const vinylMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4 });
+// eye heights and sizes match the game's cover rules (shared/cover.ts, shared/field.ts)
+const KINDS: Record<string, { b: Bunker; eye: number; top: number }> = {
+  temple: { b: { kind: 'temple', x: 0, z: 0, shape: 'box', hx: 0.725, hz: 0.725, h: 1.65 }, eye: 1.5, top: 0 },
+  dorito: { b: { kind: 'dorito', x: 0, z: 0, shape: 'box', hx: 0.8, hz: 0.8, h: 1.5 }, eye: 0.92, top: 0 },
+  brick: { b: { kind: 'brick' as BunkerKind, x: 0, z: 0, shape: 'box', hx: 1.3, hz: 0.5, h: 1.0 }, eye: 0.86, top: 1.14 },
+  tube: { b: { kind: 'tube' as BunkerKind, x: 0, z: 0, shape: 'box', hx: 0.38, hz: 1.2, h: 0.76 }, eye: 0.6, top: 0.88 },
+};
+function showContext() {
+  context.clear();
+  const kind = poseBunker === 'any' ? (poseAction === 'rest' ? null : poseAction === 'top' ? 'brick' : 'temple') : poseBunker;
+  if (!kind || !rig) return;
+  const k = KINDS[kind], b = k.b;
+  const m = new THREE.Mesh(bunkerGeometry(b), vinylMat);
+  const face = -(0.38); // the cover face is 0.38 m in front of the body
+  const eye = poseAction === 'top' ? k.top || k.eye : k.eye;
+  const x = poseAction === 'peekR' ? -0.04 - b.hx : poseAction === 'peekL' ? 0.04 + b.hx : 0;
+  m.position.set(x, -eye, face - b.hz);
+  // the viewmodel root is the eye: put the bunker in the same space
+  rig.root.add(context); context.add(m);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.MeshStandardMaterial({ color: 0x2f5a3e, roughness: 0.9 }));
+  ground.rotation.x = -Math.PI / 2; ground.position.y = -eye; context.add(ground);
+}
+function applyPose() {
+  if (!rig || !poses.rest) return;
+  const p = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction);
+  rig.gun.position.set(...p.pos); rig.gun.quaternion.set(...p.quat); rig.gun.updateMatrixWorld(true);
+  rig.solve();
+}
+function syncPoseUI() {
+  document.querySelectorAll<HTMLButtonElement>('#bunkerSeg button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.b === poseBunker);
+    b.classList.toggle('custom', Object.keys(poses).some((k) => k.startsWith(b.dataset.b + '.')) && !!defaults.rest);
+  });
+  document.querySelectorAll<HTMLButtonElement>('#actionSeg button').forEach((b) => {
+    b.classList.toggle('on', b.dataset.a === poseAction);
+    b.disabled = b.dataset.a === 'top' && !HAS_TOP[poseBunker];
+    const key = poseBunker === 'any' ? b.dataset.a! : poseBunker + '.' + b.dataset.a;
+    b.classList.toggle('custom', !!poses[key] && poses[key] !== defaults[key]);
+  });
+  const key = poseKey();
+  const own = !!poses[key] && (poseBunker !== 'any' || poses[key] !== defaults[key]);
+  $('poseInfo').textContent = (poseBunker === 'any' ? 'ANY BUNKER' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + poseAction.toUpperCase() + (own ? ' — your pose' : poseBunker === 'any' ? ' — default' : ' — using the ANY pose');
+}
+document.querySelectorAll<HTMLButtonElement>('#bunkerSeg button').forEach((b) => b.addEventListener('click', () => {
+  poseBunker = b.dataset.b!; if (poseAction === 'top' && !HAS_TOP[poseBunker]) poseAction = 'rest';
+  applyPose(); showContext(); syncPoseUI();
+}));
+document.querySelectorAll<HTMLButtonElement>('#actionSeg button').forEach((b) => b.addEventListener('click', () => {
+  poseAction = b.dataset.a as PoseAction; applyPose(); showContext(); syncPoseUI();
+}));
+$('resetPose').addEventListener('click', () => {
+  const key = poseKey();
+  if (defaults[key]) poses[key] = defaults[key]; else delete poses[key];
+  applyPose(); syncPoseUI(); status('Pose reset');
 });
 
 // --- knuckle controls ---
@@ -144,7 +227,11 @@ $('jFinger').addEventListener('click', () => {
 });
 
 // --- UI ---
-document.querySelectorAll<HTMLButtonElement>('#sideSeg button').forEach((b) => b.addEventListener('click', () => { side = b.dataset.side as Side; syncUI(); }));
+document.querySelectorAll<HTMLButtonElement>('#sideSeg button').forEach((b) => b.addEventListener('click', () => {
+  editing = b.dataset.side as Side | 'G';
+  if (editing !== 'G') side = editing;
+  syncUI();
+}));
 document.querySelectorAll<HTMLButtonElement>('#modeSeg button').forEach((b) => b.addEventListener('click', () => {
   gizmo.setMode(b.dataset.mode as 'translate' | 'rotate');
   document.querySelectorAll('#modeSeg button').forEach((x) => x.classList.toggle('on', x === b));
@@ -165,9 +252,18 @@ for (const k of ['curl', 'index', 'thumb'] as const) {
 ($('on') as HTMLInputElement).addEventListener('change', (e) => { if (!rig) return; rig.anchors[side].on = (e.target as HTMLInputElement).checked; rig.solve(); });
 $('flip').addEventListener('click', () => { if (!rig) return; const a = rig.anchors[side]; a.sign = -(a.sign ?? rig.curlSign[side]); rig.solve(); status('Curl direction flipped'); });
 $('resetHand').addEventListener('click', () => { if (!rig) return; rig.anchors[side] = structuredClone(rig.defaults[side]); readHandle(side); rig.solve(); syncUI(); });
-$('resetAll').addEventListener('click', () => { if (!rig) return; rig.setAnchors(null); readHandle('R'); readHandle('L'); rig.solve(); syncUI(); status('Back to the default hold'); });
-$('save').addEventListener('click', () => { if (!rig) return; saveAnchors(rig.anchors); status('Saved. The game uses these on this device.'); });
-const json = () => JSON.stringify(rig?.anchors ?? {}, (_k, v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 : v), 1);
+$('resetAll').addEventListener('click', () => { if (!rig) return; rig.setAnchors(null); poses = { ...defaults }; readHandle('R'); readHandle('L'); applyPose(); syncUI(); status('Back to the default hold'); });
+$('save').addEventListener('click', () => {
+  if (!rig) return;
+  saveAnchors(rig.anchors);
+  const custom: GunPoses = {}; for (const [k, v] of Object.entries(poses)) if (v !== defaults[k]) custom[k] = v;
+  savePoses(custom);
+  status('Saved. The game uses these on this device.');
+});
+const json = () => {
+  const custom: GunPoses = {}; for (const [k, v] of Object.entries(poses)) if (v !== defaults[k]) custom[k] = v;
+  return JSON.stringify({ anchors: rig?.anchors ?? {}, poses: custom }, (_k, v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 : v), 1);
+};
 $('copy').addEventListener('click', () => { navigator.clipboard?.writeText(json()).then(() => status('JSON copied')).catch(() => status('Copy blocked: use Download')); });
 $('download').addEventListener('click', () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json()], { type: 'application/json' })); a.download = 'anchors.json'; a.click();
@@ -179,4 +275,4 @@ function loop() {
   renderer.render(scene, view === 'fp' ? fpCam : camera);
 }
 loop();
-(window as unknown as { __ed: unknown }).__ed = { get rig() { return rig; }, handles, gizmo, orbit, camera };
+(window as unknown as { __ed: unknown }).__ed = { get rig() { return rig; }, handles, gizmo, orbit, camera, get poses() { return poses; } };

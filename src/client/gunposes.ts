@@ -1,0 +1,63 @@
+// Marker poses: where the marker sits (and so where the hands go) at rest and for each kind of peek.
+// Poses are absolute transforms of the marker in the viewmodel root's space (the eye, looking -Z).
+// Lookup falls back: "<bunker>.<action>" -> "<action>" -> "rest".
+import * as THREE from 'three';
+import { solveLaunch } from './paint';
+
+export type PoseAction = 'rest' | 'peekR' | 'peekL' | 'top';
+export interface GunPose { pos: [number, number, number]; quat: [number, number, number, number] }
+export type GunPoses = Record<string, GunPose>;
+
+export const POSE_KEY = 'pxb.gunposes.v1';
+export const POSE_BUNKERS = ['temple', 'dorito', 'brick', 'tube'] as const;
+export const POSE_BUNKER_LABEL: Record<string, string> = { temple: 'TEMPLE', dorito: 'DORITO', brick: 'HOME', tube: 'TUBE' };
+/** how far down the crosshair line the barrel points at rest */
+export const CONVERGE = 18;
+
+export function loadSavedPoses(): GunPoses | null {
+  try { const s = localStorage.getItem(POSE_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
+}
+export function savePoses(p: GunPoses) { try { localStorage.setItem(POSE_KEY, JSON.stringify(p)); } catch { /* ignore */ } }
+
+export function poseFor(poses: GunPoses, bunker: string | null, action: PoseAction): GunPose {
+  return (bunker && poses[bunker + '.' + action]) || poses[action] || poses.rest;
+}
+
+const toPose = (o: { position: THREE.Vector3; quaternion: THREE.Quaternion }): GunPose =>
+  ({ pos: [o.position.x, o.position.y, o.position.z], quat: [o.quaternion.x, o.quaternion.y, o.quaternion.z, o.quaternion.w] });
+
+/** Barrel tip and back end in the marker's parent space (root space). */
+export function barrelLine(gun: THREE.Object3D, barrel: THREE.Mesh) {
+  gun.updateMatrixWorld(true);
+  const g = barrel.geometry; if (!g.boundingBox) g.computeBoundingBox();
+  const bb = g.boundingBox!, size = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+  const ax = size.x >= size.y && size.x >= size.z ? 'x' : size.y >= size.z ? 'y' : 'z';
+  const a = c.clone(), b = c.clone(); a[ax] = bb.min[ax]; b[ax] = bb.max[ax];
+  const toParent = new THREE.Matrix4().copy(gun.parent!.matrixWorld).invert().multiply(barrel.matrixWorld);
+  a.applyMatrix4(toParent); b.applyMatrix4(toParent);
+  return a.z < b.z ? { tip: a, back: b } : { tip: b, back: a };
+}
+
+/**
+ * Defaults from the current hold. Rest pitches the barrel onto the paint's launch line
+ * (aimed at the crosshair CONVERGE m out, including the small lift for drop). Peeks start
+ * from the old automatic cant: hopper tipped in toward the cover, marker pulled in.
+ */
+export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THREE.Vector3): GunPoses {
+  const base = { position: gun.position.clone(), quaternion: gun.quaternion.clone() };
+  const { tip, back } = barrelLine(gun, barrel);
+  const target = new THREE.Vector3(0, 0, -CONVERGE);
+  const launch = solveLaunch(new THREE.Vector3(0, 0, -0.3), target); // includes the lift for drop
+  const cur = Math.atan2(tip.y - back.y, -(tip.z - back.z));
+  const want = Math.atan2(target.y - tip.y, -(target.z - tip.z)) + Math.atan2(launch.y, -launch.z);
+  const rotAbout = (axis: THREE.Vector3, ang: number, at: THREE.Vector3, src = base) => {
+    const q = new THREE.Quaternion().setFromAxisAngle(axis, ang);
+    return { position: src.position.clone().sub(at).applyQuaternion(q).add(at), quaternion: q.multiply(src.quaternion.clone()) };
+  };
+  const rest = rotAbout(new THREE.Vector3(1, 0, 0), want - cur, pivot);
+  const line = tip.clone().sub(back).normalize();
+  const mid = back.clone().lerp(tip, -0.35); // under the hopper
+  const peekR = rotAbout(line, -0.42, mid, rest); peekR.position.x -= 0.05; peekR.position.z += 0.04;
+  const peekL = rotAbout(line, 0.42, mid, rest); peekL.position.x -= 0.09; peekL.position.z += 0.04;
+  return { rest: toPose(rest), peekR: toPose(peekR), peekL: toPose(peekL), top: toPose(rest) };
+}

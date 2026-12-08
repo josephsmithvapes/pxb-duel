@@ -18,6 +18,10 @@
   .seg button.on { background: var(--bone); color: var(--ink); border-color: var(--bone); }
   .seg button.R.on { background: var(--red); border-color: var(--red); color: #fff; }
   .seg button.L.on { background: var(--ally); border-color: var(--ally); color: var(--ink); }
+  .seg button.G.on { background: #ffd23f; border-color: #ffd23f; color: var(--ink); }
+  .seg.small button { font-size: 11px; letter-spacing: .06em; padding: 7px 0; }
+  .seg button:disabled { opacity: .3; }
+  .seg button.custom { border-color: var(--ally); }
   label { display: grid; grid-template-columns: 1fr 44px; gap: 0 8px; align-items: center; margin: 8px 0; font-size: 12px; font-weight: 700; letter-spacing: .12em; }
   label input[type=range] { grid-column: 1 / 3; width: 100%; accent-color: var(--red); }
   label .v { text-align: right; font-family: 'Barlow', system-ui; font-size: 11px; color: var(--dim); }
@@ -39,10 +43,19 @@
   <canvas id="c"></canvas>
   <div id="panel">
     <h1>HAND ANCHORS</h1>
-    <div class="hint">Pick a hand, then drag the gizmo on the marker. The arm follows. Saved anchors are used by the game on this device.</div>
-    <div class="seg" id="sideSeg"><button class="R on" data-side="R">RIGHT HAND</button><button class="L" data-side="L">LEFT HAND</button></div>
+    <div class="hint">RIGHT / LEFT: drag a hand anchor on the marker, the arm follows. MARKER: set the marker's pose at rest and for each peek. Saved settings are used by the game on this device.</div>
+    <div class="seg" id="sideSeg"><button class="R on" data-side="R">RIGHT</button><button class="L" data-side="L">LEFT</button><button class="G" data-side="G">MARKER</button></div>
     <div class="seg" id="modeSeg"><button class="on" data-mode="translate">MOVE</button><button data-mode="rotate">ROTATE</button></div>
     <div class="seg" id="viewSeg"><button class="on" data-view="orbit">ORBIT</button><button data-view="fp">FIRST PERSON</button></div>
+    <div id="poseBox">
+      <h2>MARKER POSE</h2>
+      <div class="hint">Pick a bunker and a moment, then move / rotate the marker. In FIRST PERSON the bunker sits beside you as it does in game. ANY = used when a bunker has no pose of its own.</div>
+      <div class="seg small" id="bunkerSeg"><button class="on" data-b="any">ANY</button><button data-b="temple">TEMPLE</button><button data-b="dorito">DORITO</button><button data-b="brick">HOME</button><button data-b="tube">TUBE</button></div>
+      <div class="seg small" id="actionSeg"><button class="on" data-a="rest">REST</button><button data-a="peekR">PEEK R</button><button data-a="peekL">PEEK L</button><button data-a="top">TOP</button></div>
+      <div id="poseInfo" class="hint"></div>
+      <div class="btns"><button id="resetPose">RESET THIS POSE</button></div>
+    </div>
+    <div id="handBox">
     <div class="row"><span>HAND ON GRIP</span><input type="checkbox" id="on" checked /></div>
     <label><span>GRIP CURL</span><span class="v" id="curlV">0</span><input type="range" id="curl" min="-40" max="60" step="1" value="0" /></label>
     <label><span>INDEX / TRIGGER</span><span class="v" id="indexV">0</span><input type="range" id="index" min="-40" max="70" step="1" value="0" /></label>
@@ -56,6 +69,7 @@
       <label><span>SPREAD</span><span class="v" id="jsV">0</span><input type="range" id="js" min="-45" max="45" step="1" value="0" /></label>
       <label><span>TWIST</span><span class="v" id="jtV">0</span><input type="range" id="jt" min="-60" max="60" step="1" value="0" /></label>
       <div class="btns"><button id="jReset">RESET JOINT</button><button id="jFinger">BEND WHOLE FINGER</button></div>
+    </div>
     </div>
     <h2>SAVE</h2>
     <div class="btns"><button class="primary" id="save">SAVE FOR GAME</button><button id="resetAll">RESET ALL</button></div>

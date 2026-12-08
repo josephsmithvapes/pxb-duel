@@ -4,9 +4,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { HandRig, loadSavedAnchors, type Anchors } from './handrig';
+import { defaultPoses, loadSavedPoses, poseFor, type GunPoses, type PoseAction } from './gunposes';
 
-export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number }
-export const DEFAULT_TUNE: VMTune = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, scale: 1 };
+export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number; tilt: number }
+export const DEFAULT_TUNE: VMTune = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, scale: 1, tilt: 0 };
 
 export class Viewmodel {
   scene = new THREE.Scene();
@@ -68,8 +69,39 @@ export class Viewmodel {
   }
 
   private afterPose = false;
-  /** Run after the motion transforms are set: arms reach their anchors. */
-  solveHands() { if (this.rig && this.afterPose) { this.camera.updateMatrixWorld(true); this.rig.solve(); } }
+  // marker poses (rest / peeks, per bunker), set in the anchor editor; the hands follow via IK
+  poses: GunPoses | null = null;
+  private poseKind: string | null = null; private poseAction: PoseAction = 'rest';
+  private curPos = new THREE.Vector3(); private curQuat = new THREE.Quaternion(); private poseInit = false;
+  private gripPivot = new THREE.Vector3();
+  setPose(kind: string | null, action: PoseAction) { this.poseKind = kind; this.poseAction = action; }
+
+  private setupPoses() {
+    const rig = this.rig!;
+    this.gripPivot.copy(new THREE.Vector3(...rig.anchors.R.pos).applyMatrix4(rig.gun.matrix)); // right grip in root space
+    const defs = defaultPoses(rig.gun, this.barrel as THREE.Mesh, this.gripPivot);
+    this.poses = { ...defs, ...(loadSavedPoses() ?? {}) };
+  }
+
+  private applyPose(dt: number) {
+    const rig = this.rig!, p = poseFor(this.poses!, this.poseKind, this.poseAction);
+    const tp = new THREE.Vector3(...p.pos), tq = new THREE.Quaternion(...p.quat);
+    if (!this.poseInit) { this.curPos.copy(tp); this.curQuat.copy(tq); this.poseInit = true; }
+    const k = 1 - Math.exp(-16 * dt);
+    this.curPos.lerp(tp, k); this.curQuat.slerp(tq, k);
+    // extra barrel tilt from the settings panel, about the right grip
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(this.tune.tilt));
+    rig.gun.position.copy(this.curPos).sub(this.gripPivot).applyQuaternion(q).add(this.gripPivot);
+    rig.gun.quaternion.copy(q).multiply(this.curQuat);
+  }
+
+  private lastDt = 1 / 60;
+  solveHands() {
+    if (!this.rig || !this.afterPose) return;
+    if (!this.poses) this.setupPoses();
+    this.applyPose(this.lastDt);
+    this.camera.updateMatrixWorld(true); this.rig.solve();
+  }
 
   fired() { /* markers barely move when they fire: no recoil kick, the puff at the muzzle sells the shot */ }
 
@@ -82,6 +114,7 @@ export class Viewmodel {
 
   update(dt: number, lookDX: number, lookDY: number, speed: number, sprinting: boolean, lean: number, sliding: boolean, tucked = 0, switching = false, peekSide = 0) {
     this.mixer?.update(dt);
+    this.lastDt = dt;
     if (this.barrel && !this.measured && this.mixer) {
       this.measure();
       // hold pose applied: switch to hands-on-anchors and stop the baked clip
@@ -109,11 +142,11 @@ export class Viewmodel {
 
     const m = this.motion;
     m.position.set(
-      Math.sin(this.bobT) * 0.012 * bobAmt + this.swayX * 0.05 + this.sprintBlend * 0.04 - this.tuck * 0.03 - this.sw * 0.08 - pr * 0.05 - pl * 0.09,
-      -Math.abs(Math.cos(this.bobT)) * 0.012 * bobAmt + this.swayY * 0.05 - this.sprintBlend * 0.07 - (sliding ? 0.05 : 0) - this.tuck * 0.06 - this.sw * 0.05 + (pr + pl) * 0.02,
-      this.tuck * 0.05 + (pr + pl) * 0.04,
+      Math.sin(this.bobT) * 0.012 * bobAmt + this.swayX * 0.05 + this.sprintBlend * 0.04 - this.tuck * 0.03 - this.sw * 0.08,
+      -Math.abs(Math.cos(this.bobT)) * 0.012 * bobAmt + this.swayY * 0.05 - this.sprintBlend * 0.07 - (sliding ? 0.05 : 0) - this.tuck * 0.06 - this.sw * 0.05,
+      this.tuck * 0.05,
     );
-    this.cant.rotation.z = pr * 0.42 - pl * 0.42;
+    this.cant.rotation.z = 0; void pr; void pl; // peeks now come from the marker poses
     this.afterPose = true;
     m.rotation.set(
       -this.sprintBlend * 0.35 + this.tuck * 0.25,

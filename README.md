@@ -20,6 +20,9 @@ npm run dev      # open the printed Network URL on your phone (same Wi-Fi)
 ## Hand anchors
 Open `anchors.html` (link: `/pxb-duel/anchors.html`). The hands are locked to anchor points on the marker and the arms reach them with IK, so every animation moves the marker and the hands stay on the grips. Drag or rotate each anchor, adjust grip / trigger finger / thumb curl, then **Save for game** — the game on the same device uses them. **Download** gives `anchors.json` to bake in as the default.
 
+### Marker poses
+In the editor choose **MARKER**, pick a bunker (ANY / TEMPLE / DORITO / HOME / TUBE) and a moment (REST / PEEK R / PEEK L / TOP), then move or rotate the marker. In FIRST PERSON the bunker appears beside you where it sits in game. The game blends between these poses; a bunker without its own pose uses the ANY pose. The default REST pitches the barrel onto the paint's launch line (crosshair 18 m out).
+
 ## Viewmodel tuning
 Tap ⚙ in game to move/rotate/scale the arms and marker. Values save on the device; "Copy values" gives the numbers to bake in.
 
