@@ -160,6 +160,7 @@ export class Viewmodel {
     };
     // left-handed: each hand copies the other hand's finger shape, mirrored joint by joint
     const lefty = this.handT > 0.5;
+    rig.setHanded(smooth(this.handT));
     rig.free.R = { anchor: asAnchor(R, this.cur.fR), w: 1, mirrorFrom: lefty ? 'L' : undefined };
     rig.free.L = { anchor: asAnchor(L, this.cur.fL), w: 1, mirrorFrom: lefty ? 'R' : undefined };
   }

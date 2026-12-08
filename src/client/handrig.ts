@@ -51,6 +51,15 @@ export class HandRig {
   free: Record<Side, { anchor: Anchor; w: number; mirrorFrom?: Side } | null> = { R: null, L: null };
   /** per finger bone: left frame = Mx * right frame * C (bind pose), keyed like 'Index2' */
   private fingerMirror = new Map<string, THREE.Matrix4>();
+  private armNode: THREE.Object3D | null = null; private armRest = new THREE.Matrix4(); private armMirror = new THREE.Matrix4();
+  /** 0 = arms as modelled (right-handed), 1 = arms mirrored across the screen (left-handed): shoulders swap sides */
+  setHanded(t: number) {
+    const a = this.armNode; if (!a) return;
+    const p0 = new THREE.Vector3(), q0 = new THREE.Quaternion(), s0 = new THREE.Vector3(), p1 = new THREE.Vector3(), q1 = new THREE.Quaternion(), s1 = new THREE.Vector3();
+    this.armRest.decompose(p0, q0, s0); this.armMirror.decompose(p1, q1, s1);
+    a.position.copy(p0.lerp(p1, t)); a.quaternion.copy(q0.slerp(q1, t)); a.scale.copy(s0.lerp(s1, t));
+    a.updateMatrixWorld(true);
+  }
   /** left-hand frame = Mx * right-hand frame * handMirror (from the bind pose); used to mirror holds */
   handMirror = new THREE.Matrix4(); handMirrorInv = new THREE.Matrix4();
 
@@ -124,6 +133,23 @@ export class HandRig {
         0, 0, 0, 1);
       this.handMirror = Mx.clone().multiply(Rr).invert().multiply(Rl);
       this.handMirrorInv = this.handMirror.clone().invert();
+      // the same plane in the rig root's space, to swap the shoulders when the marker switches hands
+      {
+        // swap plane: the perpendicular bisector of the two shoulders as they sit in the hold
+        root.updateMatrixWorld(true);
+        const inRoot = (o: THREE.Object3D) => root.worldToLocal(o.getWorldPosition(new THREE.Vector3()));
+        const sr = inRoot(this.arms.R.upper), sl = inRoot(this.arms.L.upper);
+        const n2 = sr.clone().sub(sl).normalize(), c = sr.clone().add(sl).multiplyScalar(0.5);
+        const refl = new THREE.Matrix4().set(
+          1 - 2 * n2.x * n2.x, -2 * n2.x * n2.y, -2 * n2.x * n2.z, 0,
+          -2 * n2.y * n2.x, 1 - 2 * n2.y * n2.y, -2 * n2.y * n2.z, 0,
+          -2 * n2.z * n2.x, -2 * n2.z * n2.y, 1 - 2 * n2.z * n2.z, 0, 0, 0, 0, 1);
+        const S = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z).multiply(refl).multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+        let arm: THREE.Object3D = this.arms.R.upper; while (arm.parent && arm.parent !== root) arm = arm.parent;
+        this.armNode = arm; arm.updateMatrix();
+        this.armRest = arm.matrix.clone();
+        this.armMirror = new THREE.Matrix4().makeScale(-1, 1, 1).multiply(S).multiply(this.armRest);
+      }
       for (const f of FINGERS) for (let n = 0; n < 3; n++) {
         const r = bind(this.arms.R.fingers[f][n]), l = bind(this.arms.L.fingers[f][n]);
         this.fingerMirror.set(f + (n + 1), Mx.clone().multiply(r).invert().multiply(l));
