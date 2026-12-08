@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
-import { BotBody, BOT_STATES, BOT_GRIP_KEY, BOT_MOVES_KEY, loadBotMoves, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_GRIP_KEY, BOT_MOVES_KEY, loadBotMoves, saveClipGrip, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -58,6 +58,9 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     sel.onchange = () => { moves[k].clip = sel.value; prev(); };
     sp.oninput = () => { moves[k].speed = parseFloat(sp.value); spv.textContent = moves[k].speed.toFixed(2) + '×'; prev(); };
     el('button', { textContent: 'PREVIEW', onclick: prev }, box);
+    const hint = el('div', { className: 'hint' }, box);
+    const showGrip = () => { hint.textContent = 'Grip for this clip: ' + (body!.clipGrip[moves[k].clip] ?? '2H') + ' (toggle in ALL CLIPS)'; };
+    showGrip(); sel.addEventListener('change', showGrip);
   }
   const mrow = el('div', { className: 'row2' });
   el('button', { textContent: 'SAVE MOVES', className: 'on', onclick: (e: MouseEvent) => { localStorage.setItem(BOT_MOVES_KEY, JSON.stringify(moves)); flash(e.target as HTMLButtonElement, 'SAVED'); } }, mrow);
@@ -117,7 +120,18 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
 
   // ---- every clip ----
   heading('ALL CLIPS');
-  for (const c of clips) el('button', { textContent: nice(c), onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) });
+  el('div', { className: 'hint', textContent: '2H: left hand on the marker. 1H: her left arm keeps the animation. Saved as you toggle; applies in game after a refresh.' });
+  const gripBtns = new Map<string, HTMLButtonElement>();
+  const setGripBtn = (c: string) => { const b = gripBtns.get(c)!; const g = body!.clipGrip[c] ?? '2H'; b.textContent = g; b.classList.toggle('on', g === '2H'); };
+  for (const c of clips) {
+    const row = el('div', { className: 'row2' });
+    el('button', { textContent: nice(c), style: 'flex: 1 1 70%; text-align: left', onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) }, row);
+    const gb = el('button', { style: 'flex: 0 0 48px', onclick: () => {
+      body!.clipGrip[c] = (body!.clipGrip[c] ?? '2H') === '2H' ? '1H' : '2H'; saveClipGrip(body!.clipGrip); setGripBtn(c);
+      body!.play(c, 0.2, 1, /death/.test(c));
+    } }, row);
+    gripBtns.set(c, gb); setGripBtn(c);
+  }
   body.play(moves.aim.clip, 0, moves.aim.speed);
 
   (window as unknown as { __an: unknown }).__an = { play: (n: string) => body!.play(n), clips, camera, orbit, body, gizmo, kit: (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); } };

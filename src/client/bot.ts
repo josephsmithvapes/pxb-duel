@@ -72,6 +72,14 @@ export function loadBotMoves(): BotMoves {
   try { const s = localStorage.getItem(BOT_MOVES_KEY); if (s) Object.assign(d, JSON.parse(s)); } catch { /* storage unavailable */ }
   return d;
 }
+/** One- or two-handed per clip: one-handed leaves the left arm to the animation. */
+export const BOT_CLIP_GRIP_KEY = 'pxb.botclipgrip.v1';
+export type ClipGrip = Record<string, '1H' | '2H'>;
+export function loadClipGrip(): ClipGrip {
+  try { const s = localStorage.getItem(BOT_CLIP_GRIP_KEY); return s ? JSON.parse(s) : {}; } catch { return {}; }
+}
+export function saveClipGrip(g: ClipGrip) { try { localStorage.setItem(BOT_CLIP_GRIP_KEY, JSON.stringify(g)); } catch { /* ignore */ } }
+
 export interface BotGrip { pos: number[]; quat: number[]; right?: { pos: number[]; quat: number[] }; left?: { pos: number[]; quat: number[] }; ik?: { on: boolean; w: number }; curlR?: number; curlL?: number }
 export function loadBotGrip(): BotGrip | null {
   try { const s = localStorage.getItem(BOT_GRIP_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
@@ -152,6 +160,10 @@ export class BotBody {
   /** both hands reach their targets; weight blends with the clip's own arms */
   leftIK = { on: true, w: 1 };
   curl = { R: 0.55, L: 0.55 };
+  /** per-clip one/two-handed (default two) */
+  clipGrip: ClipGrip = loadClipGrip();
+  private twoHand = 1; // eased 0..1 so switching clips doesn't snap the arm
+  currentClip() { return this.cur?.getClip().name ?? ''; }
   /** put both hand targets back on the marker's grips (keeps their angles) */
   snapToGrips() { this.targets.L.position.copy(this.gripPts.L); }
   /** fabric spring feel: baggy by default */
@@ -209,8 +221,10 @@ export class BotBody {
     }
     this.root.updateMatrixWorld(true);
     // both hands onto the marker
-    if (this.leftIK.on && this.leftIK.w > 0) {
-      const a = this.arm, w = this.leftIK.w;
+    const want2 = (this.clipGrip[this.currentClip()] ?? '2H') === '2H' ? 1 : 0;
+    this.twoHand += (want2 - this.twoHand) * Math.min(1, dt > 0 ? dt * 8 : 1);
+    if (this.leftIK.on && this.leftIK.w * this.twoHand > 0.001) {
+      const a = this.arm, w = this.leftIK.w * this.twoHand;
       const side = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld); // her left
       for (const sd of ['L'] as const) { // the right hand holds the marker; only the left reaches
         const S = 'Left', tgt = this.targets[sd];
