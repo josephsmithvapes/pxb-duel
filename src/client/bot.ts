@@ -57,7 +57,7 @@ class Spring {
 }
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
-export const BOT_GRIP_KEY = 'pxb.botgrip.v3', BOT_MOVES_KEY = 'pxb.botmoves.v1';
+export const BOT_GRIP_KEY = 'pxb.botgrip.v4', BOT_MOVES_KEY = 'pxb.botmoves.v1';
 export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
@@ -80,10 +80,17 @@ export function loadClipGrip(): ClipGrip {
 }
 export function saveClipGrip(g: ClipGrip) { try { localStorage.setItem(BOT_CLIP_GRIP_KEY, JSON.stringify(g)); } catch { /* ignore */ } }
 
-export interface BotGrip { pos: number[]; quat: number[]; right?: { pos: number[]; quat: number[] }; left?: { pos: number[]; quat: number[] }; ik?: { on: boolean; w: number }; curlR?: number; curlL?: number }
-export function loadBotGrip(): BotGrip | null {
-  try { const s = localStorage.getItem(BOT_GRIP_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
+export interface BotGrip { pos: number[]; quat: number[]; rightDelta?: { pos: number[]; quat: number[] }; right?: { pos: number[]; quat: number[] }; left?: { pos: number[]; quat: number[] }; ik?: { on: boolean; w: number }; curlR?: number; curlL?: number }
+/** grips: one for all clips, plus per-clip overrides */
+export interface GripSet { all: BotGrip | null; clips: Record<string, BotGrip> }
+export function loadGripSet(): GripSet {
+  try {
+    const s = localStorage.getItem(BOT_GRIP_KEY); if (s) return { all: null, clips: {}, ...JSON.parse(s) };
+    const old = localStorage.getItem('pxb.botgrip.v3'); if (old) return { all: JSON.parse(old), clips: {} };
+  } catch { /* storage unavailable */ }
+  return { all: null, clips: {} };
 }
+export function saveGripSet(g: GripSet) { try { localStorage.setItem(BOT_GRIP_KEY, JSON.stringify(g)); } catch { /* ignore */ } }
 
 export class BotBody {
   root = new THREE.Group();
@@ -147,7 +154,9 @@ export class BotBody {
       }
       if (bn.isBone && /Hand(Thumb|Index|Middle|Ring|Pinky)[123]$/.test(bn.name)) (/LeftHand/.test(bn.name) ? this.fingersL : this.fingersR).push(bn);
     });
-    this.applyGrip(loadBotGrip());
+    this.chest = B(char, 'Spine2');
+    this.gripSet = loadGripSet();
+    this.applyGrip(this.gripFor(''), true);
     this.play('idle', 0);
   }
 
@@ -171,17 +180,54 @@ export class BotBody {
   private arm: Record<string, THREE.Bone> = {};
   private springs: Spring[] = [];
   private fingersL: THREE.Bone[] = []; private fingersR: THREE.Bone[] = [];
-  applyGrip(g: BotGrip | null) {
-    if (!g) return;
+  chest!: THREE.Bone;
+  gripSet!: GripSet;
+  /** right hand moved off the clip's pose: offset in chest space */
+  rightDelta = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
+  /** the right hand where the clip put it this frame (for the editor's handle) */
+  animHand = { pos: new THREE.Vector3(), quat: new THREE.Quaternion() };
+  /** while editing, no easing toward the saved grip */
+  editing = false;
+  private goal: BotGrip | null = null;
+  private gripClip = '\u0000';
+  /** the grip in force for a clip: its own override, else the all-clips grip, else automatic */
+  gripFor(clip: string): BotGrip {
+    return this.gripSet.clips[clip] ?? this.gripSet.all ?? this.autoGripData();
+  }
+  autoGripData(): BotGrip {
+    const L = this.autoTargets.L;
+    return { pos: this.autoGrip.pos.toArray(), quat: this.autoGrip.quat.toArray(), rightDelta: { pos: [0, 0, 0], quat: [0, 0, 0, 1] }, left: { pos: L.pos.toArray(), quat: L.quat.toArray() }, ik: { on: true, w: 1 }, curlR: 0.55, curlL: 0.55 };
+  }
+  applyGrip(g: BotGrip, instant = false) {
+    this.goal = g;
+    if (!instant) return;
     this.gun.position.fromArray(g.pos); this.gun.quaternion.fromArray(g.quat);
-    if (g.right) { this.targets.R.position.fromArray(g.right.pos); this.targets.R.quaternion.fromArray(g.right.quat); }
     if (g.left) { this.targets.L.position.fromArray(g.left.pos); this.targets.L.quaternion.fromArray(g.left.quat); }
+    this.rightDelta.pos.fromArray(g.rightDelta?.pos ?? [0, 0, 0]); this.rightDelta.quat.fromArray(g.rightDelta?.quat ?? [0, 0, 0, 1]);
     if (g.ik) this.leftIK = { ...g.ik };
     this.curl = { R: g.curlR ?? 0.55, L: g.curlL ?? 0.55 };
   }
+  /** ease the live grip toward the goal (clip changes glide instead of snapping) */
+  private easeGrip(k: number) {
+    const g = this.goal; if (!g || this.editing) return;
+    const v = new THREE.Vector3(), q = new THREE.Quaternion();
+    this.gun.position.lerp(v.fromArray(g.pos), k); this.gun.quaternion.slerp(q.fromArray(g.quat), k);
+    if (g.left) { this.targets.L.position.lerp(v.fromArray(g.left.pos), k); this.targets.L.quaternion.slerp(q.fromArray(g.left.quat), k); }
+    this.rightDelta.pos.lerp(v.fromArray(g.rightDelta?.pos ?? [0, 0, 0]), k); this.rightDelta.quat.slerp(q.fromArray(g.rightDelta?.quat ?? [0, 0, 0, 1]), k);
+    if (g.ik) this.leftIK = { on: g.ik.on, w: this.leftIK.w + (g.ik.w - this.leftIK.w) * k };
+    this.curl.R += ((g.curlR ?? 0.55) - this.curl.R) * k; this.curl.L += ((g.curlL ?? 0.55) - this.curl.L) * k;
+  }
   gripData(): BotGrip {
     const t = (o: THREE.Object3D) => ({ pos: o.position.toArray(), quat: o.quaternion.toArray() });
-    return { pos: this.gun.position.toArray(), quat: this.gun.quaternion.toArray(), right: t(this.targets.R), left: t(this.targets.L), ik: { ...this.leftIK }, curlR: this.curl.R, curlL: this.curl.L };
+    return { pos: this.gun.position.toArray(), quat: this.gun.quaternion.toArray(), rightDelta: { pos: this.rightDelta.pos.toArray(), quat: this.rightDelta.quat.toArray() }, left: t(this.targets.L), ik: { ...this.leftIK }, curlR: this.curl.R, curlL: this.curl.L };
+  }
+  /** editor: keep the live (edited) grip instead of easing back to the saved one */
+  holdCurrent() { this.goal = this.gripData(); }
+  /** editor: put the right hand at this world pose (stored as an offset from the clip's pose) */
+  setRightHandWorld(pos: THREE.Vector3, quat: THREE.Quaternion) {
+    const cq = this.chest.getWorldQuaternion(new THREE.Quaternion()), ci = cq.clone().invert();
+    this.rightDelta.pos.copy(pos).sub(this.animHand.pos).applyQuaternion(ci).divideScalar(this.root.children[0].scale.x || 1);
+    this.rightDelta.quat.copy(ci.clone().multiply(quat).multiply(this.animHand.quat.clone().invert()).multiply(cq));
   }
   /** the grip worked out from her hands, for resetting */
   autoGrip!: { pos: THREE.Vector3; quat: THREE.Quaternion };
@@ -220,6 +266,26 @@ export class BotBody {
       });
     }
     this.root.updateMatrixWorld(true);
+    // grip for this clip (eased), then the right hand off the clip's pose by its offset
+    if (this.currentClip() !== this.gripClip) { this.gripClip = this.currentClip(); this.applyGrip(this.gripFor(this.gripClip)); }
+    this.easeGrip(dt > 0 ? Math.min(1, dt * 10) : 1);
+    {
+      const a = this.arm, rh = a.RightHand;
+      rh.getWorldPosition(this.animHand.pos); rh.getWorldQuaternion(this.animHand.quat);
+      const d = this.rightDelta;
+      if (d.pos.lengthSq() > 1e-10 || Math.abs(d.quat.w) < 0.99999) {
+        this.touch(a.RightArm); this.touch(a.RightForeArm); this.touch(rh);
+        const cq = this.chest.getWorldQuaternion(new THREE.Quaternion());
+        const scale = this.root.children[0].scale.x || 1;
+        const P = this.animHand.pos.clone().add(d.pos.clone().multiplyScalar(scale).applyQuaternion(cq));
+        const Q = cq.clone().multiply(d.quat).multiply(cq.clone().invert()).multiply(this.animHand.quat);
+        const side = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld);
+        const pole = a.RightForeArm.getWorldPosition(new THREE.Vector3()).add(new THREE.Vector3(0, -0.35, 0)).addScaledVector(side, -0.25);
+        reach(a.RightArm, a.RightForeArm, rh, P, pole, 1);
+        rh.quaternion.copy(rh.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(Q));
+        rh.updateMatrixWorld(true);
+      }
+    }
     // both hands onto the marker
     const want2 = (this.clipGrip[this.currentClip()] ?? '2H') === '2H' ? 1 : 0;
     this.twoHand += (want2 - this.twoHand) * Math.min(1, dt > 0 ? dt * 8 : 1);
