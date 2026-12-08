@@ -6,7 +6,7 @@ import '@fontsource/barlow/500.css';
 import * as THREE from 'three';
 import { buildWorld, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
-import { Paint, BALL } from './paint';
+import { Paint, BALL, MuzzlePuffs } from './paint';
 import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
@@ -35,6 +35,7 @@ const paint = new Paint(world.scene, [...world.solids, world.ground]);
 const bot = new PeekBot(world.scene, -2.56, -10.1);
 paint.targets.push(bot);
 const sfx = new Sfx();
+const puffs = new MuzzlePuffs(world.scene);
 
 let player = newPlayer(1);
 let shots = 0, cooldown = 0, started = false;
@@ -137,13 +138,14 @@ function fireBall() {
   aimRay.set(camera.position, tmpV); aimRay.far = 70;
   const hit = aimRay.intersectObjects([...world.solids, bot.group], true)[0];
   aim.copy(hit ? hit.point : camera.position.clone().addScaledVector(tmpV, 40));
-  origin.set(0.13, -0.16, -0.55).applyMatrix4(camera.matrixWorld); // roughly the barrel tip
+  vm.muzzleEye(origin).applyMatrix4(camera.matrixWorld); // the marker's real barrel tip, so paint leaves where you see it
   const dir = aim.clone().sub(origin).normalize();
   const sp = THREE.MathUtils.degToRad(spreadDeg());
   const up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3().crossVectors(dir, up).normalize(), u2 = new THREE.Vector3().crossVectors(right, dir);
   const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * sp;
   dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(u2, Math.sin(a) * r).normalize();
   paint.fire(origin, dir, 0xff4fa3, 0);
+  puffs.emit(origin, dir);
   shots++; updateStats(); vm.fired(); sfx.shot();
 }
 
@@ -226,8 +228,9 @@ function frame(now: number) {
   if (started) { target = pickTarget(); showTarget(); }
 
   paint.update(dt);
+  puffs.update(dt);
   bot.update(dt, player.x, player.z);
-  vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire);
+  vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);
   const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', c.dataset.s === 'PEEK' && state === 'PEEK' && !player.canFire); }
   const hint = player.mode === 'cover' ? (!player.canFire ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'STICK ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'A / D PEEK · W TOP · HOLD S LEAVE') : '') : '';

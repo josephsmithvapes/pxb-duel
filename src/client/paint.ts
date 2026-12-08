@@ -4,8 +4,10 @@ import * as THREE from 'three';
 
 export const BALL = {
   speed: 86, // m/s at the muzzle (~280 fps)
-  gravity: 9.81,
-  drag: 0.0205, // quadratic drag: dv/dt = -k |v| v
+  // effective gravity: backspin from modern barrels gives a little lift, so the stream
+  // stays flatter than a dead drop over typical 1v1 distances
+  gravity: 6.5,
+  drag: 0.014, // quadratic drag: dv/dt = -k |v| v
   radius: 0.0087, // .68 cal
   drawRadius: 0.016, // drawn a little bigger so streams read on a phone
   life: 2.2,
@@ -132,4 +134,45 @@ export function segmentCapsule(a: THREE.Vector3, b: THREE.Vector3, r: number, cx
     if (d < cr + r) return t;
   }
   return null;
+}
+
+/** Light puffs of air at the muzzle, left behind in the world as the ball leaves. */
+export class MuzzlePuffs {
+  private sprites: THREE.Sprite[] = [];
+  private life: number[] = [];
+  private vel: THREE.Vector3[] = [];
+  private i = 0;
+  constructor(scene: THREE.Scene) {
+    const c = document.createElement('canvas'); c.width = c.height = 64;
+    const g = c.getContext('2d')!;
+    const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, 'rgba(255,255,255,0.9)'); grad.addColorStop(0.5, 'rgba(235,240,245,0.35)'); grad.addColorStop(1, 'rgba(235,240,245,0)');
+    g.fillStyle = grad; g.fillRect(0, 0, 64, 64);
+    const tex = new THREE.CanvasTexture(c);
+    for (let k = 0; k < 16; k++) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, opacity: 0 }));
+      sp.visible = false; scene.add(sp); this.sprites.push(sp); this.life.push(0); this.vel.push(new THREE.Vector3());
+    }
+  }
+  emit(at: THREE.Vector3, dir: THREE.Vector3) {
+    for (let n = 0; n < 2; n++) {
+      const k = this.i++ % this.sprites.length;
+      const sp = this.sprites[k];
+      sp.visible = true; sp.position.copy(at).addScaledVector(dir, 0.03 + n * 0.05);
+      this.life[k] = 0.32 + Math.random() * 0.12;
+      this.vel[k].copy(dir).multiplyScalar(0.9 + n * 0.6).add(new THREE.Vector3((Math.random() - 0.5) * 0.15, 0.08, (Math.random() - 0.5) * 0.15));
+      sp.userData.max = this.life[k];
+    }
+  }
+  update(dt: number) {
+    this.sprites.forEach((sp, k) => {
+      if (!sp.visible) return;
+      this.life[k] -= dt;
+      if (this.life[k] <= 0) { sp.visible = false; return; }
+      const t = 1 - this.life[k] / sp.userData.max; // 0 -> 1
+      sp.position.addScaledVector(this.vel[k], dt); this.vel[k].multiplyScalar(Math.max(0, 1 - dt * 5));
+      const sc = 0.035 + t * 0.16; sp.scale.set(sc, sc, sc);
+      (sp.material as THREE.SpriteMaterial).opacity = 0.32 * (1 - t);
+    });
+  }
 }
