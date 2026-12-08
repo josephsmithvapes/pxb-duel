@@ -50,12 +50,25 @@ const jointDot = new THREE.Mesh(new THREE.SphereGeometry(0.004, 12, 10), new THR
 jointDot.renderOrder = 11;
 const handles: Record<Side, THREE.Object3D> = { R: new THREE.Object3D(), L: new THREE.Object3D() };
 const freeHandle = new THREE.Object3D(); // left hand on the bunker (eye space) in look poses
+const rightCarry = new THREE.Object3D(); // right hand in look poses: drag it, the marker stays in the hand
 const gizmo = new TransformControls(camera, canvas);
 gizmo.setSize(0.8);
 scene.add(gizmo.getHelper());
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !(e as unknown as { value: boolean }).value; });
 gizmo.addEventListener('objectChange', () => {
   if (!rig) return;
+  if (editing === 'R' && isLook()) {
+    // marker = hand transform x inverse(right grip anchor): the marker never leaves the hand
+    const ar = rig.anchors.R;
+    const grip = new THREE.Matrix4().compose(new THREE.Vector3(...ar.pos), new THREE.Quaternion(...ar.quat), new THREE.Vector3(1, 1, 1));
+    rightCarry.updateMatrix();
+    const gm = rightCarry.matrix.clone().multiply(grip.invert());
+    const gp = new THREE.Vector3(), gq = new THREE.Quaternion(), gs = new THREE.Vector3(); gm.decompose(gp, gq, gs);
+    const key = poseKey(), cur = poseFor(poses, poseBunker === 'any' ? null : poseBunker, poseAction);
+    poses[key] = { ...structuredClone(cur), pos: [gp.x, gp.y, gp.z], quat: [gq.x, gq.y, gq.z, gq.w] };
+    rig.gun.position.copy(gp); rig.gun.quaternion.copy(gq); rig.gun.updateMatrixWorld(true);
+    freeHandSync(); rig.solve(); syncPoseUI(); return;
+  }
   if (editing === 'L' && isLook()) {
     const a = currentAnchor('L');
     a.pos = [freeHandle.position.x, freeHandle.position.y, freeHandle.position.z];
@@ -111,10 +124,16 @@ function syncUI() {
   $('poseBox').style.display = editing === 'G' ? 'block' : 'none';
   $('handBox').style.display = editing === 'G' ? 'none' : 'block';
   const look = isLook();
-  for (const s2 of ['R', 'L'] as Side[]) handles[s2].visible = editing !== 'G' && !(s2 === 'L' && look);
+  if (look) {
+    const ar = rig.anchors.R;
+    new THREE.Matrix4().compose(new THREE.Vector3(...ar.pos), new THREE.Quaternion(...ar.quat), new THREE.Vector3(1, 1, 1))
+      .premultiply(rig.gun.matrix).decompose(rightCarry.position, rightCarry.quaternion, rightCarry.scale);
+  }
+  rightCarry.visible = look && editing === 'R';
+  for (const s2 of ['R', 'L'] as Side[]) handles[s2].visible = editing !== 'G' && !look;
   freeHandle.visible = look && editing === 'L';
-  gizmo.attach(editing === 'G' ? rig.gun : editing === 'L' && look ? freeHandle : handles[side]);
-  $('handCtx').textContent = editing === 'L' && look ? 'LEFT HAND ON THE BUNKER · ' + (poseBunker === 'any' ? 'ANY' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + poseAction.replace('look', 'LOOK ').replace('in', ' START').replace('out', ' OUT').toUpperCase() : editing === 'L' ? 'LEFT HAND ON THE MARKER' : 'RIGHT HAND ON THE MARKER';
+  gizmo.attach(editing === 'G' ? rig.gun : editing === 'L' && look ? freeHandle : editing === 'R' && look ? rightCarry : handles[side]);
+  $('handCtx').textContent = editing === 'L' && look ? 'LEFT HAND ON THE BUNKER · ' + (poseBunker === 'any' ? 'ANY' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + poseAction.replace('look', 'LOOK ').replace('in', ' START').replace('out', ' OUT').toUpperCase() : editing === 'L' ? 'LEFT HAND ON THE MARKER' : look ? 'RIGHT HAND, MARKER IN HAND · drag to press it into the bunker' : 'RIGHT HAND ON THE MARKER';
   $('lookHint').style.display = look ? 'block' : 'none';
   syncJoint(); syncPoseUI();
 }
@@ -140,6 +159,7 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', 
     poses = { ...defaults, ...(loadSavedPoses() ?? {}) };
   }
   rig.root.add(freeHandle); freeHandle.add(mark(0x3fe0c5)); freeHandle.visible = false;
+  rig.root.add(rightCarry); rightCarry.add(mark(0xff4655)); rightCarry.visible = false;
   applyPose();
   rig.solve();
   const gp = rig.gun.getWorldPosition(new THREE.Vector3());

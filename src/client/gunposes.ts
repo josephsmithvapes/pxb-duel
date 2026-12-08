@@ -65,16 +65,26 @@ export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THR
   const peekR = rotAbout(line, -0.42, mid, rest); peekR.position.x -= 0.05; peekR.position.z += 0.04;
   const peekL = rotAbout(line, 0.42, mid, rest); peekL.position.x -= 0.09; peekL.position.z += 0.04;
   // quick look: marker held low in the right hand, left hand flat on the bunker face
-  const low = rotAbout(new THREE.Vector3(1, 0, 0), -0.3, pivot, rest); low.position.y -= 0.035; low.position.z += 0.05; low.position.x += 0.03;
+  // quick look, tight tuck: marker stood up in the right hand (barrel to the sky), right hand
+  // against the bunker, left palm open and flat on the bunker face. The head leans; the hands
+  // stay on the bunker, so between START and OUT they slide across the view by the lean.
+  const upright = rotAbout(new THREE.Vector3(1, 0, 0), 1.3, pivot, rest);
+  const gripAt = (x: number) => {
+    const p = { position: upright.position.clone(), quaternion: upright.quaternion.clone() };
+    p.position.add(new THREE.Vector3(x, -0.36, -0.3).sub(pivot)); // right grip low against the face, hopper below eye level
+    return p;
+  };
   // palm turned from facing the front grip (+X) to facing the bunker face ahead (-Z), fingers up
   const turn = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 0, -1), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, -1, 0)));
   const hq = turn.multiply(leftGripQuat ? leftGripQuat.clone() : new THREE.Quaternion());
   const handOn = (x: number): import('./handrig').Anchor =>
-    ({ pos: [x, -0.3, -0.36], quat: [hq.x, hq.y, hq.z, hq.w], curl: -25, index: -25, thumb: -10, on: true });
-  const look = (x: number) => ({ ...toPose(low), hand: handOn(x) });
+    ({ pos: [x, -0.08, -0.35], quat: [hq.x, hq.y, hq.z, hq.w], curl: -25, index: -28, thumb: -12, on: true });
+  const LEAN = 0.34; // head lean in a look (matches COVER.headEdge)
+  const look = (gunX: number, handX: number) => ({ ...toPose(gripAt(gunX)), hand: handOn(handX) });
   return {
     rest: toPose(rest), peekR: toPose(peekR), peekL: toPose(peekL), top: toPose(rest),
     // the bunker edge sits 0.30 m to the side when tucked and just behind the eye when out
-    lookRin: look(-0.04), lookRout: look(-0.4), lookLin: look(0.04), lookLout: look(0.4),
+    lookRin: look(0.15, -0.1), lookRout: look(0.15 - LEAN, -0.1 - LEAN),
+    lookLin: look(0.15, -0.1), lookLout: look(0.15 + LEAN, -0.1 + LEAN),
   };
 }
