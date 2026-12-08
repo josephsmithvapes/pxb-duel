@@ -178,14 +178,25 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
 
   // ---- every clip ----
   heading('ALL CLIPS');
-  el('div', { className: 'hint', textContent: '● = has its own grip settings' });
+  el('div', { className: 'hint', textContent: '● = has its own grip settings · ⇋ = play mirrored · 1H/2H = one- or two-handed (saves right away)' });
   const clipBtns = new Map<string, HTMLButtonElement>();
+  const handBtns = new Map<string, HTMLButtonElement>();
   for (const c of clips) {
     const row = el('div', { className: 'row2' });
     clipBtns.set(c, el('button', { style: 'flex: 1 1 70%; text-align: left', onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) }, row));
-    clipBtns.set(c + '~M', el('button', { style: 'flex: 0 0 64px', title: 'play mirrored', onclick: () => body!.play(c + '~M', 0.2, 1, /death/.test(c)) }, row));
+    clipBtns.set(c + '~M', el('button', { style: 'flex: 0 0 40px', title: 'play mirrored', onclick: () => body!.play(c + '~M', 0.2, 1, /death/.test(c)) }, row));
+    // one- or two-handed for this clip: 2H = the other hand on the marker, 1H = that arm keeps the animation
+    const hb = el('button', { style: 'flex: 0 0 44px', title: 'one- or two-handed', onclick: () => {
+      const g = body!.gripFor(c); g.other.on = !g.other.on; if (g.other.on && g.other.w < 0.05) g.other.w = 1;
+      body!.gripSet.clips[c] = g; saveGripSet(body!.gripSet);
+      if (body!.currentClip() === c) body!.setGrip(g, true); else body!.play(c, 0.2, 1, /death/.test(c));
+    } }, row);
+    handBtns.set(c, hb);
   }
-  setInterval(() => { for (const [c, b] of clipBtns) b.textContent = (body!.hasOwnGrip(c) ? '● ' : '') + (c.endsWith('~M') ? '⇋' : nice(c)); }, 500);
+  setInterval(() => {
+    for (const [c, b] of clipBtns) b.textContent = (body!.hasOwnGrip(c) ? '● ' : '') + (c.endsWith('~M') ? '⇋' : nice(c));
+    for (const [c, b] of handBtns) { const two = body!.gripFor(c).other.on; b.textContent = two ? '2H' : '1H'; b.classList.toggle('on', two); }
+  }, 400);
   body.play(moves.aim.clip, 0, moves.aim.speed);
 
   (window as unknown as { __an: unknown }).__an = { play: (n: string) => body!.play(n), clips, camera, orbit, body, gizmo, kit: (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); } };
