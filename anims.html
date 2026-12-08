@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>PXB Duel · Animations</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #0f1419; color: #ece8e1; font-family: 'Barlow Condensed', system-ui, sans-serif; overflow: hidden; }
+    canvas { display: block; }
+    #panel { position: fixed; top: 12px; left: 12px; bottom: 12px; width: 230px; background: rgba(15,20,25,.88); border: 1px solid #2a3440; padding: 10px; overflow-y: auto; }
+    h1 { font-size: 18px; letter-spacing: .12em; margin: 0 0 8px; }
+    button { display: block; width: 100%; margin: 3px 0; padding: 7px 8px; background: #1c2530; color: #ece8e1; border: 1px solid #2a3440; text-align: left; font: inherit; font-size: 14px; letter-spacing: .06em; cursor: pointer; }
+    button.on { background: #ff4655; border-color: #ff4655; }
+    .grp { margin: 10px 0 2px; font-size: 12px; opacity: .6; letter-spacing: .14em; }
+    #info { position: fixed; right: 14px; bottom: 12px; font-size: 14px; opacity: .8; }
+  </style>
+</head>
+<body>
+  <div id="panel"><h1>ANIMATIONS</h1><div id="list"></div></div>
+  <div id="info"></div>
+  <script type="module" src="/src/anims/main.ts"></script>
+</body>
+</html>
