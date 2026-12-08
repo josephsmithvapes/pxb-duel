@@ -9,7 +9,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type Anchor } from '../client/handrig';
-import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, LOOK_ACTIONS, type GunPoses, type PoseAction } from '../client/gunposes';
+import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, HAND_ON_BUNKER, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker, BunkerKind } from '../shared/field';
 
@@ -88,7 +88,7 @@ function mark(color: number) {
   return g;
 }
 
-const isLook = () => LOOK_ACTIONS.includes(poseAction);
+const isLook = () => HAND_ON_BUNKER.includes(poseAction);
 /** The anchor the hand controls edit: the left hand's bunker anchor in a look pose, else the marker anchor. */
 function currentAnchor(s: Side = side): Anchor {
   if (s === 'L' && isLook()) {
@@ -133,7 +133,7 @@ function syncUI() {
   for (const s2 of ['R', 'L'] as Side[]) handles[s2].visible = editing !== 'G' && !look;
   freeHandle.visible = look && editing === 'L';
   gizmo.attach(editing === 'G' ? rig.gun : editing === 'L' && look ? freeHandle : editing === 'R' && look ? rightCarry : handles[side]);
-  $('handCtx').textContent = editing === 'L' && look ? 'LEFT HAND ON THE BUNKER · ' + (poseBunker === 'any' ? 'ANY' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + poseAction.replace('look', 'LOOK ').replace('in', ' START').replace('out', ' OUT').toUpperCase() : editing === 'L' ? 'LEFT HAND ON THE MARKER' : look ? 'RIGHT HAND, MARKER IN HAND · drag to press it into the bunker' : 'RIGHT HAND ON THE MARKER';
+  $('handCtx').textContent = editing === 'L' && look ? 'LEFT HAND ON THE BUNKER · ' + (poseBunker === 'any' ? 'ANY' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + (poseAction === 'tuck' ? 'TUCK' : poseAction.replace('look', 'LOOK ').replace('in', ' START').replace('out', ' OUT').toUpperCase()) : editing === 'L' ? 'LEFT HAND ON THE MARKER' : look ? 'RIGHT HAND, MARKER IN HAND · drag to press it into the bunker' : 'RIGHT HAND ON THE MARKER';
   $('lookHint').style.display = look ? 'block' : 'none';
   syncJoint(); syncPoseUI();
 }
@@ -182,6 +182,7 @@ const KINDS: Record<string, { b: Bunker; eye: number; top: number }> = {
 function showContext() {
   context.clear();
   const kind = poseBunker === 'any' ? (poseAction === 'rest' ? null : poseAction === 'top' ? 'brick' : 'temple') : poseBunker;
+  if (poseAction === 'rest' && poseBunker !== 'any') { /* rest is the open-field hold: no bunker */ }
   const LOOKX: Partial<Record<PoseAction, (hx: number) => number>> = { lookRin: (hx) => 0.3 - hx, lookRout: (hx) => -0.04 - hx, lookLin: (hx) => -0.3 + hx, lookLout: (hx) => 0.04 + hx };
   if (!kind || !rig) return;
   const k = KINDS[kind], b = k.b;

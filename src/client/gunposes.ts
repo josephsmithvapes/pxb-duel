@@ -4,8 +4,14 @@
 import * as THREE from 'three';
 import { solveLaunch } from './paint';
 
-export type PoseAction = 'rest' | 'peekR' | 'peekL' | 'top' | 'lookRin' | 'lookRout' | 'lookLin' | 'lookLout';
+export type PoseAction = 'rest' | 'tuck' | 'peekR' | 'peekL' | 'top' | 'lookRin' | 'lookRout' | 'lookLin' | 'lookLout';
 export const LOOK_ACTIONS: PoseAction[] = ['lookRin', 'lookRout', 'lookLin', 'lookLout'];
+/** poses where the left hand is off the marker, braced on the bunker */
+export const HAND_ON_BUNKER: PoseAction[] = ['tuck', ...LOOK_ACTIONS];
+/** the same moment seen from the other side (used for the left-handed mirror) */
+export function mirrorAction(a: PoseAction): PoseAction {
+  return ({ peekR: 'peekL', peekL: 'peekR', lookRin: 'lookLin', lookLin: 'lookRin', lookRout: 'lookLout', lookLout: 'lookRout' } as Partial<Record<PoseAction, PoseAction>>)[a] ?? a;
+}
 export interface GunPose {
   pos: [number, number, number]; quat: [number, number, number, number];
   /** left hand off the marker, in eye space (braced on the bunker) — used by the look poses */
@@ -26,6 +32,21 @@ export function savePoses(p: GunPoses) { try { localStorage.setItem(POSE_KEY, JS
 
 export function poseFor(poses: GunPoses, bunker: string | null, action: PoseAction): GunPose {
   return (bunker && poses[bunker + '.' + action]) || poses[action] || poses.rest;
+}
+
+/** Blend two poses (marker transform and the braced hand). */
+export function blendPose(a: GunPose, b: GunPose, t: number, blendHand: (x: import('./handrig').Anchor, y: import('./handrig').Anchor, w: number) => import('./handrig').Anchor): GunPose {
+  if (t <= 0) return a; if (t >= 1) return b;
+  const p = new THREE.Vector3(...a.pos).lerp(new THREE.Vector3(...b.pos), t);
+  const q = new THREE.Quaternion(...a.quat).slerp(new THREE.Quaternion(...b.quat), t);
+  let hand: import('./handrig').Anchor | undefined;
+  if (a.hand || b.hand) {
+    const ha = a.hand ?? b.hand!, hb = b.hand ?? a.hand!;
+    const hp = new THREE.Vector3(...ha.pos).lerp(new THREE.Vector3(...hb.pos), t);
+    const hq = new THREE.Quaternion(...ha.quat).slerp(new THREE.Quaternion(...hb.quat), t);
+    hand = { ...blendHand(ha, hb, t), pos: [hp.x, hp.y, hp.z], quat: [hq.x, hq.y, hq.z, hq.w] };
+  }
+  return { pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w], hand };
 }
 
 const toPose = (o: { position: THREE.Vector3; quaternion: THREE.Quaternion }): GunPose =>
@@ -83,6 +104,8 @@ export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THR
   const look = (gunX: number, handX: number) => ({ ...toPose(gripAt(gunX)), hand: handOn(handX) });
   return {
     rest: toPose(rest), peekR: toPose(peekR), peekL: toPose(peekL), top: toPose(rest),
+    // tucked in the middle of a bunker: marker up, left palm on the bunker
+    tuck: look(0.15, -0.1),
     // the bunker edge sits 0.30 m to the side when tucked and just behind the eye when out
     lookRin: look(0.15, -0.1), lookRout: look(0.15 - LEAN, -0.1 - LEAN),
     lookLin: look(0.15, -0.1), lookLout: look(0.15 + LEAN, -0.1 + LEAN),

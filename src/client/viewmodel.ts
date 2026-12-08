@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { HandRig, loadSavedAnchors, blendAnchor, type Anchors, type Anchor } from './handrig';
-import { defaultPoses, loadSavedPoses, poseFor, type GunPoses, type PoseAction } from './gunposes';
+import { defaultPoses, loadSavedPoses, poseFor, blendPose, mirrorAction, type GunPoses, type GunPose, type PoseAction } from './gunposes';
 
 export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number; tilt: number }
 export const DEFAULT_TUNE: VMTune = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, scale: 1, tilt: 0 };
@@ -72,11 +72,14 @@ export class Viewmodel {
   // marker poses (rest / peeks, per bunker), set in the anchor editor; the hands follow via IK
   poses: GunPoses | null = null;
   private poseKind: string | null = null; private poseAction: PoseAction = 'rest'; private poseTo: PoseAction | null = null; private poseT = 0;
-  private freeW = 0; private freeHand: Anchor | null = null;
-  private curPos = new THREE.Vector3(); private curQuat = new THREE.Quaternion(); private poseInit = false;
   private gripPivot = new THREE.Vector3();
   /** Pose to show; with `to` and `t`, blend between two poses (look start -> look out). */
   setPose(kind: string | null, action: PoseAction, to: PoseAction | null = null, t = 0) { this.poseKind = kind; this.poseAction = action; this.poseTo = to; this.poseT = t; }
+  /** which hand holds the marker; the switch is animated */
+  gunHand: 'R' | 'L' = 'R';
+  private handT = 0; // 0 = right-handed, 1 = left-handed
+  private gunLat = new THREE.Matrix4(); // reflection across the marker's own symmetry plane
+  private cur: { gun: THREE.Matrix4; R: THREE.Matrix4; L: THREE.Matrix4; fR: Anchor; fL: Anchor } | null = null;
 
   private setupPoses() {
     const rig = this.rig!;
@@ -84,30 +87,69 @@ export class Viewmodel {
     const lq = rig.gun.quaternion.clone().multiply(new THREE.Quaternion(...rig.anchors.L.quat)); // left grip, root space
     const defs = defaultPoses(rig.gun, this.barrel as THREE.Mesh, this.gripPivot, lq);
     this.poses = { ...defs, ...(loadSavedPoses() ?? {}) };
+    // the marker's lateral axis = its thinnest extent in its own space
+    const bb = new THREE.Box3(); const inv = new THREE.Matrix4().copy(rig.gun.matrixWorld).invert();
+    rig.gun.traverse((o) => { const m = o as THREE.Mesh; if (m.isMesh && m.geometry) { m.geometry.computeBoundingBox(); bb.union(m.geometry.boundingBox!.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld))); } });
+    const size = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+    const ax = size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
+    const sc = new THREE.Vector3(1, 1, 1).setComponent(ax, -1);
+    this.gunLat = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z).multiply(new THREE.Matrix4().makeScale(sc.x, sc.y, sc.z)).multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+  }
+
+  private posed(action: PoseAction, to: PoseAction | null): GunPose {
+    const p = poseFor(this.poses!, this.poseKind, action);
+    return to ? blendPose(p, poseFor(this.poses!, this.poseKind, to), this.poseT, blendAnchor) : p;
+  }
+
+  /** World (root-space) targets for the marker and both hands, right-handed. */
+  private targets(p: GunPose) {
+    const rig = this.rig!, M = (pos: number[], quat: number[]) => new THREE.Matrix4().compose(new THREE.Vector3(...pos), new THREE.Quaternion(...quat), new THREE.Vector3(1, 1, 1));
+    const gun = M(p.pos, p.quat);
+    const R = gun.clone().multiply(M(rig.anchors.R.pos, rig.anchors.R.quat));
+    const L = p.hand ? M(p.hand.pos, p.hand.quat) : gun.clone().multiply(M(rig.anchors.L.pos, rig.anchors.L.quat));
+    return { gun, R, L, fR: rig.anchors.R, fL: p.hand ?? rig.anchors.L };
+  }
+
+  /** The same hold mirrored to the left hand: marker in the left hand, right hand on the front grip. */
+  private mirrored(t: ReturnType<Viewmodel['targets']>) {
+    const rig = this.rig!, Mx = new THREE.Matrix4().makeScale(-1, 1, 1);
+    return {
+      gun: Mx.clone().multiply(t.gun).multiply(this.gunLat),
+      R: Mx.clone().multiply(t.L).multiply(rig.handMirrorInv),
+      L: Mx.clone().multiply(t.R).multiply(rig.handMirror),
+      fR: t.fL, fL: t.fR,
+    };
   }
 
   private applyPose(dt: number) {
-    const rig = this.rig!, p = poseFor(this.poses!, this.poseKind, this.poseAction);
-    const p2 = this.poseTo ? poseFor(this.poses!, this.poseKind, this.poseTo) : p;
-    const tp = new THREE.Vector3(...p.pos).lerp(new THREE.Vector3(...p2.pos), this.poseT);
-    const tq = new THREE.Quaternion(...p.quat).slerp(new THREE.Quaternion(...p2.quat), this.poseT);
-    // free left hand (braced on the bunker) for the look poses
-    const h1 = p.hand, h2 = p2.hand;
-    if (h1 || h2) {
-      const a = h1 ?? h2!, b = h2 ?? h1!;
-      const hp = new THREE.Vector3(...a.pos).lerp(new THREE.Vector3(...b.pos), this.poseT);
-      const hq = new THREE.Quaternion(...a.quat).slerp(new THREE.Quaternion(...b.quat), this.poseT);
-      this.freeHand = { ...blendAnchor(a, b, this.poseT), pos: [hp.x, hp.y, hp.z], quat: [hq.x, hq.y, hq.z, hq.w] };
+    const rig = this.rig!;
+    // marker to the other hand over the switch time
+    const target = this.gunHand === 'L' ? 1 : 0;
+    this.handT += Math.sign(target - this.handT) * Math.min(Math.abs(target - this.handT), dt / 0.35);
+    const right = this.targets(this.posed(this.poseAction, this.poseTo));
+    let goal = right;
+    if (this.handT > 0.001) {
+      const left = this.mirrored(this.targets(this.posed(mirrorAction(this.poseAction), this.poseTo ? mirrorAction(this.poseTo) : null)));
+      goal = this.handT >= 0.999 ? left : blendTargets(right, left, smooth(this.handT));
     }
-    this.freeW += ((h1 || h2 ? 1 : 0) - this.freeW) * (1 - Math.exp(-14 * dt));
-    rig.free.L = this.freeHand && this.freeW > 0.001 ? { anchor: this.freeHand, w: this.freeW } : null;
-    if (!this.poseInit) { this.curPos.copy(tp); this.curQuat.copy(tq); this.poseInit = true; }
-    const k = 1 - Math.exp(-16 * dt);
-    this.curPos.lerp(tp, k); this.curQuat.slerp(tq, k);
-    // extra barrel tilt from the settings panel, about the right grip
-    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(this.tune.tilt));
-    rig.gun.position.copy(this.curPos).sub(this.gripPivot).applyQuaternion(q).add(this.gripPivot);
-    rig.gun.quaternion.copy(q).multiply(this.curQuat);
+    // ease toward the goal so pose changes glide
+    const k = this.cur ? 1 - Math.exp(-16 * dt) : 1;
+    this.cur = this.cur ? blendTargets(this.cur, goal, k) : goal;
+    // extra barrel tilt from the settings panel, about the holding hand
+    const holder = this.handT > 0.5 ? this.cur.L : this.cur.R;
+    const pivot = new THREE.Vector3().setFromMatrixPosition(holder);
+    const tilt = new THREE.Matrix4().makeTranslation(pivot.x, pivot.y, pivot.z)
+      .multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(this.tune.tilt)))
+      .multiply(new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z));
+    const gun = tilt.clone().multiply(this.cur.gun), R = tilt.clone().multiply(this.cur.R), L = tilt.clone().multiply(this.cur.L);
+    gun.decompose(rig.gun.position, rig.gun.quaternion, new THREE.Vector3());
+    // both hands are driven by world targets here (blending between grips needs it)
+    const asAnchor = (m: THREE.Matrix4, f: Anchor): Anchor => {
+      const p = new THREE.Vector3(), q = new THREE.Quaternion(); m.decompose(p, q, new THREE.Vector3());
+      return { ...f, pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w], on: true };
+    };
+    rig.free.R = { anchor: asAnchor(R, this.cur.fR), w: 1 };
+    rig.free.L = { anchor: asAnchor(L, this.cur.fL), w: 1 };
   }
 
   private lastDt = 1 / 60;
@@ -169,4 +211,15 @@ export class Viewmodel {
       this.swayX * 0.4 + this.sw * 0.5,
     );
   }
+}
+
+const smooth = (t: number) => t * t * (3 - 2 * t);
+type Targets = { gun: THREE.Matrix4; R: THREE.Matrix4; L: THREE.Matrix4; fR: Anchor; fL: Anchor };
+function blendM(a: THREE.Matrix4, b: THREE.Matrix4, t: number) {
+  const pa = new THREE.Vector3(), qa = new THREE.Quaternion(), pb = new THREE.Vector3(), qb = new THREE.Quaternion(), s = new THREE.Vector3();
+  a.decompose(pa, qa, s); b.decompose(pb, qb, s);
+  return new THREE.Matrix4().compose(pa.lerp(pb, t), qa.slerp(qb, t), new THREE.Vector3(1, 1, 1));
+}
+function blendTargets(a: Targets, b: Targets, t: number): Targets {
+  return { gun: blendM(a.gun, b.gun, t), R: blendM(a.R, b.R, t), L: blendM(a.L, b.L, t), fR: blendAnchor(a.fR, b.fR, t), fL: blendAnchor(a.fL, b.fL, t) };
 }

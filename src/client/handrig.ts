@@ -49,6 +49,8 @@ export class HandRig {
   curlSign: Record<Side, number> = { R: -1, L: -1 };
   /** a hand placed in eye space instead of on the marker (e.g. braced on the bunker), blended by w */
   free: Record<Side, { anchor: Anchor; w: number } | null> = { R: null, L: null };
+  /** left-hand frame = Mx * right-hand frame * handMirror (from the bind pose); used to mirror holds */
+  handMirror = new THREE.Matrix4(); handMirrorInv = new THREE.Matrix4();
 
   /** Call after the hold pose has been applied once, so defaults match the current look. */
   constructor(root: THREE.Object3D) {
@@ -98,6 +100,18 @@ export class HandRig {
     }
     this.defaults = defaults;
     this.anchors = structuredClone(defaults);
+
+    // how the left hand bone's frame mirrors the right's, from the bind pose
+    let skinned: THREE.SkinnedMesh | undefined;
+    root.traverse((o) => { if (!skinned && (o as THREE.SkinnedMesh).isSkinnedMesh) skinned = o as THREE.SkinnedMesh; });
+    if (skinned) {
+      const sk = skinned.skeleton;
+      const bind = (b: THREE.Bone) => new THREE.Matrix4().extractRotation(sk.boneInverses[sk.bones.indexOf(b)].clone().invert());
+      const Rr = bind(this.arms.R.hand), Rl = bind(this.arms.L.hand);
+      const Mx = new THREE.Matrix4().makeScale(-1, 1, 1);
+      this.handMirror = Mx.multiply(Rr).invert().multiply(Rl);
+      this.handMirrorInv = this.handMirror.clone().invert();
+    }
   }
 
   setAnchors(a: Anchors | null) { this.anchors = a ? structuredClone(a) : structuredClone(this.defaults); }

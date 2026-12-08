@@ -48,6 +48,8 @@ export interface PlayerState {
   lookCam: number; // camera-relative side of the current look / peek (+1 right, -1 left)
   peekHeld: number; // how long the stick has been held on this peek
   lookTimer: number; // auto quick look after a tap
+  gunHand: 'R' | 'L'; // which hand holds the marker
+  switchT: number; // >0 while switching hands
   runStall: number; runLast: number;
 }
 
@@ -65,7 +67,7 @@ export function newPlayer(side: 1 | -1): PlayerState {
     x: 0, z: FIELD.startZ * side, yaw: side === 1 ? 0 : Math.PI, pitch: 0, mode: 'free', stance: 'stand',
     eyeH: TUNING.eyeStand, lean: 0, leanOffset: 0, popUp: 0, sprinting: false, sprintLock: 0,
     slide: 0, slideDirX: 0, slideDirZ: 0, speed: 0,
-    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0, looking: false, lookCam: 0, peekHeld: 0, lookTimer: 0,
+    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0, looking: false, lookCam: 0, peekHeld: 0, lookTimer: 0, gunHand: 'R', switchT: 0,
     runStall: 0, runLast: 0,
   };
 }
@@ -81,6 +83,7 @@ function startRun(s: PlayerState, i: PlayerInput) {
 }
 
 export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
+  if (s.switchT > 0) s.switchT = Math.max(0, s.switchT - dt);
   s.yaw += i.yawDelta;
   s.pitch = Math.max(-1.45, Math.min(1.45, s.pitch + i.pitchDelta));
 
@@ -96,6 +99,7 @@ export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
 }
 
 function leaveCover(s: PlayerState) {
+  if (s.gunHand !== 'R') { s.gunHand = 'R'; s.switchT = COVER.switchTime; }
   s.peekLock = 0; s.peekDepth = 0; s.head = 0; s.looking = false; s.lookTimer = 0;
   s.mode = 'free'; s.stance = s.spot && s.spot.eye < 1.2 ? 'kneel' : 'stand';
   s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0;
@@ -214,16 +218,24 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   s.exposed = Math.min(1, Math.max(amount, s.rise));
   s.lean = expo(s.lean, camSide * Math.min(1, amount), 18, dt);
   s.leanOffset = 0; s.speed = 0; s.sprinting = false; s.slide = 0;
-  // right-handed: peeking out the left side costs a quick hand switch before you can shoot
-  s.offSideT = camSide < 0 ? s.offSideT + dt : 0;
-  s.canFire = !s.looking && !(camSide < 0 && s.offSideT < COVER.offSideDelay);
+  // hand switch: the marker goes to the hand on the side of the bunker you're on.
+  // Crossing the bunker's middle (as you see it) swaps hands; you can't shoot mid-swap.
+  const rxn = Math.cos(s.yaw), rzn = -Math.sin(s.yaw);
+  const flipNow = rxn * sp.tx + rzn * sp.tz >= 0 ? 1 : -1;
+  const fromMid = (s.lateral + s.head * 0.5) - (sp.uMin + sp.uMax) / 2;
+  if (Math.abs(fromMid) > 0.06) {
+    const want: 'R' | 'L' = fromMid * flipNow > 0 ? 'R' : 'L';
+    if (want !== s.gunHand) { s.gunHand = want; s.switchT = COVER.switchTime; }
+  }
+  s.offSideT = 0;
+  s.canFire = !s.looking && s.switchT <= 0;
 }
 
 function stepFree(s: PlayerState, i: PlayerInput, dt: number) {
   const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw);
   const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
   const mag = Math.min(1, Math.hypot(i.moveX, i.moveY));
-  s.canFire = true; s.exposed = 1; s.peekSide = 0;
+  s.canFire = s.switchT <= 0; s.exposed = 1; s.peekSide = 0;
 
   if (s.slide <= 0) {
     if (i.sprint && i.moveY > 0.3 && Math.abs(s.lean) < 0.2) { if (!s.sprinting) s.sprintLock = TUNING.sprintCommit; s.sprinting = true; s.stance = 'stand'; }
