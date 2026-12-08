@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker } from '../shared/field';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -149,7 +149,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   let followStart: { g: ReturnType<BotBody['gripData']>; m: THREE.Matrix4 } | null = null;
   let dragging = false, spotsBefore = body.spotsWorld();
   gizmo.addEventListener('dragging-changed', (e) => {
-    dragging = !!e.value; if (dragging) spotsBefore = body!.spotsWorld();
+    dragging = !!e.value; if (dragging) { body!.levelBake(); spotsBefore = body!.spotsWorld(); }
     if (dragging && editing === 'follow') { body!.gun.updateMatrixWorld(true); followStart = { g: body!.gripData(), m: body!.gun.matrixWorld.clone() }; }
   });
   gizmo.addEventListener('objectChange', () => {
@@ -213,6 +213,11 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   psize.oninput = () => { const f = body!.packFit(); f.s = +psize.value; body!.applyPackFit(f); };
   el('button', { textContent: 'SAVE PACK', onclick: (e: MouseEvent) => { try { localStorage.setItem(BOT_PACK_KEY, JSON.stringify(body!.packFit())); } catch { /* ignore */ } flash(e.target as HTMLButtonElement, 'SAVED'); } }, packRow2);
   el('button', { textContent: 'RESET PACK', onclick: () => { try { localStorage.removeItem(BOT_PACK_KEY); } catch { /* ignore */ } body!.applyPackFit(null); psize.value = '1'; body!.packRestWorld(pproxy.position, pproxy.quaternion); } }, packRow2);
+  // two-handed clips you haven't set up start with the marker level, pointing at the horizon ahead of her
+  const lvBtn = el('button', {});
+  const showLv = () => { lvBtn.textContent = 'LEVEL MARKER ON 2H CLIPS: ' + (body!.levelOn ? 'ON' : 'OFF'); lvBtn.classList.toggle('on', body!.levelOn); };
+  lvBtn.onclick = () => { body!.levelOn = !body!.levelOn; try { localStorage.setItem(BOT_LEVEL_KEY, body!.levelOn ? 'on' : 'off'); } catch { /* ignore */ } showLv(); }; showLv();
+  el('div', { className: 'hint', textContent: 'Two-handed clips without their own settings hold the marker level, out at the horizon. Start adjusting and that becomes your starting point.' });
   const grow = el('div', { className: 'row2' });
   const modeBtn = el('button', { textContent: 'MOVE' }, grow);
   const pauseBtn = el('button', { textContent: 'PAUSE' }, grow);

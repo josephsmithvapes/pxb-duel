@@ -104,6 +104,8 @@ export const BOT_MIRROR_KEY = 'pxb.botmirror.v1';
 export const BOT_PACK_KEY = 'pxb.botpack.v1';
 export type PackFit = { p: number[]; q: number[]; s: number };
 export function loadPackFit(): PackFit | null { try { return JSON.parse(localStorage.getItem(BOT_PACK_KEY) || 'null'); } catch { return null; } }
+export const BOT_LEVEL_KEY = 'pxb.botlevel.v1';
+export function loadLevel(): boolean { try { return localStorage.getItem(BOT_LEVEL_KEY) !== 'off'; } catch { return true; } }
 export function loadAutoMirror(): boolean { try { return localStorage.getItem(BOT_MIRROR_KEY) !== 'off'; } catch { return true; } }
 export function saveAutoMirror(on: boolean) { try { localStorage.setItem(BOT_MIRROR_KEY, on ? 'on' : 'off'); } catch { /* ignore */ } }
 export function loadBotMoves(): BotMoves {
@@ -296,6 +298,25 @@ export class BotBody {
   seek(t: number) { if (this.cur) { this.cur.time = t; this.cur.paused = false; } }
   clipNames() { return [...this.clips.keys()].filter((n) => !this.isMirror(n)); }
   hasOwnGrip(clip: string) { return !!this.gripSet.clips[clip]; }
+  /** level the marker on two-handed clips that have no grip of their own yet (Bot Setup toggle) */
+  levelOn = loadLevel();
+  private levelBaked = new Set<string>();
+  levelingNow = false;
+  private shouldLevel() {
+    const c = this.currentClip(), base = this.base(c), g = this.g;
+    return this.levelOn && !this.hasOwnGrip(c) && !this.hasOwnGrip(base) && !this.levelBaked.has(c)
+      && g.other.on && g.other.w > 0.5 && this.raiseW < 0.5 && !/death/.test(c);
+  }
+  /** you're about to adjust this clip: keep the level pose as the starting point (stored as the hand's offset) */
+  levelBake() {
+    if (!this.levelingNow) return;
+    const A = this.g.anchor, hand = this.hand[A];
+    const pos = hand.getWorldPosition(new THREE.Vector3()), quat = hand.getWorldQuaternion(new THREE.Quaternion());
+    const cq = this.chest.getWorldQuaternion(new THREE.Quaternion()), ci = cq.clone().invert();
+    const scale = this.root.children[0].scale.x || 1, ah = this.animHand[A];
+    this.g.delta[A] = { pos: pos.clone().sub(ah.pos).applyQuaternion(ci).divideScalar(scale).toArray(), quat: ci.clone().multiply(quat).multiply(ah.quat.clone().invert()).multiply(cq).toArray() };
+    this.levelBaked.add(this.currentClip()); this.levelingNow = false; this.goal = null;
+  }
   /** ready a mirrored clip so it can be played */
   ensureClip(name: string) { if (this.isMirror(name) && !this.actions.has(name)) this.mirrorClip(this.mirrorName(name)); }
 
@@ -376,7 +397,7 @@ export class BotBody {
   /** editor: stop easing toward the saved grip so live edits stick */
   hold() { this.goal = null; }
   /** copy of the live grip, for saving */
-  gripData(): BotGrip { return cloneGrip(this.g); }
+  gripData(): BotGrip { this.levelBake(); return cloneGrip(this.g); }
   /** live grip -> scene objects (marker parent and placement, hand spots) */
   private syncObjects() {
     const g = this.g, hb = this.hand[g.anchor];
@@ -422,6 +443,7 @@ export class BotBody {
   private W(o: THREE.Object3D) { o.updateWorldMatrix(true, false); return o.matrixWorld.clone(); }
   /** marker moved by the editor (gizmo already moved it): keep both hand spots where they were */
   markerMoved(spotsWorldBefore: Record<'R' | 'L', THREE.Matrix4>) {
+    this.levelBake();
     this.g.gun = { pos: this.gun.position.toArray(), quat: this.gun.quaternion.toArray() };
     const inv = this.W(this.gun).invert();
     for (const sd of ['R', 'L'] as const) {
@@ -433,6 +455,7 @@ export class BotBody {
   spotsWorld(): Record<'R' | 'L', THREE.Matrix4> { return { R: this.W(this.targets.R), L: this.W(this.targets.L) }; }
   /** a hand moved by the editor to this world pose; the marker stays where it is */
   handMoved(sd: 'R' | 'L', pos: THREE.Vector3, quat: THREE.Quaternion) {
+    this.levelBake();
     const gunWorld = this.W(this.gun);
     if (sd === this.g.anchor) {
       // anchor hand: store the move as an offset from the clip, then re-seat the marker so it doesn't move
@@ -453,6 +476,7 @@ export class BotBody {
   }
   /** hand the marker to the other hand: it seats in that palm (trigger grip), the first hand takes the front grip */
   swapAnchor(sd: 'R' | 'L') {
+    this.levelBake();
     if (this.g.anchor === sd) return;
     const other = sd === 'R' ? 'L' : 'R';
     // the marker keeps pointing where it points now; it slides so its grip sits where the new trigger hand is,
@@ -504,6 +528,7 @@ export class BotBody {
   }
   /** editor: rotate a body bone to this world rotation (stored as an offset from the clip) */
   boneRotated(name: string, worldQuat: THREE.Quaternion) {
+    this.levelBake();
     const bn = this.poseBones[name], base = this.clipLocal[name]; if (!bn || !base) return;
     const local = bn.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(worldQuat);
     this.g.bones = this.g.bones ?? {};
@@ -512,10 +537,12 @@ export class BotBody {
   }
   /** editor: hips dragged to this world position (stored as an offset from the clip, in her space) */
   hipsMoved(w: THREE.Vector3) {
+    this.levelBake();
     const iq = this.root.getWorldQuaternion(new THREE.Quaternion()).invert();
     this.g.hips = w.clone().sub(this.animHips).applyQuaternion(iq).toArray(); this.goal = null;
   }
   footMoved(sd: 'R' | 'L', w: THREE.Vector3) {
+    this.levelBake();
     const iq = this.root.getWorldQuaternion(new THREE.Quaternion()).invert();
     this.g.feet = this.g.feet ?? { R: [0, 0, 0], L: [0, 0, 0] };
     this.g.feet[sd] = w.clone().sub(this.animFoot[sd].pos).applyQuaternion(iq).toArray(); this.goal = null;
@@ -582,6 +609,7 @@ export class BotBody {
   }
   /** snap both hands onto their anchor points on the marker; the marker stays where it is */
   formHands() {
+    this.levelBake();
     const G = this.W(this.gun);
     const A = this.g.anchor, O = A === 'R' ? 'L' : 'R';
     const hw = G.clone().multiply(this.spotFor(A)), p = new THREE.Vector3(), q = new THREE.Quaternion(); hw.decompose(p, q, new THREE.Vector3());
@@ -613,8 +641,9 @@ export class BotBody {
     try { localStorage.setItem(BOT_HAND_ANCHORS_KEY, JSON.stringify({ trigger: rel(A), support: rel(O), fingers: { trigger: { ...f[A] }, support: { ...f[O] } }, curl })); } catch { /* ignore */ }
   }
   /** put the non-anchor hand back on the marker's grip */
-  snapOther() { const o = this.g.anchor === 'R' ? 'L' : 'R'; const t = new THREE.Vector3(), q = new THREE.Quaternion(); this.spotFor(o).decompose(t, q, new THREE.Vector3()); this.g.target[o] = { pos: t.toArray(), quat: q.toArray() }; this.syncObjects(); this.goal = null; }
-  resetHand(sd: 'R' | 'L') { this.g.delta[sd] = I_PQ(); this.syncObjects(); this.goal = null; }
+  snapOther() { this.levelBake(); const o = this.g.anchor === 'R' ? 'L' : 'R'; const t = new THREE.Vector3(), q = new THREE.Quaternion(); this.spotFor(o).decompose(t, q, new THREE.Vector3()); this.g.target[o] = { pos: t.toArray(), quat: q.toArray() }; this.syncObjects(); this.goal = null; }
+  resetHand(sd: 'R' | 'L') {
+    this.levelBake(); this.g.delta[sd] = I_PQ(); this.syncObjects(); this.goal = null; }
 
   /** A clip played on the other side: left and right bones swap and the body reflects across its middle. */
   private mirrorClip(name: string): THREE.AnimationClip | null {
@@ -761,6 +790,20 @@ export class BotBody {
         const Q = cq.clone().multiply(dq).multiply(cq.clone().invert()).multiply(this.animHand[A].quat);
         drive(A, P, Q, 1);
       }
+    }
+    // 1b) two-handed clips you haven't set up yet: marker level, pointing out at the horizon ahead of her
+    //     (her trigger hand turns to hold it there, grip where it is; the other hand follows the front grip)
+    this.levelingNow = this.shouldLevel();
+    if (this.levelingNow) {
+      this.gun.updateMatrixWorld(true);
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(rootQ).setY(0).normalize();
+      const up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3().crossVectors(up, fwd).normalize();
+      const qDes = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, up, fwd));
+      const gripW = this.gripPts[A].clone().applyMatrix4(this.gun.matrixWorld);
+      const gunW = new THREE.Matrix4().compose(gripW.clone().sub(this.gripPts[A].clone().applyQuaternion(qDes)), qDes, new THREE.Vector3(1, 1, 1));
+      const handW = gunW.multiply(this.gun.matrix.clone().invert());
+      const hp = new THREE.Vector3(), hq = new THREE.Quaternion(); handW.decompose(hp, hq, new THREE.Vector3());
+      drive(A, hp, hq, 1);
     }
     // 2) the other hand onto its spot on the marker (or left to the clip)
     this.raiseW += ((this.raise ? 1 : 0) - this.raiseW) * (dt > 0 ? Math.min(1, dt * 6) : 1);
@@ -912,7 +955,7 @@ export class PeekBot implements HitTarget {
   moves = loadBotMoves();
   autoMirror = loadAutoMirror();
   /** Bot Setup saved something (maybe in another tab): pick it up now */
-  reloadSetup() { this.moves = loadBotMoves(); this.autoMirror = loadAutoMirror(); this.char?.reloadGrips(); }
+  reloadSetup() { this.moves = loadBotMoves(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
