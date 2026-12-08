@@ -7,6 +7,8 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
+import { bunkerGeometry } from '../client/bunkers';
+import type { Bunker } from '../shared/field';
 import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
@@ -19,7 +21,10 @@ const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(2, 4, 3); 
 scene.add(new THREE.GridHelper(8, 16, 0x3a4a5a, 0x26323e));
 const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.02, 50); camera.position.set(1.6, 1.4, 3.2);
 const orbit = new OrbitControls(camera, renderer.domElement); orbit.target.set(0, 0.95, 0); orbit.update();
-addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+// frame her in the open space: right of the panel, above the timeline
+const frameView = () => { camera.setViewOffset(innerWidth, innerHeight, -150, 75, innerWidth, innerHeight); camera.updateProjectionMatrix(); };
+addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; frameView(); });
+frameView();
 const gizmo = new TransformControls(camera, renderer.domElement);
 gizmo.setSpace('local'); gizmo.setSize(0.7);
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value; });
@@ -118,7 +123,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   anchorBtns.R.onclick = () => body!.swapAnchor('R'); anchorBtns.L.onclick = () => body!.swapAnchor('L');
   // handles
   const trow = el('div', { className: 'row2' });
-  type Edit = 'gun' | 'R' | 'L' | 'bone' | 'pack' | 'hips' | 'footR' | 'footL' | 'follow';
+  type Edit = 'gun' | 'R' | 'L' | 'bone' | 'pack' | 'hips' | 'footR' | 'footL' | 'follow' | 'prop';
   let editing: Edit | null = null;
   const proxy = { R: new THREE.Object3D(), L: new THREE.Object3D() }; scene.add(proxy.R, proxy.L);
   const editBtns = {} as Record<Edit, HTMLButtonElement>;
@@ -151,6 +156,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     if (editing === 'gun') body!.markerMoved(spotsBefore);
     else if (editing === 'bone') body!.boneRotated(boneSel.value, bproxy.quaternion);
     else if (editing === 'pack') body!.packMoved(pproxy.position, pproxy.quaternion);
+    else if (editing === 'prop') saveProps();
     else if (editing === 'hips') body!.hipsMoved(lproxy.position);
     else if (editing === 'footR' || editing === 'footL') body!.footMoved(editing === 'footR' ? 'R' : 'L', lproxy.position);
     else if (editing === 'follow' && followStart) {
@@ -345,6 +351,110 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     drawTimeline();
     if (!(dragging && editing === 'bone')) { const bn = body.poseBones[boneSel.value]; if (bn) { bn.getWorldPosition(bproxy.position); bn.getWorldQuaternion(bproxy.quaternion); } }
   };
+
+  // ---- click a joint to grab it; click it again to switch move <-> rotate ----
+  type Joint = { key: string; label: string; col: number; obj: () => THREE.Object3D | null; modes: ('translate' | 'rotate')[]; grab: (m: 'translate' | 'rotate') => void };
+  const sel = { key: '', mode: 'translate' as 'translate' | 'rotate' };
+  const hdrSel = document.getElementById('hdrSel')!;
+  const highlight = () => { for (const [kk, bt] of Object.entries(editBtns)) bt.classList.toggle('on', kk === editing); };
+  const setMode = (m: 'translate' | 'rotate') => { gizmo.setMode(m); modeBtn.textContent = m === 'rotate' ? 'ROTATE' : 'MOVE'; gizmo.showX = gizmo.showY = gizmo.showZ = true; };
+  const attach = (o: THREE.Object3D) => { gizmo.attach(o); };
+  const grabBone = (name: string) => (m: 'translate' | 'rotate') => {
+    editing = 'bone'; boneSel.value = name; highlight(); setMode(m);
+    const bn = body!.poseBones[name]; if (bn) { bn.getWorldPosition(bproxy.position); bn.getWorldQuaternion(bproxy.quaternion); }
+    attach(bproxy);
+  };
+  const grabLeg = (k: 'hips' | 'footR' | 'footL', bone: string) => (m: 'translate' | 'rotate') => {
+    if (m === 'rotate') return grabBone(bone)(m);
+    editing = k; highlight(); setMode(m); syncLeg(); attach(lproxy);
+  };
+  const B = (n: string) => () => body!.poseBones[n] ?? null;
+  const joints: Joint[] = [
+    { key: 'gun', label: 'MARKER', col: 0xffd23a, obj: () => body!.gun, modes: ['translate', 'rotate'], grab: (m) => { editing = 'gun'; highlight(); setMode(m); attach(body!.gun); } },
+    { key: 'R', label: 'RIGHT HAND', col: 0xff4655, obj: () => body!.hand.R, modes: ['translate', 'rotate'], grab: (m) => { editing = 'R'; highlight(); setMode(m); attach(proxy.R); } },
+    { key: 'L', label: 'LEFT HAND', col: 0xff4655, obj: () => body!.hand.L, modes: ['translate', 'rotate'], grab: (m) => { editing = 'L'; highlight(); setMode(m); attach(proxy.L); } },
+    { key: 'hips', label: 'HIPS', col: 0x3cff96, obj: B('Hips'), modes: ['translate', 'rotate'], grab: grabLeg('hips', 'Hips') },
+    { key: 'footR', label: 'RIGHT FOOT', col: 0x3cff96, obj: B('RightFoot'), modes: ['translate', 'rotate'], grab: grabLeg('footR', 'RightFoot') },
+    { key: 'footL', label: 'LEFT FOOT', col: 0x3cff96, obj: B('LeftFoot'), modes: ['translate', 'rotate'], grab: grabLeg('footL', 'LeftFoot') },
+    { key: 'pack', label: 'POD PACK', col: 0xb14dff, obj: () => body!.pack?.bone ?? null, modes: ['translate', 'rotate'], grab: (m) => { editing = 'pack'; highlight(); setMode(m); body!.packRestWorld(pproxy.position, pproxy.quaternion); attach(pproxy); } },
+    ...([['Head', 'HEAD'], ['Neck', 'NECK'], ['Spine2', 'CHEST'], ['Spine1', 'MID SPINE'], ['Spine', 'LOW SPINE'], ['RightShoulder', 'RIGHT SHOULDER'], ['LeftShoulder', 'LEFT SHOULDER'], ['RightLeg', 'RIGHT KNEE'], ['LeftLeg', 'LEFT KNEE']] as const)
+      .map(([n, l]) => ({ key: n, label: l, col: 0x38d3ff, obj: B(n), modes: ['rotate'] as ('translate' | 'rotate')[], grab: grabBone(n) })),
+  ];
+  const dotGeo = new THREE.SphereGeometry(0.022, 12, 8);
+  const dots = joints.map((j) => { const m = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: j.col, depthTest: false, transparent: true, opacity: 0.9 })); m.renderOrder = 999; m.userData.joint = j; scene.add(m); return m; });
+  const showSel = () => {
+    const j = joints.find((x) => x.key === sel.key);
+    hdrSel.textContent = j ? `HOLDING: ${j.label} · ${sel.mode === 'rotate' ? 'ROTATE' : 'MOVE'}` + (j.modes.length > 1 ? ' · CLICK AGAIN TO ' + (sel.mode === 'rotate' ? 'MOVE' : 'ROTATE') : ' · ROTATE ONLY') + ' · ESC LETS GO'
+      : selProp ? `HOLDING: BUNKER · ${sel.mode === 'rotate' ? 'ROTATE' : 'MOVE'} · CLICK AGAIN TO ${sel.mode === 'rotate' ? 'MOVE' : 'ROTATE'} · ESC LETS GO`
+      : 'CLICK A DOT ON HER TO GRAB A JOINT · CLICK AGAIN: MOVE ↔ ROTATE · ESC LETS GO';
+  };
+  const letGo = () => { sel.key = ''; selProp = null; editing = null; highlight(); gizmo.detach(); showSel(); };
+  const grabJoint = (j: Joint) => {
+    selProp = null;
+    if (sel.key === j.key) { const i = j.modes.indexOf(sel.mode); sel.mode = j.modes[(i + 1) % j.modes.length]; }
+    else { sel.key = j.key; sel.mode = j.modes[0]; }
+    j.grab(sel.mode); showSel();
+  };
+  // ---- bunkers you can set her up against (saved, editor only) ----
+  const PROPS_KEY = 'pxb.editorprops.v1';
+  const SIZES: Record<string, Bunker> = {
+    brick: { kind: 'brick', x: 0, z: 0, shape: 'box', hx: 1.3, hz: 0.5, h: 1.0 },
+    temple: { kind: 'temple', x: 0, z: 0, shape: 'box', hx: 0.725, hz: 0.725, h: 1.65 },
+    dorito: { kind: 'dorito', x: 0, z: 0, shape: 'box', hx: 0.8, hz: 0.8, h: 1.5 },
+    tube: { kind: 'tube', x: 0, z: 0, shape: 'box', hx: 0.38, hz: 1.2, h: 0.76 },
+  };
+  const props = new THREE.Group(); scene.add(props);
+  let seeThrough = false, selProp: THREE.Mesh | null = null;
+  const propMat = () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, transparent: seeThrough, opacity: seeThrough ? 0.35 : 1, depthWrite: !seeThrough });
+  const addProp = (kind: string, x: number, z: number, ry: number) => {
+    const m = new THREE.Mesh(bunkerGeometry(SIZES[kind]), propMat()); m.position.set(x, 0, z); m.rotation.y = ry; m.userData.kind = kind; props.add(m); return m;
+  };
+  const saveProps = () => { try { localStorage.setItem(PROPS_KEY, JSON.stringify(props.children.map((m) => ({ k: m.userData.kind, x: m.position.x, z: m.position.z, ry: m.rotation.y })))); } catch { /* ignore */ } };
+  try { for (const p of JSON.parse(localStorage.getItem(PROPS_KEY) || '[]')) addProp(p.k, p.x, p.z, p.ry); } catch { /* ignore */ }
+  const grabProp = (m: THREE.Mesh) => {
+    if (selProp === m) sel.mode = sel.mode === 'rotate' ? 'translate' : 'rotate'; else { sel.mode = 'translate'; }
+    sel.key = ''; selProp = m; editing = 'prop'; highlight(); setMode(sel.mode);
+    // bunkers stay on the floor and only turn about the vertical
+    if (sel.mode === 'translate') gizmo.showY = false; else { gizmo.showX = false; gizmo.showZ = false; }
+    attach(m); showSel();
+  };
+  heading('SCENE BUNKERS');
+  el('div', { className: 'hint', textContent: 'Add bunkers to set her up against (editor only, saved). Click one to move it, click again to turn it.' });
+  const prow3 = el('div', { className: 'row2' });
+  for (const k of Object.keys(SIZES)) el('button', { textContent: '+ ' + k.toUpperCase(), onclick: () => { saveProps(); grabProp(addProp(k, 0, 0.95, 0)); saveProps(); } }, prow3);
+  const prow4 = el('div', { className: 'row2' });
+  el('button', { textContent: 'DELETE BUNKER', onclick: () => { if (selProp) { props.remove(selProp); letGo(); saveProps(); } } }, prow4);
+  const stBtn = el('button', { textContent: 'SEE-THROUGH: OFF', onclick: () => { seeThrough = !seeThrough; stBtn.textContent = 'SEE-THROUGH: ' + (seeThrough ? 'ON' : 'OFF'); stBtn.classList.toggle('on', seeThrough); for (const m of props.children as THREE.Mesh[]) m.material = propMat(); } }, prow4);
+  el('button', { textContent: 'CLEAR ALL', onclick: () => { props.clear(); letGo(); saveProps(); } }, prow4);
+  // clicks on the 3D view: a dot first, then a bunker (a drag that orbits the camera isn't a click)
+  const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(); let downAt: [number, number] | null = null;
+  renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+  renderer.domElement.addEventListener('pointerup', (e) => {
+    if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5 || gizmo.dragging) { downAt = null; return; }
+    downAt = null;
+    const r = renderer.domElement.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    ray.setFromCamera(ndc, camera);
+    // dots: pick the nearest to the ray in screen terms (they're small)
+    let best: THREE.Mesh | null = null, bd = Infinity;
+    for (const d of dots) { if (!d.visible) continue; const p = d.position.clone().project(camera); const dd = Math.hypot((p.x - ndc.x) * r.width / 2, (p.y - ndc.y) * r.height / 2); if (dd < 14 && dd < bd) { bd = dd; best = d; } }
+    if (best) { grabJoint(best.userData.joint as Joint); return; }
+    const hp = ray.intersectObjects(props.children, false)[0];
+    if (hp) grabProp(hp.object as THREE.Mesh);
+  });
+  addEventListener('keydown', (e) => { if (e.key === 'Escape') letGo(); });
+  // keep the dots on her
+  const prevAfter = (window as unknown as { __afterUpdate: () => void }).__afterUpdate;
+  (window as unknown as { __afterUpdate: () => void }).__afterUpdate = () => {
+    prevAfter();
+    dots.forEach((d, i) => {
+      const j = joints[i], o = j.obj();
+      d.visible = !!o; if (!o) return;
+      if (j.key === 'pack') body!.packRestWorld(d.position, new THREE.Quaternion()); else o.getWorldPosition(d.position);
+      if (j.key === 'gun') d.position.add(new THREE.Vector3(0, 0.07, 0).applyQuaternion(o.getWorldQuaternion(new THREE.Quaternion())));
+      const on = sel.key === j.key; d.scale.setScalar(on ? 1.6 : 1); (d.material as THREE.MeshBasicMaterial).color.set(on ? 0xffffff : j.col);
+    });
+  };
+  showSel();
 
   // ---- KIT ----
   heading('KIT');
