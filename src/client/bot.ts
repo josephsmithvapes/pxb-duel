@@ -9,7 +9,27 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 
 const B = (root: THREE.Object3D, n: string) => root.getObjectByName('mixamorig' + n) as THREE.Bone;
 /** The practice opponent's body: the player character, animated from the retargeted clips, marker in hand. */
-class BotBody {
+/** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
+export const BOT_GRIP_KEY = 'pxb.botgrip.v1', BOT_MOVES_KEY = 'pxb.botmoves.v1';
+export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'death';
+export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
+  tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
+  aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
+  strafeL: { label: 'STEP OUT LEFT', clip: 'walk_left', speed: 1 },
+  strafeR: { label: 'STEP OUT RIGHT', clip: 'walk_right', speed: 1 },
+  death: { label: 'HIT / ELIMINATED', clip: 'death_from_the_front', speed: 1 },
+};
+export type BotMoves = Record<BotState, { clip: string; speed: number }>;
+export function loadBotMoves(): BotMoves {
+  const d = Object.fromEntries(Object.entries(BOT_STATES).map(([k, v]) => [k, { clip: v.clip, speed: v.speed }])) as BotMoves;
+  try { const s = localStorage.getItem(BOT_MOVES_KEY); if (s) Object.assign(d, JSON.parse(s)); } catch { /* storage unavailable */ }
+  return d;
+}
+export function loadBotGrip(): { pos: number[]; quat: number[] } | null {
+  try { const s = localStorage.getItem(BOT_GRIP_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
+}
+
+export class BotBody {
   root = new THREE.Group();
   private mixer: THREE.AnimationMixer;
   private actions = new Map<string, THREE.AnimationAction>();
@@ -53,11 +73,21 @@ class BotBody {
     const local = rh.matrixWorld.clone().invert().multiply(world);
     local.decompose(gun.position, gun.quaternion, gun.scale);
     rh.add(gun);
+    this.gun = gun; this.autoGrip = { pos: gun.position.clone(), quat: gun.quaternion.clone() };
+    const saved = loadBotGrip();
+    if (saved) { gun.position.fromArray(saved.pos); gun.quaternion.fromArray(saved.quat); }
     this.play('idle', 0);
   }
 
-  play(name: string, fade = 0.2) {
-    const a = this.actions.get(name); if (!a || a === this.cur) return;
+  gun!: THREE.Object3D;
+  /** the grip worked out from her hands, for resetting */
+  autoGrip!: { pos: THREE.Vector3; quat: THREE.Quaternion };
+  clipNames() { return [...this.actions.keys()]; }
+  play(name: string, fade = 0.2, speed = 1, once = false) {
+    const a = this.actions.get(name); if (!a) return;
+    a.timeScale = speed;
+    if (once) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
+    if (a === this.cur) return;
     a.reset().setEffectiveWeight(1).play();
     if (this.cur) this.cur.crossFadeTo(a, fade, false);
     this.cur = a;
@@ -121,6 +151,8 @@ export class PeekBot implements HitTarget {
     }).catch((e) => console.warn('bot character failed to load', e));
   }
   private char: BotBody | null = null;
+  /** which clip plays for each thing she does (set in the clip viewer) */
+  moves = loadBotMoves();
   /** what she wears: the other team's kit (set by the game) */
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
@@ -156,7 +188,8 @@ export class PeekBot implements HitTarget {
         const facingSign = Math.sign(faceZ - this.group.position.z) || 1;
         const dirX = Math.sign(this.target - this.offset) * facingSign;
         // tucked: rifle idle. Peeking: aim, a quick side-step to the edge, then lean the upper body out
-        this.char.play(this.out ? 'idle_aiming' : moving ? (dirX > 0 ? 'walk_left' : 'walk_right') : 'idle', 0.12);
+        const mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
+        this.char.play(mv.clip, 0.12, mv.speed);
       }
       this.lean += ((this.out && this.dead <= 0 ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
       this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));
@@ -177,7 +210,7 @@ export class PeekBot implements HitTarget {
   onHit() {
     if (this.dead > 0) return;
     this.hits++; this.flash = 1; this.onHitCb?.();
-    if (this.char) { this.dead = 3; this.target = this.offset; this.char.play(['death_from_the_front', 'death_from_front_headshot'][Math.floor(Math.random() * 2)], 0.1); }
+    if (this.char) { this.dead = 3; this.target = this.offset; this.char.play(this.moves.death.clip, 0.1, this.moves.death.speed, true); }
     else this.flinch = 1;
   }
 }

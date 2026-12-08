@@ -1,10 +1,13 @@
-// Clip viewer: plays every animation baked onto the player character.
+// Bot setup: preview every clip, set which clip the bot uses for each move, adjust how she grips the marker,
+// and try kits. Everything saves to this browser's storage, which the game reads (same site).
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
+import { BotBody, BOT_STATES, BOT_GRIP_KEY, BOT_MOVES_KEY, loadBotMoves, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -13,44 +16,95 @@ const scene = new THREE.Scene(); scene.background = new THREE.Color(0x151b22);
 const pm = new THREE.PMREMGenerator(renderer); scene.environment = pm.fromScene(new RoomEnvironment(), 0.04).texture;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x334455, 1.2));
 const sun = new THREE.DirectionalLight(0xffffff, 2); sun.position.set(2, 4, 3); scene.add(sun);
-const grid = new THREE.GridHelper(8, 16, 0x3a4a5a, 0x26323e); scene.add(grid);
-const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.05, 50); camera.position.set(1.6, 1.4, 3.2);
+scene.add(new THREE.GridHelper(8, 16, 0x3a4a5a, 0x26323e));
+const camera = new THREE.PerspectiveCamera(40, innerWidth / innerHeight, 0.02, 50); camera.position.set(1.6, 1.4, 3.2);
 const orbit = new OrbitControls(camera, renderer.domElement); orbit.target.set(0, 0.95, 0); orbit.update();
 addEventListener('resize', () => { renderer.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); });
+const gizmo = new TransformControls(camera, renderer.domElement);
+gizmo.setSpace('local'); gizmo.setSize(0.7);
+gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value; });
+scene.add(gizmo.getHelper());
 
-let mixer: THREE.AnimationMixer | null = null; let current: THREE.AnimationAction | null = null;
 const info = document.getElementById('info')!, list = document.getElementById('list')!;
-new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/player_f.glb', (g) => {
-  // scale to real height and dress in your kit
-  const h0 = new THREE.Box3().setFromObject(g.scene).getSize(new THREE.Vector3()).y || 1; g.scene.scale.setScalar(1.72 / h0);
-  scene.add(g.scene);
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const el = (tag: string, props: Record<string, any> = {}, parent: HTMLElement = list): any => {
+  const e = Object.assign(document.createElement(tag), props); parent.append(e); return e;
+};
+const heading = (t: string) => el('div', { className: 'grp', textContent: t });
+let body: BotBody | null = null;
+let paused = false;
+
+const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp.glb')]).then(([g, m]) => {
+  body = new BotBody(g, m.scene);
+  scene.add(body.root);
   let kit: Kit = loadKit(); applyKit(g.scene, kit);
-  const kh = document.createElement('div'); kh.className = 'grp'; kh.textContent = 'KIT'; list.append(kh);
-  for (const t of Object.keys(TEAMS) as TeamId[]) { const b = document.createElement('button'); b.textContent = TEAMS[t].label; b.onclick = () => { kit = { ...kit, team: t }; applyKit(g.scene, kit); }; list.append(b); }
-  for (const d of Object.keys(DESIGNS) as DesignId[]) { const b = document.createElement('button'); b.textContent = DESIGNS[d].label; b.onclick = () => { kit = { ...kit, design: d }; applyKit(g.scene, kit); }; list.append(b); }
-  for (const d of Object.keys(PANTS_DESIGNS) as PantsDesignId[]) { const b = document.createElement('button'); b.textContent = 'PANTS ' + PANTS_DESIGNS[d].label; b.onclick = () => { kit = { ...kit, pants: d }; applyKit(g.scene, kit); }; list.append(b); }
-  COMBOS.forEach((c, i) => { const b = document.createElement('button'); b.textContent = 'COLOURS ' + c.label; b.onclick = () => { kit = { ...kit, combo: i }; applyKit(g.scene, kit); }; list.append(b); });
-  (window as unknown as { __kit: unknown }).__kit = (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); };
-  const box = new THREE.Box3().setFromObject(g.scene); info.textContent = `height ${box.getSize(new THREE.Vector3()).y.toFixed(2)} m · ${g.animations.length} clips`;
-  mixer = new THREE.AnimationMixer(g.scene);
-  const groups: Record<string, THREE.AnimationClip[]> = { 'RIFLE PACK': [], 'CUSTOM (MESHY)': [] };
-  for (const c of g.animations) (c.name.startsWith('m_') ? groups['CUSTOM (MESHY)'] : groups['RIFLE PACK']).push(c);
-  for (const [gname, clips] of Object.entries(groups)) {
-    const h = document.createElement('div'); h.className = 'grp'; h.textContent = gname; list.append(h);
-    for (const c of clips) {
-      const b = document.createElement('button'); b.textContent = c.name.replace(/^m_/, '').replace(/_/g, ' ').toUpperCase() + `  ${c.duration.toFixed(1)}s`;
-      b.onclick = () => play(c, b); list.append(b);
-      if (c.name === 'idle_aiming') play(c, b);
-    }
+  const clips = body.clipNames();
+  info.textContent = `${clips.length} clips`;
+  const nice = (c: string) => c.replace(/^m_/, '★ ').replace(/_/g, ' ').toUpperCase();
+
+  // ---- MOVES: which clip the bot plays for each thing she does ----
+  heading('BOT MOVES');
+  el('div', { className: 'hint', textContent: 'Pick the clip for each move. ★ = your custom clips. Saved moves apply in the game after a refresh.' });
+  const moves = loadBotMoves();
+  for (const k of Object.keys(BOT_STATES) as BotState[]) {
+    const box = el('div', { className: 'move' });
+    el('div', { className: 'lbl', textContent: BOT_STATES[k].label }, box);
+    const sel = el('select', {}, box);
+    for (const c of clips) el('option', { value: c, textContent: nice(c), selected: c === moves[k].clip }, sel);
+    const sp = el('input', { type: 'range', min: '0.3', max: '2', step: '0.05', value: String(moves[k].speed) }, box);
+    const spv = el('span', { className: 'val', textContent: moves[k].speed.toFixed(2) + '×' }, box);
+    const prev = () => { body!.play(moves[k].clip, 0.15, moves[k].speed, k === 'death'); };
+    sel.onchange = () => { moves[k].clip = sel.value; prev(); };
+    sp.oninput = () => { moves[k].speed = parseFloat(sp.value); spv.textContent = moves[k].speed.toFixed(2) + '×'; prev(); };
+    el('button', { textContent: 'PREVIEW', onclick: prev }, box);
   }
-  (window as unknown as { __an: unknown }).__an = { play: (n: string) => { const c = g.animations.find((x) => x.name === n); if (c) play(c, null); }, clips: g.animations.map((c) => c.name), mixer, camera, orbit };
+  const mrow = el('div', { className: 'row2' });
+  el('button', { textContent: 'SAVE MOVES', className: 'on', onclick: (e: MouseEvent) => { localStorage.setItem(BOT_MOVES_KEY, JSON.stringify(moves)); flash(e.target as HTMLButtonElement, 'SAVED'); } }, mrow);
+  el('button', { textContent: 'RESET', onclick: () => { localStorage.removeItem(BOT_MOVES_KEY); location.reload(); } }, mrow);
+
+  // ---- GRIP: where the marker sits in her right hand ----
+  heading('BOT GRIP');
+  el('div', { className: 'hint', textContent: 'Drag the handle to set the marker in her hand. Pause a pose to fine-tune. Applies to every clip.' });
+  const grow = el('div', { className: 'row2' });
+  const editBtn = el('button', { textContent: 'EDIT GRIP' }, grow);
+  const modeBtn = el('button', { textContent: 'MOVE' }, grow);
+  const pauseBtn = el('button', { textContent: 'PAUSE' }, grow);
+  editBtn.onclick = () => {
+    if (gizmo.object) { gizmo.detach(); editBtn.classList.remove('on'); }
+    else { gizmo.attach(body!.gun); editBtn.classList.add('on'); orbit.target.copy(body!.gun.getWorldPosition(new THREE.Vector3())); orbit.update(); }
+  };
+  modeBtn.onclick = () => { const r = gizmo.getMode() === 'translate'; gizmo.setMode(r ? 'rotate' : 'translate'); modeBtn.textContent = r ? 'ROTATE' : 'MOVE'; };
+  pauseBtn.onclick = () => { paused = !paused; pauseBtn.classList.toggle('on', paused); pauseBtn.textContent = paused ? 'PLAY' : 'PAUSE'; };
+  const grow2 = el('div', { className: 'row2' });
+  el('button', { textContent: 'SAVE GRIP', className: 'on', onclick: (e: MouseEvent) => {
+    const gn = body!.gun; localStorage.setItem(BOT_GRIP_KEY, JSON.stringify({ pos: gn.position.toArray(), quat: gn.quaternion.toArray() })); flash(e.target as HTMLButtonElement, 'SAVED');
+  } }, grow2);
+  el('button', { textContent: 'AUTO', onclick: () => { body!.gun.position.copy(body!.autoGrip.pos); body!.gun.quaternion.copy(body!.autoGrip.quat); localStorage.removeItem(BOT_GRIP_KEY); } }, grow2);
+  el('button', { textContent: 'COPY', onclick: (e: MouseEvent) => {
+    navigator.clipboard?.writeText(JSON.stringify({ grip: { pos: body!.gun.position.toArray(), quat: body!.gun.quaternion.toArray() }, moves })).catch(() => {}); flash(e.target as HTMLButtonElement, 'COPIED');
+  } }, grow2);
+
+  // ---- KIT ----
+  heading('KIT');
+  const krow = el('div', { className: 'row2' });
+  for (const t of Object.keys(TEAMS) as TeamId[]) el('button', { textContent: TEAMS[t].label, onclick: () => { kit = { ...kit, team: t }; applyKit(g.scene, kit); } }, krow);
+  const drow = el('div', { className: 'row2' });
+  for (const d of Object.keys(DESIGNS) as DesignId[]) el('button', { textContent: DESIGNS[d].label, onclick: () => { kit = { ...kit, design: d }; applyKit(g.scene, kit); } }, drow);
+  const prow = el('div', { className: 'row2' });
+  for (const d of Object.keys(PANTS_DESIGNS) as PantsDesignId[]) el('button', { textContent: PANTS_DESIGNS[d].label, onclick: () => { kit = { ...kit, pants: d }; applyKit(g.scene, kit); } }, prow);
+  const crow = el('div', { className: 'row2' });
+  COMBOS.forEach((c, i) => el('button', { textContent: c.label, onclick: () => { kit = { ...kit, combo: i }; applyKit(g.scene, kit); } }, crow));
+
+  // ---- every clip ----
+  heading('ALL CLIPS');
+  for (const c of clips) el('button', { textContent: nice(c), onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) });
+  body.play(moves.aim.clip, 0, moves.aim.speed);
+
+  (window as unknown as { __an: unknown }).__an = { play: (n: string) => body!.play(n), clips, camera, orbit, body, gizmo, kit: (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); } };
+  (window as unknown as { __kit: unknown }).__kit = (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); };
 });
-function play(c: THREE.AnimationClip, b: HTMLButtonElement | null) {
-  if (!mixer) return;
-  const a = mixer.clipAction(c); a.reset().play();
-  if (current && current !== a) current.crossFadeTo(a, 0.2, false);
-  current = a;
-  document.querySelectorAll('#list button').forEach((x) => x.classList.toggle('on', x === b));
-}
+
+function flash(b: HTMLButtonElement, t: string) { const o = b.textContent; b.textContent = t; setTimeout(() => (b.textContent = o), 1100); }
 const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => { mixer?.update(clock.getDelta()); renderer.render(scene, camera); });
+renderer.setAnimationLoop(() => { const dt = clock.getDelta(); body?.update(paused ? 0 : dt, 0, 0); renderer.render(scene, camera); });
