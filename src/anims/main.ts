@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
-import { BotBody, BOT_STATES, BOT_GRIP_KEY, BOT_MOVES_KEY, loadBotMoves, saveClipGrip, saveGripSet, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, loadBotMoves, saveGripSet, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -59,72 +59,106 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     sp.oninput = () => { moves[k].speed = parseFloat(sp.value); spv.textContent = moves[k].speed.toFixed(2) + '×'; prev(); };
     el('button', { textContent: 'PREVIEW', onclick: prev }, box);
     const hint = el('div', { className: 'hint' }, box);
-    const showGrip = () => { hint.textContent = 'Grip for this clip: ' + (body!.clipGrip[moves[k].clip] ?? '2H') + ' (toggle in ALL CLIPS)'; };
+    const showGrip = () => { hint.textContent = body!.hasOwnGrip(moves[k].clip) ? 'This clip has its own grip settings' : 'Uses the default grip'; };
     showGrip(); sel.addEventListener('change', showGrip);
   }
   const mrow = el('div', { className: 'row2' });
   el('button', { textContent: 'SAVE MOVES', className: 'on', onclick: (e: MouseEvent) => { localStorage.setItem(BOT_MOVES_KEY, JSON.stringify(moves)); flash(e.target as HTMLButtonElement, 'SAVED'); } }, mrow);
   el('button', { textContent: 'RESET', onclick: () => { localStorage.removeItem(BOT_MOVES_KEY); location.reload(); } }, mrow);
 
-  // ---- GRIP: marker in her right hand, right hand pose, left hand on the marker, finger wrap ----
-  heading('BOT GRIP');
-  el('div', { className: 'hint', textContent: 'The marker is held in her right hand. MARKER moves it in that hand. RIGHT HAND moves her hand off the clip\'s pose (the marker comes with it). LEFT HAND sets where her left hand grabs. PAUSE holds a pose. Save for every clip, or just the clip that\'s playing.' });
+  // ---- GRIP: full settings per clip ----
+  heading('GRIP SETTINGS');
+  el('div', { className: 'hint', textContent: 'Settings for the clip that is playing. ANCHOR picks the hand the marker rides in. MARKER, RIGHT HAND and LEFT HAND each move only themselves. PAUSE holds a pose. Save for this clip, or as the default for every clip without its own.' });
   const scopeInfo = el('div', { className: 'hint' });
-  const showScope = () => { const c = body!.currentClip(); scopeInfo.textContent = 'Playing: ' + nice(c) + ' · ' + (body!.gripSet.clips[c] ? 'has its own grip' : 'uses the all-clips grip'); };
+  // anchor
+  const arow = el('div', { className: 'row2' });
+  const anchorBtns = { R: el('button', { textContent: 'ANCHOR: RIGHT HAND' }, arow), L: el('button', { textContent: 'ANCHOR: LEFT HAND' }, arow) };
+  anchorBtns.R.onclick = () => body!.setAnchor('R'); anchorBtns.L.onclick = () => body!.setAnchor('L');
+  // handles
   const trow = el('div', { className: 'row2' });
-  let editing: 'gun' | 'R' | 'L' | null = null;
-  const order = ['gun', 'R', 'L'];
-  const rProxy = new THREE.Object3D(); scene.add(rProxy);
-  const tgtBtn = (label: string, k: 'gun' | 'R' | 'L') => el('button', { textContent: label, onclick: () => {
+  type Edit = 'gun' | 'R' | 'L' | 'bone';
+  let editing: Edit | null = null;
+  const proxy = { R: new THREE.Object3D(), L: new THREE.Object3D() }; scene.add(proxy.R, proxy.L);
+  const editBtns = {} as Record<Edit, HTMLButtonElement>;
+  const pick = (k: Edit) => {
     editing = editing === k ? null : k;
-    trow.querySelectorAll('button').forEach((x: HTMLButtonElement) => x.classList.remove('on'));
+    for (const [kk, bt] of Object.entries(editBtns)) bt.classList.toggle('on', kk === editing);
     if (!editing) { gizmo.detach(); return; }
-    (trow.children[order.indexOf(k)] as HTMLElement).classList.add('on');
-    const obj = k === 'gun' ? body!.gun : k === 'R' ? rProxy : body!.targets.L;
+    const obj = k === 'gun' ? body!.gun : proxy[k as 'R' | 'L'];
     gizmo.attach(obj); orbit.target.copy(obj.getWorldPosition(new THREE.Vector3())); orbit.update();
-  } }, trow);
-  tgtBtn('MARKER', 'gun'); tgtBtn('RIGHT HAND', 'R'); tgtBtn('LEFT HAND', 'L');
-  // dragging: write straight into the live grip, and keep it (no easing back)
-  let dragging = false;
-  gizmo.addEventListener('dragging-changed', (e) => { dragging = !!e.value; });
-  gizmo.addEventListener('objectChange', () => {
-    if (editing === 'R') body!.setRightHandWorld(rProxy.position, rProxy.quaternion);
-    body!.holdCurrent();
-  });
-  (window as unknown as { __afterUpdate: () => void }).__afterUpdate = () => {
-    // the right-hand handle sits on her hand unless you're dragging it
-    if (!dragging && body) { const rh = body.gun.parent!; rh.getWorldPosition(rProxy.position); rh.getWorldQuaternion(rProxy.quaternion); }
-    showScope();
   };
+  editBtns.gun = el('button', { textContent: 'MARKER', onclick: () => pick('gun') }, trow);
+  editBtns.R = el('button', { textContent: 'RIGHT HAND', onclick: () => pick('R') }, trow);
+  editBtns.L = el('button', { textContent: 'LEFT HAND', onclick: () => pick('L') }, trow);
+  let dragging = false, spotsBefore = body.spotsWorld();
+  gizmo.addEventListener('dragging-changed', (e) => { dragging = !!e.value; if (dragging) spotsBefore = body!.spotsWorld(); });
+  gizmo.addEventListener('objectChange', () => {
+    if (editing === 'gun') body!.markerMoved(spotsBefore);
+    else if (editing === 'bone') body!.boneRotated(boneSel.value, bproxy.quaternion);
+    else if (editing) body!.handMoved(editing, proxy[editing].position, proxy[editing].quaternion);
+  });
+  // body bones: pick one, then POSE BONE to rotate it (e.g. lift the chin toward where she's shooting)
+  const brow = el('div', { className: 'move' });
+  el('div', { className: 'lbl', textContent: 'BODY POSE' }, brow);
+  const boneSel = el('select', {}, brow);
+  const label = (n: string) => n.replace(/([a-z])([A-Z])/g, '$1 $2').replace('Up Leg', 'Thigh').replace(/^Leg$|( )Leg$/, '$1Knee').toUpperCase();
+  for (const n of POSE_BONES) el('option', { value: n, textContent: label(n) }, boneSel);
+  const bproxy = new THREE.Object3D(); scene.add(bproxy);
+  const brow2 = el('div', { className: 'row2' }, brow);
+  editBtns.bone = el('button', { textContent: 'POSE BONE', onclick: () => {
+    editing = editing === 'bone' ? null : 'bone';
+    for (const [kk, bt] of Object.entries(editBtns)) bt.classList.toggle('on', kk === editing);
+    if (!editing) { gizmo.detach(); return; }
+    gizmo.setMode('rotate'); modeBtn.textContent = 'ROTATE';
+    gizmo.attach(bproxy); orbit.target.copy(bproxy.getWorldPosition(new THREE.Vector3())); orbit.update();
+  } }, brow2);
+  el('button', { textContent: 'RESET BONE', onclick: () => body!.resetBone(boneSel.value) }, brow2);
+  el('button', { textContent: 'RESET ALL', onclick: () => body!.resetBone(null) }, brow2);
+  boneSel.onchange = () => { if (editing === 'bone') { const bn = body!.poseBones[boneSel.value]; orbit.target.copy(bn.getWorldPosition(new THREE.Vector3())); orbit.update(); } };
   const grow = el('div', { className: 'row2' });
   const modeBtn = el('button', { textContent: 'MOVE' }, grow);
   const pauseBtn = el('button', { textContent: 'PAUSE' }, grow);
-  el('button', { textContent: 'SNAP', onclick: () => { body!.snapToGrips(); body!.holdCurrent(); } }, grow);
-  el('button', { textContent: 'RESET HAND', onclick: () => { body!.rightDelta.pos.set(0, 0, 0); body!.rightDelta.quat.identity(); body!.holdCurrent(); } }, grow);
   modeBtn.onclick = () => { const r = gizmo.getMode() === 'translate'; gizmo.setMode(r ? 'rotate' : 'translate'); modeBtn.textContent = r ? 'ROTATE' : 'MOVE'; };
   pauseBtn.onclick = () => { paused = !paused; pauseBtn.classList.toggle('on', paused); pauseBtn.textContent = paused ? 'PLAY' : 'PAUSE'; };
-  const slider = (label: string, min: number, max: number, val: number, on: (v: number) => void) => {
+  const grow1 = el('div', { className: 'row2' });
+  el('button', { textContent: 'SNAP OTHER HAND', onclick: () => body!.snapOther() }, grow1);
+  el('button', { textContent: 'RESET R', onclick: () => body!.resetHand('R') }, grow1);
+  el('button', { textContent: 'RESET L', onclick: () => body!.resetHand('L') }, grow1);
+  const orow = el('div', { className: 'row2' });
+  const otherBtn = el('button', {}, orow);
+  otherBtn.onclick = () => { body!.g.other.on = !body!.g.other.on; if (body!.g.other.on && body!.g.other.w < 0.05) body!.g.other.w = 1; };
+  const sliders: { r: HTMLInputElement; v: HTMLElement; get: () => number }[] = [];
+  const slider = (label: string, min: number, max: number, get: () => number, set: (v: number) => void) => {
     const box = el('div', { className: 'move' });
     el('div', { className: 'lbl', textContent: label }, box);
-    const r = el('input', { type: 'range', min: String(min), max: String(max), step: '0.01', value: String(val) }, box);
-    const v = el('span', { className: 'val', textContent: val.toFixed(2) }, box);
-    r.oninput = () => { v.textContent = parseFloat(r.value).toFixed(2); on(parseFloat(r.value)); body!.holdCurrent(); };
+    const r = el('input', { type: 'range', min: String(min), max: String(max), step: '0.01' }, box);
+    const v = el('span', { className: 'val' }, box);
+    r.oninput = () => set(parseFloat(r.value));
+    sliders.push({ r, v, get });
   };
-  const ikRow = el('div', { className: 'row2' });
-  const ikBtn = el('button', { textContent: body.leftIK.on ? 'LEFT HAND ON MARKER: ON' : 'LEFT HAND ON MARKER: OFF', className: body.leftIK.on ? 'on' : '' }, ikRow);
-  ikBtn.onclick = () => { body!.leftIK.on = !body!.leftIK.on; ikBtn.textContent = body!.leftIK.on ? 'LEFT HAND ON MARKER: ON' : 'LEFT HAND ON MARKER: OFF'; ikBtn.classList.toggle('on', body!.leftIK.on); body!.holdCurrent(); };
-  slider('LEFT HAND BLEND (CLIP ↔ MARKER)', 0, 1, body.leftIK.w, (v) => (body!.leftIK.w = v));
-  slider('RIGHT FINGER CURL', -0.5, 1, body.curl.R, (v) => (body!.curl.R = v));
-  slider('LEFT FINGER CURL', -0.5, 1, body.curl.L, (v) => (body!.curl.L = v));
+  slider('OTHER HAND BLEND (CLIP ↔ MARKER)', 0, 1, () => body!.g.other.w, (v) => (body!.g.other.w = v));
+  slider('RIGHT FINGER CURL', -0.5, 1, () => body!.g.curlR, (v) => (body!.g.curlR = v));
+  slider('LEFT FINGER CURL', -0.5, 1, () => body!.g.curlL, (v) => (body!.g.curlL = v));
   const grow2 = el('div', { className: 'row2' });
-  el('button', { textContent: 'SAVE FOR ALL CLIPS', className: 'on', onclick: (e: MouseEvent) => { body!.gripSet.all = body!.gripData(); saveGripSet(body!.gripSet); flash(e.target as HTMLButtonElement, 'SAVED'); } }, grow2);
   el('button', { textContent: 'SAVE FOR THIS CLIP', className: 'on', onclick: (e: MouseEvent) => { body!.gripSet.clips[body!.currentClip()] = body!.gripData(); saveGripSet(body!.gripSet); flash(e.target as HTMLButtonElement, 'SAVED'); } }, grow2);
+  el('button', { textContent: 'SAVE AS DEFAULT', className: 'on', onclick: (e: MouseEvent) => { body!.gripSet.all = body!.gripData(); saveGripSet(body!.gripSet); flash(e.target as HTMLButtonElement, 'SAVED'); } }, grow2);
   const grow3 = el('div', { className: 'row2' });
-  el('button', { textContent: 'CLEAR THIS CLIP', onclick: () => { delete body!.gripSet.clips[body!.currentClip()]; saveGripSet(body!.gripSet); body!.applyGrip(body!.gripFor(body!.currentClip()), true); } }, grow3);
-  el('button', { textContent: 'AUTO (CLEAR ALL)', onclick: () => { localStorage.removeItem(BOT_GRIP_KEY); location.reload(); } }, grow3);
+  el('button', { textContent: 'CLEAR THIS CLIP', onclick: () => { delete body!.gripSet.clips[body!.currentClip()]; saveGripSet(body!.gripSet); body!.setGrip(body!.gripFor(body!.currentClip()), true); } }, grow3);
+  el('button', { textContent: 'UNDO EDITS', onclick: () => body!.setGrip(body!.gripFor(body!.currentClip()), true) }, grow3);
   el('button', { textContent: 'COPY', onclick: (e: MouseEvent) => {
-    navigator.clipboard?.writeText(JSON.stringify({ grips: body!.gripSet, moves, clipGrip: body!.clipGrip })).catch(() => {}); flash(e.target as HTMLButtonElement, 'COPIED');
+    navigator.clipboard?.writeText(JSON.stringify({ grips: body!.gripSet, moves })).catch(() => {}); flash(e.target as HTMLButtonElement, 'COPIED');
   } }, grow3);
+  // keep the panel and handles in step with the live grip
+  (window as unknown as { __afterUpdate: () => void }).__afterUpdate = () => {
+    if (!body) return;
+    const g = body.g, c = body.currentClip();
+    scopeInfo.textContent = 'Clip: ' + nice(c) + ' · ' + (body.hasOwnGrip(c) ? 'its own settings' : body.gripSet.all ? 'default settings' : 'automatic');
+    anchorBtns.R.classList.toggle('on', g.anchor === 'R'); anchorBtns.L.classList.toggle('on', g.anchor === 'L');
+    otherBtn.textContent = (g.anchor === 'R' ? 'LEFT' : 'RIGHT') + ' HAND ON MARKER: ' + (g.other.on ? 'ON' : 'OFF'); otherBtn.classList.toggle('on', g.other.on);
+    for (const sl of sliders) { const v = sl.get(); if (document.activeElement !== sl.r) sl.r.value = String(v); sl.v.textContent = v.toFixed(2); }
+    for (const sd of ['R', 'L'] as const) if (!(dragging && editing === sd)) { body.hand[sd].getWorldPosition(proxy[sd].position); body.hand[sd].getWorldQuaternion(proxy[sd].quaternion); }
+    if (!(dragging && editing === 'bone')) { const bn = body.poseBones[boneSel.value]; if (bn) { bn.getWorldPosition(bproxy.position); bn.getWorldQuaternion(bproxy.quaternion); } }
+  };
 
   // ---- KIT ----
   heading('KIT');
@@ -139,18 +173,10 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
 
   // ---- every clip ----
   heading('ALL CLIPS');
-  el('div', { className: 'hint', textContent: '2H: left hand on the marker. 1H: her left arm keeps the animation. Saved as you toggle; applies in game after a refresh.' });
-  const gripBtns = new Map<string, HTMLButtonElement>();
-  const setGripBtn = (c: string) => { const b = gripBtns.get(c)!; const g = body!.clipGrip[c] ?? '2H'; b.textContent = g; b.classList.toggle('on', g === '2H'); };
-  for (const c of clips) {
-    const row = el('div', { className: 'row2' });
-    el('button', { textContent: nice(c), style: 'flex: 1 1 70%; text-align: left', onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) }, row);
-    const gb = el('button', { style: 'flex: 0 0 48px', onclick: () => {
-      body!.clipGrip[c] = (body!.clipGrip[c] ?? '2H') === '2H' ? '1H' : '2H'; saveClipGrip(body!.clipGrip); setGripBtn(c);
-      body!.play(c, 0.2, 1, /death/.test(c));
-    } }, row);
-    gripBtns.set(c, gb); setGripBtn(c);
-  }
+  el('div', { className: 'hint', textContent: '● = has its own grip settings' });
+  const clipBtns = new Map<string, HTMLButtonElement>();
+  for (const c of clips) clipBtns.set(c, el('button', { textContent: nice(c), onclick: () => body!.play(c, 0.2, 1, /death/.test(c)) }));
+  setInterval(() => { for (const [c, b] of clipBtns) b.textContent = (body!.hasOwnGrip(c) ? '● ' : '') + nice(c); }, 500);
   body.play(moves.aim.clip, 0, moves.aim.speed);
 
   (window as unknown as { __an: unknown }).__an = { play: (n: string) => body!.play(n), clips, camera, orbit, body, gizmo, kit: (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); } };
