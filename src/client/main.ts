@@ -4,7 +4,7 @@ import '@fontsource/barlow-condensed/700.css';
 import '@fontsource/barlow-condensed/800.css';
 import '@fontsource/barlow/500.css';
 import * as THREE from 'three';
-import { buildWorld } from './world';
+import { buildWorld, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
 import { Paint, BALL } from './paint';
 import { PeekBot } from './bot';
@@ -18,7 +18,10 @@ renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.autoClear = false;
 
 const FOV = 62; // vertical; ~90° horizontal on a phone in landscape
-const world = buildWorld(renderer);
+const ARENA_KEY = 'pxb.arena';
+let arena: ArenaId = 'warehouse';
+try { const a = localStorage.getItem(ARENA_KEY); if (a && a in ARENAS) arena = a as ArenaId; } catch { /* storage unavailable */ }
+const world = buildWorld(renderer, arena);
 const camera = new THREE.PerspectiveCamera(FOV, 1, 0.05, 200);
 world.scene.add(camera);
 const vm = new Viewmodel(FOV, 1);
@@ -110,6 +113,15 @@ function buildTunePanel() {
   const resetBtn = document.createElement('button'); resetBtn.textContent = 'RESET';
   resetBtn.addEventListener('click', () => { try { localStorage.removeItem(TUNE_KEY); } catch { /* ignore */ } location.reload(); });
   row.append(copyBtn, resetBtn); panel.append(code, row); show();
+  const h = document.createElement('h2'); h.textContent = 'ARENA'; h.style.marginTop = '14px';
+  const arow = document.createElement('div'); arow.className = 'row';
+  for (const id of Object.keys(ARENAS) as ArenaId[]) {
+    const b = document.createElement('button'); b.textContent = ARENAS[id].label;
+    if (id === arena) b.className = 'primary';
+    b.addEventListener('click', () => { try { localStorage.setItem(ARENA_KEY, id); } catch { /* ignore */ } location.reload(); });
+    arow.append(b);
+  }
+  panel.append(h, arow);
 }
 
 // --- firing ---

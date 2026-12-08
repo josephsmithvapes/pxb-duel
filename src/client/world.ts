@@ -26,7 +26,15 @@ function bunkerMesh(b: Bunker): THREE.Mesh {
   return m;
 }
 
-export function buildWorld(renderer: THREE.WebGLRenderer): World {
+// Arena looks. Each is a 360° panorama plus matching floor, fog, turf, wall and light colours.
+export const ARENAS = {
+  warehouse: { label: 'WAREHOUSE', pano: 'env/warehouse.jpg', fog: 0x4a3632, floor: 0x3e342f, turf: 0x2f5a3e, wall: 0x1b1a1d, sky: 0xffd9cf, ground: 0x3e342f, key: 0xffe4d6 },
+  blue: { label: 'BLUE ARENA', pano: 'env/arena.jpg', fog: 0x21506f, floor: 0x163f5a, turf: 0x1e5a80, wall: 0x2f607b, sky: 0xd6e8ff, ground: 0x0d344d, key: 0xf2f8ff },
+} as const;
+export type ArenaId = keyof typeof ARENAS;
+
+export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'warehouse'): World {
+  const A = ARENAS[arenaId];
   const scene = new THREE.Scene();
   // soft studio reflections so the vinyl reads as glossy and inflated
   const pm = new THREE.PMREMGenerator(renderer);
@@ -34,8 +42,8 @@ export function buildWorld(renderer: THREE.WebGLRenderer): World {
   pm.dispose();
   // indoor arena: panorama for the surrounding space and for reflections on the vinyl
   scene.background = new THREE.Color(0x10202c);
-  scene.fog = new THREE.Fog(0x21506f, 40, 120);
-  new THREE.TextureLoader().load('env/arena.jpg', (tex) => {
+  scene.fog = new THREE.Fog(A.fog, 40, 120);
+  new THREE.TextureLoader().load(A.pano, (tex) => {
     tex.mapping = THREE.EquirectangularReflectionMapping;
     tex.colorSpace = THREE.SRGBColorSpace;
     scene.background = tex;
@@ -46,8 +54,8 @@ export function buildWorld(renderer: THREE.WebGLRenderer): World {
   });
 
   // cool fluorescent overheads
-  const hemi = new THREE.HemisphereLight(0xd6e8ff, 0x0d344d, 1.5);
-  const sun = new THREE.DirectionalLight(0xf2f8ff, 1.7);
+  const hemi = new THREE.HemisphereLight(A.sky, A.ground, 1.5);
+  const sun = new THREE.DirectionalLight(A.key, 1.7);
   sun.position.set(-4, 20, 3);
   scene.add(hemi, sun);
 
@@ -55,9 +63,9 @@ export function buildWorld(renderer: THREE.WebGLRenderer): World {
   // blue astroturf; the floor around the field matches the panorama's floor so they blend
   const turf = new THREE.Mesh(
     new THREE.PlaneGeometry(FIELD.halfWidth * 2 + 2, FIELD.halfLength * 2 + 2),
-    new THREE.MeshToonMaterial({ color: 0x1e5a80, gradientMap: grad }),
+    new THREE.MeshToonMaterial({ color: A.turf, gradientMap: grad }),
   );
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshLambertMaterial({ color: 0x163f5a }));
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), new THREE.MeshLambertMaterial({ color: A.floor }));
   floor.rotation.x = -Math.PI / 2; floor.position.y = -0.01; scene.add(floor);
   turf.rotation.x = -Math.PI / 2;
   scene.add(turf);
@@ -83,8 +91,8 @@ export function buildWorld(renderer: THREE.WebGLRenderer): World {
   const grid = new THREE.Mesh(new THREE.PlaneGeometry(W * 2, L * 2), new THREE.MeshBasicMaterial({ map: gridTex, transparent: true, depthWrite: false }));
   grid.rotation.x = -Math.PI / 2; grid.position.y = 0.006; scene.add(grid);
 
-  // padded blue tarp walls around the arena (like the panorama), lit from above
-  const wallMat = new THREE.MeshToonMaterial({ color: 0x2f607b, gradientMap: grad });
+  // hung curtains / tarp walls around the field
+  const wallMat = new THREE.MeshToonMaterial({ color: A.wall, gradientMap: grad });
   const WH = 2.6, gapX = W + 4, gapZ = L + 4;
   for (const [w, x, z, ry] of [[gapX * 2, 0, gapZ, 0], [gapX * 2, 0, -gapZ, 0], [gapZ * 2, gapX, 0, Math.PI / 2], [gapZ * 2, -gapX, 0, Math.PI / 2]] as const) {
     const wall = new THREE.Mesh(new THREE.BoxGeometry(w, WH, 0.3, Math.ceil(w / 3), 1, 1), wallMat);
