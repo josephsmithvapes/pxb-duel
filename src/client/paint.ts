@@ -10,7 +10,7 @@ export const BALL = {
   gravity: 6.5,
   drag: 0.014, // quadratic drag: dv/dt = -k |v| v
   radius: 0.0087, // .68 cal
-  drawRadius: 0.02, // drawn a little bigger so streams read on a phone
+  drawRadius: 0.013, // a touch bigger than a real ball (8.7 mm) so streams still read on a phone
   life: 2.2,
   rof: 10.2, // balls per second
 };
@@ -257,7 +257,7 @@ export class Paint {
         // stretch along the flight direction: a short streak reads far better than a dot on a phone
         const sp2 = ball.v.length();
         this.tmp.quaternion.setFromUnitVectors(Z_AXIS, this.d.copy(ball.v).divideScalar(sp2 || 1));
-        this.tmp.scale.set(1, 1, 1 + Math.min(9, sp2 * 0.09));
+        this.tmp.scale.set(1, 1, 1 + Math.min(6, sp2 * 0.07));
         this.tmp.updateMatrix();
         this.mesh.setMatrixAt(n, this.tmp.matrix); this.mesh.setColorAt(n, ball.color); n++;
       }

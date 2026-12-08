@@ -13,14 +13,14 @@ type Clip = { clip: string; speed: number };
 interface Snap {
   t: number;
   bot: { p: THREE.Vector3; q: THREE.Quaternion; bones: Float32Array };
-  you: { x: number; z: number; eyeY: number; yaw: number; lean: number; clip: Clip };
+  you: { x: number; z: number; eyeY: number; yaw: number; lean: number; clip: Clip; raise?: boolean };
   balls: Float32Array; // x, y, z, r, g, b per ball
 }
 
 const KEEP = 9; // seconds of history
 const SLOW = 0.4; // playback speed
-const LEN = 4.2; // seconds of the round to show (before the hit + a beat after)
-const AFTER = 0.9; // keep recording this long after the hit
+const LEN = 3.6; // seconds of the round to show (before the hit + a beat after)
+const AFTER = 2.4; // keep recording this long after the hit (hand up, walking off)
 
 export class Replay {
   private snaps: Snap[] = [];
@@ -38,7 +38,7 @@ export class Replay {
   onDone?: () => void;
 
   constructor(scene: THREE.Scene, kit: Kit) {
-    this.ballMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 8, 6), new THREE.MeshBasicMaterial(), 256);
+    this.ballMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.013, 8, 6), new THREE.MeshBasicMaterial(), 256);
     this.ballMesh.count = 0; this.ballMesh.frustumCulled = false; this.ballMesh.visible = false;
     scene.add(this.ballMesh);
     // a stand-in body for you, only seen in the replay
@@ -96,7 +96,9 @@ export class Replay {
   /** advance playback; poses her, you and the balls, and places the camera */
   update(dt: number, botGroup: THREE.Object3D, botChar: THREE.Object3D | null, camera: THREE.PerspectiveCamera) {
     if (!this.playing) return;
-    this.tPlay += dt * SLOW;
+    // slow through the kill, quicker once they're walking off
+    const rate = this.tPlay > this.killT + 0.6 ? SLOW * 2 : SLOW;
+    this.tPlay += dt * rate;
     // hold on the overhead shot for a moment once the recording runs out
     if (this.tPlay >= this.t1) { this.hold += dt; this.tPlay = this.t1 - 1e-4; if (this.hold > 1.2) { this.stop(); return; } }
     // frames either side
@@ -128,7 +130,8 @@ export class Replay {
       av.root.position.set(yx, 0, yz);
       av.root.rotation.set(0, yaw + Math.PI, 0);
       if (a.you.clip.clip !== this.avatarClip) { this.avatarClip = a.you.clip.clip; av.play(a.you.clip.clip, 0.15, a.you.clip.speed); }
-      av.update(dt * SLOW, 0, 0, 0);
+      av.raise = !!a.you.raise;
+      av.update(dt * rate, 0, 0, 0);
     }
 
     // balls in the air

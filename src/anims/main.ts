@@ -91,7 +91,7 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
     for (const c of [...clips, ...clips.map((x) => x + '~M')]) el('option', { value: c, textContent: nice(c), selected: c === moves[k].clip }, sel);
     const sp = el('input', { type: 'range', min: '0.3', max: '2', step: '0.05', value: String(moves[k].speed) }, box);
     const spv = el('span', { className: 'val', textContent: moves[k].speed.toFixed(2) + '×' }, box);
-    const prev = () => { body!.play(moves[k].clip, 0.15, moves[k].speed, k === 'death'); };
+    const prev = () => { body!.raise = k === 'out'; body!.play(moves[k].clip, moves[k].fade ?? 0.15, moves[k].speed, k === 'death'); };
     sel.onchange = () => { moves[k].clip = sel.value; prev(); };
     sp.oninput = () => { moves[k].speed = parseFloat(sp.value); spv.textContent = moves[k].speed.toFixed(2) + '×'; prev(); };
     el('button', { textContent: 'PREVIEW', onclick: prev }, box);

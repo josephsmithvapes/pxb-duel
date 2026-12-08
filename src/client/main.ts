@@ -53,8 +53,10 @@ const skipReplay = () => { if (replay.playing) replay.stop(); };
 addEventListener('pointerdown', skipReplay); addEventListener('keydown', skipReplay);
 let lastWon = false;
 /** which clip your stand-in body plays in the replay */
+let youOut: number | null = null; // walking off after being hit: direction along x
 function yourClip() {
   const m = bot.moves;
+  if (youOut !== null) return m.out;
   if (player.mode === 'run' || (player.mode === 'free' && player.speed > 2.5)) return m.run;
   if (player.mode === 'cover' && (player.peekSide !== 0 || player.rise > 0.5)) {
     return player.peekSide < 0 ? { clip: m.aim.clip.endsWith('~M') ? m.aim.clip.slice(0, -2) : m.aim.clip + '~M', speed: m.aim.speed } : m.aim;
@@ -83,6 +85,9 @@ paint.targets.push({
   onHit() {
     if (round !== 'live') return;
     taken++; $('taken').textContent = String(taken); sfx.hit(); endRound(false);
+    // out: leave cover, hand up, walk to the nearest sideline
+    youOut = Math.sign(player.x) || 1;
+    player.mode = 'free'; player.spot = null; player.lateral = 0; player.head = 0; player.rise = 0; player.peekLock = 0; player.lean = 0;
     const h = $('hurt'); h.style.transition = 'none'; h.style.opacity = '1'; requestAnimationFrame(() => { h.style.transition = 'opacity .5s'; h.style.opacity = '0'; });
   },
 });
@@ -203,7 +208,7 @@ let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
 const countEl = $('count'), roEl = $('roundOver');
 function startRound() {
   player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
-  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit);
+  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null;
   round = 'countdown'; countT = 3.0; countEl.style.display = 'flex';
   if (!input.touchActive) canvas.requestPointerLock?.();
 }
@@ -427,6 +432,13 @@ function frame(now: number) {
       first = false; acc -= STEP;
     }
     if (first) { player.yaw -= i.lookX; player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch + i.lookY)); if (i.stance || i.mount) stepPlayer(player, { moveX: 0, moveY: 0, yawDelta: 0, pitchDelta: 0, sprint: false, lean: i.lean, popUp: i.popUp, stance: i.stance, fire: false, mount: i.mount, mountTarget: target, oppX: bot.group.position.x, oppZ: bot.group.position.z }, 0); }
+    if (youOut !== null) {
+      // walking off: turn toward the sideline and go
+      const want = Math.atan2(-youOut, 0);
+      player.yaw += Math.atan2(Math.sin(want - player.yaw), Math.cos(want - player.yaw)) * Math.min(1, dt * 3);
+      if (Math.abs(player.x) < FIELD.halfWidth + 1.5) player.x += youOut * 1.25 * dt;
+      player.speed = 1.25;
+    }
     cooldown -= dt;
     if (i.fire && cooldown <= 0 && player.canFire) { fireBall(); sinceFire = 0; cooldown = 1 / BALL.rof; }
   }
@@ -481,7 +493,7 @@ function frame(now: number) {
   }
   { const [ex, ey, ez] = eyePosition(player); bot.update(dt, player.x, player.z, { x: player.x, z: player.z, eye: new THREE.Vector3(ex, ey, ez), paint }); }
   if (started && (round === 'live' || round === 'over')) {
-    replay.record(dt, bot.group, bot.charRoot, { x: player.x, z: player.z, eyeY: camera.position.y, yaw: player.yaw, lean: player.lean, clip: yourClip() }, paint.ballSnapshot());
+    replay.record(dt, bot.group, bot.charRoot, { x: player.x, z: player.z, eyeY: camera.position.y, yaw: player.yaw, lean: player.lean, clip: yourClip(), raise: youOut !== null }, paint.ballSnapshot());
     if (round === 'over' && replay.readyToPlay) {
       document.body.classList.add('replaying'); document.exitPointerLock?.();
       dof.amount = 0; dof.tunnel = 0;

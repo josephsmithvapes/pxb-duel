@@ -2,7 +2,7 @@
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
 import { segmentCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
-import { BUNKERS, type Bunker } from '../shared/field';
+import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
 import { applyKit, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -79,7 +79,7 @@ class Spring {
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
 export const BOT_MOVES_KEY = 'pxb.botmoves.v1';
-export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'dive' | 'breakout' | 'death';
+export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'dive' | 'breakout' | 'out' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
   aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
@@ -88,7 +88,8 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   run: { label: 'RUN TO NEXT BUNKER', clip: 'sprint_forward', speed: 1 },
   dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
   breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1 },
-  death: { label: 'HIT / ELIMINATED', clip: 'death_from_the_front', speed: 1 },
+  out: { label: 'HIT: HAND UP, WALK OFF', clip: 'walk_forward', speed: 1 },
+  death: { label: 'DEATH (PRACTICE, NO ROUNDS)', clip: 'death_from_the_front', speed: 1 },
 };
 /** fade = seconds to blend into this move from whatever was playing */
 export type BotMoves = Record<BotState, { clip: string; speed: number; fade?: number }>;
@@ -261,6 +262,8 @@ export class BotBody {
   private armSpace = new THREE.Matrix4();
   private clips = new Map<string, THREE.AnimationClip>();
   poseBones: Record<string, THREE.Bone> = {};
+  /** hit: front-grip hand up (eased) */
+  raise = false; private raiseW = 0;
   /** the clip's hips and feet this frame, before offsets (world) */
   animHips = new THREE.Vector3();
   private hipsPrev: THREE.Vector3 | null = null;
@@ -760,9 +763,25 @@ export class BotBody {
       }
     }
     // 2) the other hand onto its spot on the marker (or left to the clip)
-    if (g.other.on && g.other.w > 0.001) {
+    this.raiseW += ((this.raise ? 1 : 0) - this.raiseW) * (dt > 0 ? Math.min(1, dt * 6) : 1);
+    if (g.other.on && g.other.w > 0.001 && this.raiseW < 0.99) {
       const t = this.targets[O];
-      drive(O, t.getWorldPosition(new THREE.Vector3()), t.getWorldQuaternion(new THREE.Quaternion()), g.other.w);
+      drive(O, t.getWorldPosition(new THREE.Vector3()), t.getWorldQuaternion(new THREE.Quaternion()), g.other.w * (1 - this.raiseW));
+    }
+    // hit: the front-grip hand goes up, open, above the head (the marker stays in the other hand)
+    if (this.raiseW > 0.01) {
+      const head = this.poseBones['Head'], hnd = this.hand[O];
+      if (head) {
+        const up = new THREE.Vector3(0, 1, 0), hp = head.getWorldPosition(new THREE.Vector3());
+        const fwdW = new THREE.Vector3(0, 0, 1).transformDirection(this.root.matrixWorld);
+        const P = hp.addScaledVector(up, 0.3).addScaledVector(sideW, O === 'L' ? 0.2 : -0.2).addScaledVector(fwdW, 0.04);
+        const [u, f] = arm(O); this.touch(u); this.touch(f); this.touch(hnd);
+        reach(u, f, hnd, P, f.getWorldPosition(new THREE.Vector3()).addScaledVector(sideW, O === 'L' ? 0.4 : -0.4), this.raiseW);
+        const mid = (O === 'L' ? this.fingersL : this.fingersR).find((b) => /Middle1$/.test(b.name));
+        if (mid) aimBone(hnd, mid.getWorldPosition(new THREE.Vector3()), hnd.getWorldPosition(new THREE.Vector3()).addScaledVector(up, 0.1), this.raiseW);
+        // open hand: undo the curl on that side
+        for (const fb of O === 'L' ? this.fingersL : this.fingersR) this.touch(fb);
+      }
     }
     // wrap the fingers round the grips
     const curlE = new THREE.Euler();
@@ -780,7 +799,9 @@ export class BotBody {
         fingerOffset(f, new THREE.Quaternion().setFromEuler(curlE.set(D(v[1]), D(v[2]), D(v[0]))));
       }
     }
-    for (const [list, amt] of [[this.fingersR, g.curlR], [this.fingersL, g.curlL]] as const) {
+    const openO = 1 - this.raiseW;
+    for (const [list, amt0] of [[this.fingersR, g.curlR], [this.fingersL, g.curlL]] as const) {
+      const amt = amt0 * ((list === this.fingersL ? 'L' : 'R') === O ? openO : 1);
       if (!amt) continue;
       for (const f of list) { const thumb = /Thumb/.test(f.name); fingerOffset(f, new THREE.Quaternion().setFromEuler(curlE.set(0, 0, amt * (thumb ? 0.5 : 1.3)))); }
     }
@@ -832,6 +853,7 @@ export class PeekBot implements HitTarget {
   roundMode = true;
   /** new round: alive, tucked behind her starting bunker */
   resetRound(oppZ: number) {
+    this.walkOff = null; if (this.char) this.char.raise = false;
     this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
     const toward = Math.sign(oppZ - this.home.z) || 1;
     this.takeCover(this.home, -toward);
@@ -932,7 +954,13 @@ export class PeekBot implements HitTarget {
 
     if (this.dead > 0) {
       this.dead -= dt;
-      if (this.dead <= 0 && this.roundMode) { this.dead = 1e-3; }
+      if (this.walkOff) {
+        // walking off with a hand up, until the next round
+        this.dead = 1;
+        const p = this.group.position;
+        if (Math.abs(p.x) < FIELD.halfWidth + 1.5) p.addScaledVector(this.walkOff, 1.25 * dt);
+        this.group.lookAt(p.x + this.walkOff.x, 0, p.z + this.walkOff.z);
+      } else if (this.dead <= 0 && this.roundMode) { this.dead = 1e-3; }
       else if (this.dead <= 0) {
         // back in at her starting bunker, in the next design
         this.run = null; this.peeks = 0; this.takeCover(this.home, -(Math.sign(faceZ - this.home.z) || 1)); this.timer = 1;
@@ -1015,6 +1043,8 @@ export class PeekBot implements HitTarget {
     }
   }
   private dead = 0;
+  /** eliminated in a round: walking off this way */
+  private walkOff: THREE.Vector3 | null = null;
   /** -1..1 upper-body lean toward world +x */
   lean = 0;
 
@@ -1029,7 +1059,12 @@ export class PeekBot implements HitTarget {
   onHit() {
     if (this.dead > 0) return;
     this.hits++; this.flash = 1; this.onHitCb?.();
-    if (this.char) { this.dead = 3; this.run = null; this.target = this.offset; this.char.play(this.moves.death.clip, 0.1, this.moves.death.speed, true); }
+    if (this.char && this.roundMode) {
+      // eliminated: front-grip hand up, walk off to the nearest sideline
+      this.dead = 1; this.run = null; this.startPos = null; this.target = this.offset; this.out = false;
+      const p = this.group.position; this.walkOff = new THREE.Vector3(Math.sign(p.x) || 1, 0, 0);
+      this.char.raise = true; this.char.play(this.moves.out.clip, this.moves.out.fade ?? 0.25, this.moves.out.speed);
+    } else if (this.char) { this.dead = 3; this.run = null; this.target = this.offset; this.char.play(this.moves.death.clip, 0.1, this.moves.death.speed, true); }
     else this.flinch = 1;
   }
 }
