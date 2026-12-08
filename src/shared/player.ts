@@ -43,6 +43,7 @@ export interface PlayerState {
   peekLock: number; // committed peek: 0 none, ±1 tangent side, 2 over the top
   peekFlip: number; // camera-right vs tangent, frozen while a peek is held
   peekDepth: number; // 0 = edge (eye past), 1 = wide
+  head: number; // head/marker lean out from the body along the cover face (m)
   runStall: number; runLast: number;
 }
 
@@ -60,7 +61,7 @@ export function newPlayer(side: 1 | -1): PlayerState {
     x: 0, z: FIELD.startZ * side, yaw: side === 1 ? 0 : Math.PI, pitch: 0, mode: 'free', stance: 'stand',
     eyeH: TUNING.eyeStand, lean: 0, leanOffset: 0, popUp: 0, sprinting: false, sprintLock: 0,
     slide: 0, slideDirX: 0, slideDirZ: 0, speed: 0,
-    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0,
+    spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0,
     runStall: 0, runLast: 0,
   };
 }
@@ -91,7 +92,7 @@ export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
 }
 
 function leaveCover(s: PlayerState) {
-  s.peekLock = 0; s.peekDepth = 0;
+  s.peekLock = 0; s.peekDepth = 0; s.head = 0;
   s.mode = 'free'; s.stance = s.spot && s.spot.eye < 1.2 ? 'kneel' : 'stand';
   s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0;
 }
@@ -161,15 +162,19 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
   if (s.peekDepth === 0 && along > 0.88) s.peekDepth = 1;
   else if (s.peekDepth === 1 && along < 0.7) s.peekDepth = 0;
 
-  let target = 0;
+  // body slides up to the edge but stays covered; only the head and marker lean past it
+  let target = 0, headTarget = 0;
   if (s.peekLock === 1 || s.peekLock === -1) {
-    const reach = s.peekDepth ? COVER.peekMax : COVER.peekMin + 0.1;
-    target = s.peekLock > 0 ? sp.uMax + reach : sp.uMin - reach;
+    const sgn = s.peekLock;
+    target = sgn > 0 ? Math.max(0, sp.uMax - COVER.bodyInset) : Math.min(0, sp.uMin + COVER.bodyInset);
+    headTarget = sgn * (s.peekDepth ? COVER.headWide : COVER.headEdge);
   }
   const out = Math.abs(target) > Math.abs(s.lateral);
   const next = expo(s.lateral, target, out ? COVER.outRate : COVER.backRate, dt);
   const maxStep = COVER.maxSpeed * dt;
   s.lateral += Math.max(-maxStep, Math.min(maxStep, next - s.lateral));
+  const headOut = Math.abs(headTarget) > Math.abs(s.head);
+  s.head = expo(s.head, headTarget, headOut ? COVER.outRate * 1.1 : COVER.backRate, dt);
 
   // over the top (low bunkers only)
   const wantRise = s.peekLock === 2 ? (s.peekDepth ? 1 : 0.7) : 0;
@@ -181,13 +186,15 @@ function stepCover(s: PlayerState, i: PlayerInput, dt: number) {
 
   [s.x, s.z] = resolveCircle(sp.x + sp.tx * s.lateral, sp.z + sp.tz * s.lateral, PLAYER_RADIUS);
 
-  const pastR = s.lateral - (sp.uMax - 0.2), pastL = (sp.uMin + 0.2) - s.lateral;
-  const tanSide = pastR > 0 ? 1 : pastL > 0 ? -1 : 0;
+  // exposure = how far the head is past the edge
+  const headU = s.lateral + s.head;
+  const pastR = headU - sp.uMax, pastL = sp.uMin - headU;
+  const tanSide = pastR > -0.06 && s.head > 0.02 ? 1 : pastL > -0.06 && s.head < -0.02 ? -1 : 0;
   const camSide = tanSide * s.peekFlip; // +1 = camera-right at the moment the peek started
   s.peekSide = camSide;
-  const amount = Math.max(0, Math.max(pastR, pastL)) / 0.6;
+  const amount = Math.max(0, Math.max(pastR, pastL) + 0.06) / 0.3;
   s.exposed = Math.min(1, Math.max(amount, s.rise));
-  s.lean = expo(s.lean, camSide * Math.min(1, amount * 1.4), 18, dt);
+  s.lean = expo(s.lean, camSide * Math.min(1, amount), 18, dt);
   s.leanOffset = 0; s.speed = 0; s.sprinting = false; s.slide = 0;
   // right-handed: peeking out the left side costs a quick hand switch before you can shoot
   s.offSideT = camSide < 0 ? s.offSideT + dt : 0;
@@ -246,6 +253,7 @@ function stepFree(s: PlayerState, i: PlayerInput, dt: number) {
 }
 
 export function eyePosition(s: PlayerState): [number, number, number] {
+  if (s.mode === 'cover' && s.spot) return [s.x + s.spot.tx * s.head, s.eyeH, s.z + s.spot.tz * s.head];
   const rx = Math.cos(s.yaw), rz = -Math.sin(s.yaw);
   return [s.x + rx * s.leanOffset, s.eyeH, s.z + rz * s.leanOffset];
 }

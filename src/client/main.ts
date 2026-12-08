@@ -6,7 +6,7 @@ import '@fontsource/barlow/500.css';
 import * as THREE from 'three';
 import { buildWorld, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
-import { Paint, BALL, MuzzlePuffs } from './paint';
+import { Paint, BALL, MuzzlePuffs, solveLaunch } from './paint';
 import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
@@ -43,6 +43,36 @@ const $ = (id: string) => document.getElementById(id)!;
 const hitsEl = $('hits'), accEl = $('acc'), accBar = $('accBar'), fpsEl = $('fps'), stanceTxt = $('stanceTxt'), feedEl = $('feed'), hitmark = $('hitmark');
 const stanceChips = Array.from(document.querySelectorAll<HTMLElement>('#stanceBar div'));
 const mountBtn = $('mount'), mountTxt = $('mountTxt'), coverHint = $('coverHint');
+const gauge = $('gauge') as HTMLCanvasElement, g2 = gauge.getContext('2d')!;
+/** Top-down cover gauge, as seen from where you're looking: bunker, your body, your head, exposure. */
+function drawGauge() {
+  const sp = player.spot;
+  const on = player.mode === 'cover' && !!sp;
+  gauge.classList.toggle('on', on);
+  if (!on || !sp) return;
+  const W = gauge.width, H = gauge.height;
+  g2.clearRect(0, 0, W, H);
+  const rx = Math.cos(player.yaw), rz = -Math.sin(player.yaw);
+  const flip = rx * sp.tx + rz * sp.tz >= 0 ? 1 : -1; // draw left/right as you see it
+  const span = Math.max(1.6, (sp.uMax - sp.uMin) + 1.4);
+  const k = (W - 20) / span, cx = W / 2 - ((sp.uMax + sp.uMin) / 2) * k * flip;
+  const X = (u: number) => cx + u * k * flip;
+  // bunker
+  g2.fillStyle = 'rgba(236,232,225,0.85)';
+  const x0 = Math.min(X(sp.uMin), X(sp.uMax)), x1 = Math.max(X(sp.uMin), X(sp.uMax));
+  g2.fillRect(x0, 8, x1 - x0, 14);
+  // body and head
+  const ex = player.exposed;
+  const col = ex > 0.05 ? `rgb(255,${Math.round(180 - 110 * ex)},${Math.round(150 - 80 * ex)})` : '#3fe0c5';
+  const bx = X(player.lateral), hx = X(player.lateral + player.head);
+  g2.fillStyle = '#0f1923cc'; g2.beginPath(); g2.arc(bx, 38, 11, 0, Math.PI * 2); g2.fill();
+  g2.strokeStyle = '#3fe0c5'; g2.lineWidth = 2; g2.stroke();
+  g2.strokeStyle = col; g2.lineWidth = 3; g2.beginPath(); g2.moveTo(bx, 38); g2.lineTo(hx, 30 - player.rise * 20); g2.stroke();
+  g2.fillStyle = col; g2.beginPath(); g2.arc(hx, 30 - player.rise * 20, 5.5, 0, Math.PI * 2); g2.fill();
+  // exposure bar
+  g2.fillStyle = 'rgba(236,232,225,0.2)'; g2.fillRect(10, H - 6, W - 20, 3);
+  g2.fillStyle = col; g2.fillRect(10, H - 6, (W - 20) * ex, 3);
+}
 const crossParts = { l: document.querySelector<HTMLElement>('#cross .l')!, r: document.querySelector<HTMLElement>('#cross .r')!, t: document.querySelector<HTMLElement>('#cross .t')!, b: document.querySelector<HTMLElement>('#cross .b')! };
 const updateStats = () => {
   hitsEl.textContent = String(bot.hits);
@@ -133,19 +163,24 @@ function buildTunePanel() {
 const spreadDeg = () => 0.35 + Math.min(1, player.speed / 4) * 1.2 + (player.sprinting ? 3.5 : 0) + (player.slide > 0 ? 2.5 : 0);
 const aimRay = new THREE.Raycaster();
 const tmpV = new THREE.Vector3(), origin = new THREE.Vector3(), aim = new THREE.Vector3();
+const muzzle = new THREE.Vector3();
 function fireBall() {
+  camera.updateMatrixWorld();
   camera.getWorldDirection(tmpV);
   aimRay.set(camera.position, tmpV); aimRay.far = 70;
-  const hit = aimRay.intersectObjects([...world.solids, bot.group], true)[0];
-  aim.copy(hit ? hit.point : camera.position.clone().addScaledVector(tmpV, 40));
-  vm.muzzleEye(origin).applyMatrix4(camera.matrixWorld); // the marker's real barrel tip, so paint leaves where you see it
-  const dir = aim.clone().sub(origin).normalize();
+  const hit = aimRay.intersectObjects([...world.solids, world.ground, bot.group], true)[0];
+  aim.copy(hit ? hit.point : camera.position.clone().addScaledVector(tmpV, 60));
+  // the ball flies from just in front of the eye so it lands on the crosshair...
+  origin.copy(camera.position).addScaledVector(tmpV, 0.3);
+  // ...but is drawn leaving the marker's real barrel tip
+  vm.muzzleEye(muzzle).applyMatrix4(camera.matrixWorld);
+  const dir = solveLaunch(origin, aim);
   const sp = THREE.MathUtils.degToRad(spreadDeg());
   const up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3().crossVectors(dir, up).normalize(), u2 = new THREE.Vector3().crossVectors(right, dir);
   const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * sp;
   dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(u2, Math.sin(a) * r).normalize();
-  paint.fire(origin, dir, 0xff4fa3, 0);
-  puffs.emit(origin, dir);
+  paint.fire(origin, dir, 0xff4fa3, 0, muzzle);
+  puffs.emit(muzzle, dir);
   shots++; updateStats(); vm.fired(); sfx.shot();
 }
 
@@ -235,6 +270,7 @@ function frame(now: number) {
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', c.dataset.s === 'PEEK' && state === 'PEEK' && !player.canFire); }
   const hint = player.mode === 'cover' ? (!player.canFire ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'STICK ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'A / D PEEK · W TOP · HOLD S LEAVE') : '') : '';
   coverHint.textContent = hint; coverHint.classList.toggle('on', !!hint);
+  drawGauge();
   stanceTxt.textContent = player.stance === 'kneel' ? 'STAND' : 'KNEEL';
   // crosshair opens up with spread
   const gap = 4 + spreadDeg() * 5;

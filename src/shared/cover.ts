@@ -56,8 +56,11 @@ export function mountSpot(i: number, px: number, pz: number, oppX: number, oppZ:
 }
 
 export const COVER = {
-  peekMin: -0.14, // body centre this far inside the edge at the lightest touch: just an eye past it
-  peekMax: 0.5, // and this far past it at full push
+  peekMin: -0.14,
+  peekMax: 0.5,
+  bodyInset: 0.3, // body centre stops this far inside the edge: the body stays covered
+  headEdge: 0.34, // head lean from there at a normal push: eye ~4 cm past the edge
+  headWide: 0.5, // at a full push: ~20 cm past, enough to clear the marker
   outRate: 20, // exponential snap speeds (per second); back is faster than out
   backRate: 30,
   maxSpeed: 9, // m/s cap, so long bunkers get you to the edge quickly instead of a slow glide

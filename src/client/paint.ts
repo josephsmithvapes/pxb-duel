@@ -9,12 +9,12 @@ export const BALL = {
   gravity: 6.5,
   drag: 0.014, // quadratic drag: dv/dt = -k |v| v
   radius: 0.0087, // .68 cal
-  drawRadius: 0.016, // drawn a little bigger so streams read on a phone
+  drawRadius: 0.02, // drawn a little bigger so streams read on a phone
   life: 2.2,
   rof: 10.2, // balls per second
 };
 
-interface Ball { p: THREE.Vector3; v: THREE.Vector3; t: number; alive: boolean; color: THREE.Color; owner: number }
+interface Ball { p: THREE.Vector3; v: THREE.Vector3; t: number; alive: boolean; color: THREE.Color; owner: number; off: THREE.Vector3 }
 
 export interface HitTarget {
   /** returns distance along the segment (0..1) if hit, else null */
@@ -23,6 +23,7 @@ export interface HitTarget {
 }
 
 const MAX_BALLS = 160, MAX_SPLATS = 260;
+const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 export class Paint {
   private balls: Ball[] = [];
@@ -40,7 +41,7 @@ export class Paint {
     this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
-    for (let i = 0; i < MAX_BALLS; i++) this.balls.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), t: 0, alive: false, color: new THREE.Color(), owner: 0 });
+    for (let i = 0; i < MAX_BALLS; i++) this.balls.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), t: 0, alive: false, color: new THREE.Color(), owner: 0, off: new THREE.Vector3() });
     const splatGeo = new THREE.CircleGeometry(1, 10);
     for (let i = 0; i < MAX_SPLATS; i++) {
       const s = new THREE.Mesh(splatGeo, new THREE.MeshBasicMaterial({ color: 0xff4fa3, transparent: true, opacity: 0.92, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 }));
@@ -48,10 +49,16 @@ export class Paint {
     }
   }
 
-  fire(origin: THREE.Vector3, dir: THREE.Vector3, color: number, owner: number) {
+  /**
+   * origin: where the ball really flies from (the eye line, so it lands on the crosshair).
+   * drawFrom: where it should appear to come from (the barrel tip); the drawn ball blends
+   * from there onto its true path within the first few metres.
+   */
+  fire(origin: THREE.Vector3, dir: THREE.Vector3, color: number, owner: number, drawFrom?: THREE.Vector3) {
     const ball = this.balls.find((b) => !b.alive);
     if (!ball) return;
     ball.alive = true; ball.t = 0; ball.owner = owner;
+    if (drawFrom) ball.off.subVectors(drawFrom, origin); else ball.off.set(0, 0, 0);
     ball.p.copy(origin); ball.v.copy(dir).normalize().multiplyScalar(BALL.speed);
     ball.color.set(color);
   }
@@ -112,7 +119,13 @@ export class Paint {
       } else if (ball.t > BALL.life || ball.p.y < -1) ball.alive = false;
 
       if (ball.alive) {
-        this.tmp.position.copy(ball.p); this.tmp.updateMatrix();
+        const blend = Math.max(0, 1 - ball.t / 0.07);
+        this.tmp.position.copy(ball.p).addScaledVector(ball.off, blend * blend);
+        // stretch along the flight direction: a short streak reads far better than a dot on a phone
+        const sp2 = ball.v.length();
+        this.tmp.quaternion.setFromUnitVectors(Z_AXIS, this.d.copy(ball.v).divideScalar(sp2 || 1));
+        this.tmp.scale.set(1, 1, 1 + Math.min(9, sp2 * 0.09));
+        this.tmp.updateMatrix();
         this.mesh.setMatrixAt(n, this.tmp.matrix); this.mesh.setColorAt(n, ball.color); n++;
       }
     }
@@ -122,18 +135,58 @@ export class Paint {
   }
 }
 
-/** Closest-approach test between a ball's path segment (a->b) and a vertical capsule. */
+/**
+ * Exact closest approach between a ball's path this frame (a->b) and a vertical capsule
+ * (axis from y0 to y1 at cx,cz, radius cr). Returns how far along the path (0..1) it touches.
+ */
 export function segmentCapsule(a: THREE.Vector3, b: THREE.Vector3, r: number, cx: number, cz: number, y0: number, y1: number, cr: number): number | null {
-  // sample along the segment (segments are short: <2 m per frame)
-  const steps = 8;
-  for (let i = 0; i <= steps; i++) {
-    const t = i / steps;
-    const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t, z = a.z + (b.z - a.z) * t;
+  // segment 1: a + s*d1 ; segment 2: (cx,y0,cz) + t*(0,y1-y0,0)
+  const d1x = b.x - a.x, d1y = b.y - a.y, d1z = b.z - a.z;
+  const d2y = y1 - y0;
+  const rx = a.x - cx, ry = a.y - y0, rz = a.z - cz;
+  const A = d1x * d1x + d1y * d1y + d1z * d1z, E = d2y * d2y, F = d2y * ry;
+  const C = d1x * rx + d1y * ry + d1z * rz, B = d1y * d2y;
+  const den = A * E - B * B;
+  let sN = den > 1e-9 ? Math.max(0, Math.min(1, (B * F - C * E) / den)) : 0;
+  let t = (B * sN + F) / E;
+  if (t < 0) { t = 0; sN = Math.max(0, Math.min(1, -C / A)); }
+  else if (t > 1) { t = 1; sN = Math.max(0, Math.min(1, (B - C) / A)); }
+  const px = a.x + d1x * sN - cx, py = a.y + d1y * sN - (y0 + d2y * t), pz = a.z + d1z * sN - cz;
+  if (px * px + py * py + pz * pz > (cr + r) * (cr + r)) return null;
+  // step back to the first touch so the splat lands on the near side
+  const steps = 6;
+  for (let k = 0; k <= steps; k++) {
+    const q = (sN * k) / steps;
+    const x = a.x + d1x * q, y = a.y + d1y * q, z = a.z + d1z * q;
     const yy = Math.max(y0, Math.min(y1, y));
-    const d = Math.hypot(x - cx, y - yy, z - cz);
-    if (d < cr + r) return t;
+    if (Math.hypot(x - cx, y - yy, z - cz) < cr + r) return q;
   }
-  return null;
+  return sN;
+}
+
+/**
+ * Launch direction so a ball fired from `from` comes down on `to` (drag + drop included).
+ * The crosshair is where the paint lands; you still see the stream arc on long shots.
+ */
+export function solveLaunch(from: THREE.Vector3, to: THREE.Vector3): THREE.Vector3 {
+  const aim = to.clone();
+  const dir = new THREE.Vector3();
+  const p = new THREE.Vector3(), v = new THREE.Vector3();
+  const horiz = Math.hypot(to.x - from.x, to.z - from.z);
+  for (let it = 0; it < 4; it++) {
+    dir.subVectors(aim, from).normalize();
+    p.copy(from); v.copy(dir).multiplyScalar(BALL.speed);
+    const dt = 1 / 240;
+    let t = 0;
+    while (Math.hypot(p.x - from.x, p.z - from.z) < horiz && t < BALL.life) {
+      const sp = v.length();
+      v.multiplyScalar(Math.max(0, 1 - BALL.drag * sp * dt)); v.y -= BALL.gravity * dt;
+      p.addScaledVector(v, dt); t += dt;
+    }
+    if (t >= BALL.life) break; // out of range: just send it
+    aim.y += to.y - p.y;
+  }
+  return dir;
 }
 
 /** Light puffs of air at the muzzle, left behind in the world as the ball leaves. */
