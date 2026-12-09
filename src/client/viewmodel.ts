@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import { loadNewArms, swapArms } from './armswap';
 import { HandRig, loadSavedAnchors, blendAnchor, type Anchors, type Anchor } from './handrig';
 import { defaultPoses, loadSavedPoses, poseFor, blendPose, mirrorAction, faceShift, DEFAULT_FACE_DIST, HAND_ON_BUNKER, type GunPoses, type GunPose, type PoseAction } from './gunposes';
 
@@ -36,7 +37,9 @@ export class Viewmodel {
     this.camera.add(this.pivot); this.pivot.add(this.motion); this.motion.add(this.cant); this.cant.add(this.inner);
   }
 
+  private newArms: THREE.Object3D | null = null;
   async load(url: string) {
+    this.newArms = new URLSearchParams(location.search).has('oldarms') ? null : await loadNewArms(); // ?oldarms = the previous arms, for comparing
     const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
     const gltf = await loader.loadAsync(url);
     gltf.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.frustumCulled = false; } });
@@ -290,9 +293,11 @@ export class Viewmodel {
     this.mixer?.update(dt);
     this.lastDt = dt;
     if (this.barrel && !this.measured && this.mixer) {
+      let hints: ReturnType<typeof swapArms> | undefined;
+      if (this.newArms) { try { hints = swapArms(this.gltfRoot!, this.newArms); } catch (e) { console.warn('arm swap failed, keeping the old arms', e); } }
       this.measure();
       // hold pose applied: switch to hands-on-anchors and stop the baked clip
-      try { this.rig = new HandRig(this.gltfRoot!); this.rig.setAnchors(this.pendingAnchors); this.mixer = undefined; } // drop the clip without stop(): stop() would snap bones back to the T-pose
+      try { this.rig = new HandRig(this.gltfRoot!, hints); this.rig.setAnchors(this.pendingAnchors); this.mixer = undefined; } // drop the clip without stop(): stop() would snap bones back to the T-pose
       catch (e) { console.warn('hand rig unavailable, keeping baked pose', e); }
     }
     const t = this.tune;

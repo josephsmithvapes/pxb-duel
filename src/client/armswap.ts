@@ -1,0 +1,105 @@
+// Swaps the baked first-person arms for the newer, separately modelled arms (public/models/new_arms.glb).
+// Both are Mixamo-style 65-bone skeletons, so the hand rig finds the same bone names on either one.
+// The old rig is still in its hold pose when this runs: it supplies where the shoulders sit, how long
+// the reach is and which way the elbows point; the new arms are scaled and turned to match.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
+import type { Side } from './handrig';
+
+export const NEW_ARMS_URL = 'models/new_arms.glb';
+
+export async function loadNewArms(url = NEW_ARMS_URL): Promise<THREE.Object3D | null> {
+  try {
+    const g = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
+    g.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.frustumCulled = false; });
+    return g.scene;
+  } catch (e) { console.warn('new arms unavailable, keeping the old ones', e); return null; }
+}
+
+const bone = (root: THREE.Object3D, suffix: string) => {
+  let hit: THREE.Object3D | undefined;
+  root.traverse((o) => { if (!hit && (o as THREE.Bone).isBone && o.name.endsWith(suffix)) hit = o; });
+  if (!hit) throw new Error('bone not found: ' + suffix);
+  return hit;
+};
+const wp = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+
+/** Replace the arms under `root` (hold pose already applied) with `arms`. Returns elbow hints (root space) and where each hand held the marker (marker space). */
+/** Where the new arms' shoulders sit: pulled down and back from the old hold so the open sleeve ends stay off screen. */
+export const ARMS_TUNE = { down: 0.28, back: 0.38, grow: 1.3, lift: 0.014, ...Object.fromEntries(new URLSearchParams(location.search).get('arms')?.split(',').map((v, i) => [['down', 'back', 'grow', 'lift'][i], parseFloat(v)]).filter(([k, v]) => k && Number.isFinite(v)) ?? []) } as { down: number; back: number; grow: number; lift: number };
+export interface SwapInfo { hints: Record<Side, THREE.Vector3>; holds: Record<Side, { pos: [number, number, number]; quat: [number, number, number, number] }> }
+export function swapArms(root: THREE.Object3D, arms: THREE.Object3D): SwapInfo {
+  root.updateMatrixWorld(true);
+  const N = { R: 'Right', L: 'Left' } as const;
+  const old = {} as Record<Side, { S: THREE.Vector3; E: THREE.Vector3; W: THREE.Vector3 }>;
+  for (const s of ['R', 'L'] as Side[]) old[s] = { S: wp(bone(root, N[s] + 'Arm')), E: wp(bone(root, N[s] + 'ForeArm')), W: wp(bone(root, N[s] + 'Hand')) };
+  // elbow hint: the elbow as it sits in the hold, pushed a little further out (same rule the hand rig uses)
+  const hints = {} as Record<Side, THREE.Vector3>;
+  for (const s of ['R', 'L'] as Side[]) {
+    const { S, E, W } = old[s], mid = S.clone().add(W).multiplyScalar(0.5);
+    hints[s] = root.worldToLocal(E.clone().add(E.clone().sub(mid).multiplyScalar(1.5)));
+  }
+  const reach = (o: { S: THREE.Vector3; E: THREE.Vector3; W: THREE.Vector3 }) => o.S.distanceTo(o.E) + o.E.distanceTo(o.W);
+  const oldReach = (reach(old.R) + reach(old.L)) / 2;
+
+  // how far each finger bone is bent from its bind pose in the hold (old rig), to give the new fingers the same grip
+  const curl = new Map<string, THREE.Quaternion>();
+  {
+    let sk: THREE.SkinnedMesh | undefined;
+    root.traverse((o) => { if (!sk && (o as THREE.SkinnedMesh).isSkinnedMesh) sk = o as THREE.SkinnedMesh; });
+    if (sk) {
+      const bones = sk.skeleton.bones, inv = sk.skeleton.boneInverses;
+      const bindWorld = (b: THREE.Object3D) => new THREE.Matrix4().copy(inv[bones.indexOf(b as THREE.Bone)]).invert();
+      for (const side of ['Right', 'Left']) for (const f of ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky']) for (const n of [1, 2, 3]) {
+        const b = bone(root, side + 'Hand' + f + n);
+        if (!b.parent || bones.indexOf(b as THREE.Bone) < 0 || bones.indexOf(b.parent as THREE.Bone) < 0) continue;
+        const local = new THREE.Matrix4().copy(bindWorld(b.parent)).invert().multiply(bindWorld(b));
+        const bindQ = new THREE.Quaternion().setFromRotationMatrix(local);
+        curl.set(side + 'Hand' + f + n, bindQ.invert().multiply(b.quaternion));
+      }
+    }
+  }
+
+  // the marker leaves the old hand but stays exactly where it is
+  const marker = root.getObjectByName('Marker');
+  if (!marker) throw new Error('Marker node not found');
+  root.attach(marker);
+  marker.updateMatrixWorld(true);
+  const holds = {} as SwapInfo['holds'];
+  for (const s of ['R', 'L'] as Side[]) {
+    const rel = new THREE.Matrix4().copy(marker.matrixWorld).invert().multiply(bone(root, N[s] + 'Hand').matrixWorld);
+    const p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3(); rel.decompose(p, q, sc);
+    holds[s] = { pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w] };
+  }
+
+  // drop the old skeleton and its skin
+  const oldRig = bone(root, 'RightArm'); let top: THREE.Object3D = oldRig; while (top.parent && top.parent !== root) top = top.parent;
+  const skins: THREE.Object3D[] = [];
+  root.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) skins.push(o); });
+  top.removeFromParent(); for (const m of skins) m.removeFromParent();
+
+  for (const [name, d] of curl) { const nb = bone(arms, name); nb.quaternion.multiply(d); } // same grip on the new fingers
+
+  // new arms: same reach, same shoulder line, same centre
+  // black gloves vanish against the dark arena: a gentle self-lit lift (a flat dark-grey glow) keeps the shapes readable
+  arms.traverse((o) => {
+    const m = (o as THREE.Mesh).isMesh && ((o as THREE.Mesh).material as THREE.MeshStandardMaterial);
+    if (m && m.map) { m.emissive = new THREE.Color(0.9, 0.92, 1).multiplyScalar(ARMS_TUNE.lift); m.emissiveIntensity = 1; m.needsUpdate = true; }
+  });
+  const holder = new THREE.Group(); holder.name = 'NewArms'; holder.add(arms); root.add(holder);
+  holder.updateMatrixWorld(true);
+  const nw = {} as Record<Side, { S: THREE.Vector3; E: THREE.Vector3; W: THREE.Vector3 }>;
+  for (const s of ['R', 'L'] as Side[]) nw[s] = { S: wp(bone(arms, N[s] + 'Arm')), E: wp(bone(arms, N[s] + 'ForeArm')), W: wp(bone(arms, N[s] + 'Hand')) };
+  const k = (oldReach * ARMS_TUNE.grow) / ((reach(nw.R) + reach(nw.L)) / 2);
+  const flat = (v: THREE.Vector3) => new THREE.Vector3(v.x, 0, v.z).normalize();
+  const oldDir = flat(root.worldToLocal(old.R.S.clone()).sub(root.worldToLocal(old.L.S.clone())));
+  const newDir = flat(nw.R.S.clone().sub(nw.L.S));
+  const q = new THREE.Quaternion().setFromUnitVectors(newDir, oldDir);
+  const oldMid = root.worldToLocal(old.R.S.clone().add(old.L.S).multiplyScalar(0.5)).add(new THREE.Vector3(0, -ARMS_TUNE.down, ARMS_TUNE.back));
+  const newMid = nw.R.S.clone().add(nw.L.S).multiplyScalar(0.5);
+  holder.quaternion.copy(q); holder.scale.setScalar(k);
+  holder.position.copy(oldMid).sub(newMid.multiplyScalar(k).applyQuaternion(q));
+  holder.updateMatrixWorld(true);
+  return { hints, holds };
+}

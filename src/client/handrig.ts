@@ -65,7 +65,8 @@ export class HandRig {
   handMirror = new THREE.Matrix4(); handMirrorInv = new THREE.Matrix4();
 
   /** Call after the hold pose has been applied once, so defaults match the current look. */
-  constructor(root: THREE.Object3D) {
+  constructor(root: THREE.Object3D, swap?: { hints: Record<Side, THREE.Vector3>; holds: Record<Side, { pos: [number, number, number]; quat: [number, number, number, number] }> }) {
+    const elbowHints = swap?.hints;
     this.root = root;
     const find = (suffix: string) => {
       let hit: THREE.Bone | undefined;
@@ -100,15 +101,17 @@ export class HandRig {
       const e = fore.getWorldPosition(new THREE.Vector3()), s = upper.getWorldPosition(new THREE.Vector3()), w = hand.getWorldPosition(new THREE.Vector3());
       const mid = s.clone().add(w).multiplyScalar(0.5);
       const pole = e.clone().add(e.clone().sub(mid).multiplyScalar(1.5));
+      const hint = elbowHints?.[side];
       this.arms[side] = {
-        upper, fore, hand, pole: this.root.worldToLocal(pole), fingers, fingerRest,
+        upper, fore, hand, pole: hint ? hint.clone() : this.root.worldToLocal(pole), fingers, fingerRest,
         restHand: hand.quaternion.clone(), restFore: fore.quaternion.clone(), restUpper: upper.quaternion.clone(),
       };
       // anchor = the hand's current transform in marker space
       const rel = new THREE.Matrix4().copy(this.gun.matrixWorld).invert().multiply(hand.matrixWorld);
       const p = new THREE.Vector3(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
       rel.decompose(p, q, sc);
-      defaults[side] = { pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w], curl: 0, index: 0, thumb: 0, on: true };
+      const h = swap?.holds[side]; // swapped-in arms start in a T-pose: take the hold from the arms they replaced
+      defaults[side] = { pos: h ? h.pos : [p.x, p.y, p.z], quat: h ? h.quat : [q.x, q.y, q.z, q.w], curl: 0, index: 0, thumb: 0, on: true };
     }
     this.defaults = defaults;
     this.anchors = structuredClone(defaults);

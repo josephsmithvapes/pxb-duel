@@ -8,6 +8,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { loadNewArms, swapArms } from '../client/armswap';
 import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type Anchor } from '../client/handrig';
 import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, HAND_ON_BUNKER, loadCoverCfg, saveCoverCfg, faceDist, faceShift, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
@@ -148,14 +149,16 @@ function syncUI() {
 }
 const status = (t: string) => { $('status').textContent = t; setTimeout(() => { if ($('status').textContent === t) $('status').textContent = ''; }, 2500); };
 
-new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', (gltf) => {
+loadNewArms().then((newArms) => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', (gltf) => {
   const root = gltf.scene;
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.frustumCulled = false; });
   scene.add(root);
   // apply the hold pose once, then hand over to the rig
   const clip = gltf.animations.find((a) => a.name === 'hold_two_hand') ?? gltf.animations[0];
   if (clip) { const mx = new THREE.AnimationMixer(root); mx.clipAction(clip).play(); mx.update(0.01); } // left running-free: stop() would restore the T-pose
-  rig = new HandRig(root);
+  let hints: ReturnType<typeof swapArms> | undefined;
+  if (newArms) { try { hints = swapArms(root, newArms); } catch (e) { console.warn('arm swap failed', e); } }
+  rig = new HandRig(root, hints);
   rig.setAnchors(loadSavedAnchors());
   for (const s of ['R', 'L'] as Side[]) {
     rig.gun.add(handles[s]); handles[s].add(mark(s === 'R' ? 0xff4655 : 0x3fe0c5)); readHandle(s);
@@ -174,7 +177,7 @@ new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', 
   const gp = rig.gun.getWorldPosition(new THREE.Vector3());
   orbit.target.copy(gp); camera.position.copy(gp).add(new THREE.Vector3(0.75, 0.22, 0.55)); orbit.update();
   syncUI();
-});
+}));
 
 // --- marker poses ---
 const actKey = (a: string) => (playOff ? 'off.' : '') + a;
