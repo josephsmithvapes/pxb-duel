@@ -81,7 +81,7 @@ class Spring {
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
 export const BOT_MOVES_KEY = 'pxb.botmoves.v1';
 export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'slide' | 'dive' | 'breakout' | 'breakRunL' | 'breakRunR' | 'out' | 'death';
-export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
+export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number; then?: 'tucked' | 'aim' }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
   aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
   strafeL: { label: 'STEP OUT LEFT', clip: 'walk_left', speed: 1 },
@@ -89,14 +89,14 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   run: { label: 'RUN TO NEXT BUNKER', clip: 'sprint_forward', speed: 1 },
   slide: { label: 'SLIDE INTO A CLOSE BUNKER', clip: 'm_hip_slide', speed: 1 },
   dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
-  breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1 },
+  breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1, then: 'aim' },
   breakRunL: { label: 'BREAKOUT RUN LEFT (CROUCHED, SHOOTING)', clip: 'walk_crouching_left', speed: 1.6 },
   breakRunR: { label: 'BREAKOUT RUN RIGHT (CROUCHED, SHOOTING)', clip: 'walk_crouching_right', speed: 1.6 },
   out: { label: 'HIT: HAND UP, WALK OFF', clip: 'walk_forward', speed: 1 },
   death: { label: 'DEATH (PRACTICE, NO ROUNDS)', clip: 'death_from_the_front', speed: 1 },
 };
 /** fade = seconds to blend into this move from whatever was playing */
-export type BotMoves = Record<BotState, { clip: string; speed: number; fade?: number }>;
+export type BotMoves = Record<BotState, { clip: string; speed: number; fade?: number; then?: 'tucked' | 'aim' }>;
 /** start and end point (seconds) of each clip, set in Bot Setup; the game plays only that stretch */
 export const BOT_TRIM_KEY = 'pxb.bottrim.v1';
 export type Trims = Record<string, [number, number]>;
@@ -113,7 +113,7 @@ export function loadLevel(): boolean { try { return localStorage.getItem(BOT_LEV
 export function loadAutoMirror(): boolean { try { return localStorage.getItem(BOT_MIRROR_KEY) !== 'off'; } catch { return true; } }
 export function saveAutoMirror(on: boolean) { try { localStorage.setItem(BOT_MIRROR_KEY, on ? 'on' : 'off'); } catch { /* ignore */ } }
 export function loadBotMoves(): BotMoves {
-  const d = Object.fromEntries(Object.entries(BOT_STATES).map(([k, v]) => [k, { clip: v.clip, speed: v.speed }])) as BotMoves;
+  const d = Object.fromEntries(Object.entries(BOT_STATES).map(([k, v]) => [k, { clip: v.clip, speed: v.speed, then: v.then }])) as BotMoves;
   try { const s = localStorage.getItem(BOT_MOVES_KEY); if (s) Object.assign(d, JSON.parse(s)); } catch { /* storage unavailable */ }
   return d;
 }
@@ -1178,7 +1178,12 @@ export class PeekBot implements HitTarget {
         const nx = r.path.shift()!;
         this.run = { from: r.to.clone(), to: nx.to, t: 0, dur: Math.max(r.to.distanceTo(nx.to) / (nx.kind === 'flank' ? 5 : PeekBot.SPRINT), nx.kind === 'dive' || nx.kind === 'slide' ? this.moveLen(nx.kind) * 0.8 : 0.05), next: r.next, kind: nx.kind, path: r.path };
       } else if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
-      else if (k >= 1) { this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6; }
+      else if (k >= 1) {
+        this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6;
+        // what the move ends in (Bot Setup): straight out aiming, or tucked in
+        const endMove = this.moves[(r.kind === 'flank' ? 'dive' : r.kind ?? 'run') as BotState];
+        if (endMove?.then === 'aim') { this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist; this.out = true; this.timer = rnd(D.out); this.outFor = 0; this.fireT = D.reaction; }
+      }
     } else {
       this.timer -= dt;
       if (this.timer <= 0) {

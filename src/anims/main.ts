@@ -77,9 +77,13 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       // a dive runs, then blends into the dive to land on the end point
       const mv = r.k === 'breakout' ? (r.t < r.len ? moves.breakout : moves[r.x > 0 ? 'breakRunL' : 'breakRunR']) : (r.k === 'dive' || r.k === 'slide') && r.dur - r.t <= r.len ? moves[r.k] : moves.run;
       body.play(mv.clip, mv.fade ?? 0.12, mv.speed, mv === moves.breakout || mv === moves.dive || mv === moves.slide);
+    } else if (r.hold === 0 || r.hold < 1.2) {
+      // arrived: into what the move ends in, held a moment on the end mark
+      if (r.hold === 0) { const end = moves[(moves[r.k].then ?? 'tucked') === 'aim' ? 'aim' : 'tucked']; body.play(end.clip, end.fade ?? 0.2, end.speed); }
+      r.hold += Math.max(dt, 1e-4);
     } else if ((r.hold += dt) > 1.2) {
       trav = null; body.root.position.set(0, 0, 0); startMk.visible = endMk.visible = lane.visible = false;
-      body.play(moves.aim.clip, 0.2, moves.aim.speed); orbit.target.set(0, 0.9, 0); orbit.update();
+      { const end = moves[(moves[r.k].then ?? 'tucked') === 'aim' ? 'aim' : 'tucked']; body.play(end.clip, end.fade ?? 0.2, end.speed); } orbit.target.set(0, 0.9, 0); orbit.update();
     }
   }
 
@@ -107,6 +111,13 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     const fd = el('input', { type: 'range', min: '0', max: '0.8', step: '0.02', value: String(moves[k].fade ?? 0.12) }, box);
     const fdv = el('span', { className: 'val', textContent: 'blend in ' + (moves[k].fade ?? 0.12).toFixed(2) + 's' }, box);
     fd.oninput = () => { moves[k].fade = parseFloat(fd.value); fdv.textContent = 'blend in ' + moves[k].fade!.toFixed(2) + 's'; };
+    if (k === 'run' || k === 'dive' || k === 'slide' || k === 'breakout') {
+      // what this move ends in when she gets there
+      const er = el('div', { className: 'row2' }, box);
+      el('span', { className: 'val', textContent: 'ENDS IN:' }, er);
+      const ends: ['tucked' | 'aim', string][] = [['tucked', 'TUCKED'], ['aim', 'AIMING']];
+      const eb = ends.map(([v, t]) => el('button', { textContent: t, className: (moves[k].then ?? 'tucked') === v ? 'on' : '', onclick: () => { moves[k].then = v; eb.forEach((b: HTMLButtonElement, j: number) => b.classList.toggle('on', ends[j][0] === v)); } }, er));
+    }
     if (k === 'run' || k === 'dive' || k === 'slide' || k === 'breakout') el('button', { textContent: k === 'breakout' ? 'PREVIEW BREAKOUT (ALTERNATES R / L)' : 'PREVIEW TRAVEL', onclick: () => travel(k) }, box);
     const hint = el('div', { className: 'hint' }, box);
     const showGrip = () => { hint.textContent = body!.hasOwnGrip(moves[k].clip) ? 'This clip has its own grip settings' : 'Uses the default grip'; };
