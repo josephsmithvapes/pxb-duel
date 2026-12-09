@@ -1022,7 +1022,7 @@ function goggleSpray(color?: THREE.Color) {
   setInterval(() => {
     if (!dbg && !errs.length) return;
     const d = input.dbg;
-    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nBUILD b3 | game sees move max ${maxMv.toFixed(2)} (last ${lastMv}) | fireFrames ${fireSeen} blocked: canFire ${blockCan} cooldown ${blockCool} hopper ${blockHop}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
+    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} cancels ${d.cancels} stickHeldFrames ${d.stickFrames} readMax ${d.readMax.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nBUILD b4 | game sees move max ${maxMv.toFixed(2)} (last ${lastMv}) | fireFrames ${fireSeen} blocked: canFire ${blockCan} cooldown ${blockCool} hopper ${blockHop}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
   }, 250);
 }
 (window as unknown as { __pxbBoot?: number }).__pxbBoot = 1;

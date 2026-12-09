@@ -34,7 +34,7 @@ export class Input {
   touchActive = false;
   private fireLatch = false;
   /** for the on-screen debug readout (?debug) */
-  dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '', stick: 0, look: 0, fire: 0, stale: 0, maxStick: 0, maxLook: 0 };
+  dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '', stick: 0, look: 0, fire: 0, stale: 0, maxStick: 0, maxLook: 0, cancels: 0, stickFrames: 0, readMax: 0, stickEnds: 0 };
   get dbgState() { return `stick ${this.stick.id >= 0 ? this.stick.x.toFixed(2) + ',' + this.stick.y.toFixed(2) : 'off'} look ${this.lookTouchId >= 0 ? 'on' : 'off'} fire ${this.fireTouch >= 0 ? 'ON' : 'off'}`; }
   sensitivity = 1;
 
@@ -131,7 +131,8 @@ export class Input {
       e.preventDefault();
     };
     const onEnd = (e: TouchEvent) => {
-      this.dbg.ends++;
+      this.dbg.ends++; if (e.type === 'touchcancel') this.dbg.cancels++;
+      for (const t of Array.from(e.changedTouches)) if (t.identifier === this.stick.id) this.dbg.stickEnds++;
       // let go wherever the touch ends (on a button too), so nothing stays held down
       const ui = isUI(e);
       for (const t of Array.from(e.changedTouches)) {
@@ -174,7 +175,7 @@ export class Input {
     let mount = this.mountPressed;
 
     if (this.stick.id >= 0) {
-      moveX = this.stick.x; moveY = this.stick.y;
+      moveX = this.stick.x; moveY = this.stick.y; this.dbg.stickFrames++; this.dbg.readMax = Math.max(this.dbg.readMax, Math.hypot(moveX, moveY));
       if (Math.hypot(moveX, moveY) > 0.92 && moveY > 0.5) sprint = true; // push stick to the edge to sprint
     }
     if (this.peek.id >= 0) { lean = this.peek.lean; popUp = this.peek.up; }
