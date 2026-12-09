@@ -9,8 +9,11 @@ import type { Side } from './handrig';
 
 export const NEW_ARMS_URL = 'models/new_arms.glb';
 
+/** set when the browser lost its graphics context with the new arms loaded: this device keeps the previous arms (add ?newarms to retry) */
+export const LITE_KEY = 'pxb.lite';
 export async function loadNewArms(url = NEW_ARMS_URL): Promise<THREE.Object3D | null> {
   try {
+    if (!new URLSearchParams(location.search).has('newarms') && localStorage.getItem(LITE_KEY)) return null;
     const g = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).loadAsync(url);
     g.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.frustumCulled = false; });
     return g.scene;
@@ -77,7 +80,11 @@ export function swapArms(root: THREE.Object3D, arms: THREE.Object3D): SwapInfo {
   const oldRig = bone(root, 'RightArm'); let top: THREE.Object3D = oldRig; while (top.parent && top.parent !== root) top = top.parent;
   const skins: THREE.Object3D[] = [];
   root.traverse((o) => { if ((o as THREE.SkinnedMesh).isSkinnedMesh) skins.push(o); });
-  top.removeFromParent(); for (const m of skins) m.removeFromParent();
+  top.removeFromParent();
+  for (const m of skins) {
+    m.removeFromParent(); const sm = m as THREE.SkinnedMesh; sm.geometry.dispose();
+    for (const mat of Array.isArray(sm.material) ? sm.material : [sm.material]) { for (const v of Object.values(mat)) if (v && (v as THREE.Texture).isTexture) (v as THREE.Texture).dispose(); mat.dispose(); }
+  }
 
   for (const [name, d] of curl) { const nb = bone(arms, name); nb.quaternion.multiply(d); } // same grip on the new fingers
 

@@ -23,6 +23,7 @@ import { Input } from './input';
 import { Paint, BALL, MuzzlePuffs, solveLaunch, segmentVsCapsule, gearTest, type GearPart } from './paint';
 import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
+import { LITE_KEY } from './armswap';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
 import { DIFFICULTY, saveDifficulty, type Difficulty } from './bot';
 import { FIELD } from '../shared/field';
@@ -34,6 +35,11 @@ import { Sfx } from './sfx';
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+// the browser can drop the graphics context when memory runs short (iPhones): keep the previous, lighter arms on this device and start over once
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  try { if (!localStorage.getItem(LITE_KEY)) { localStorage.setItem(LITE_KEY, '1'); setTimeout(() => location.reload(), 500); } } catch { /* storage unavailable */ }
+});
 renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; // hard flood-light shadows
 renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
 renderer.autoClear = false;
@@ -1022,7 +1028,7 @@ function goggleSpray(color?: THREE.Color) {
   setInterval(() => {
     if (!dbg && !errs.length) return;
     const d = input.dbg;
-    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} cancels ${d.cancels} stickHeldFrames ${d.stickFrames} readMax ${d.readMax.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nBUILD b4 | game sees move max ${maxMv.toFixed(2)} (last ${lastMv}) | fireFrames ${fireSeen} blocked: canFire ${blockCan} cooldown ${blockCool} hopper ${blockHop}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
+    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} cancels ${d.cancels} stickHeldFrames ${d.stickFrames} readMax ${d.readMax.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nBUILD b5 | gl lost ${renderer.getContext().isContextLost()} tex ${renderer.info.memory.textures} geo ${renderer.info.memory.geometries} progs ${renderer.info.programs?.length ?? '?'} lite ${(() => { try { return localStorage.getItem(LITE_KEY) ? 'on' : 'off'; } catch { return '?'; } })()}\nBUILD b5 | game sees move max ${maxMv.toFixed(2)} (last ${lastMv}) | fireFrames ${fireSeen} blocked: canFire ${blockCan} cooldown ${blockCool} hopper ${blockHop}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
   }, 250);
 }
 (window as unknown as { __pxbBoot?: number }).__pxbBoot = 1;
