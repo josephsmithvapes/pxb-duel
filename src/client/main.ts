@@ -583,7 +583,7 @@ const spreadDeg = () => 0.35 + Math.min(1, player.speed / 4) * 1.2 + (player.spr
 const aimRay = new THREE.Raycaster();
 const tmpV = new THREE.Vector3(), origin = new THREE.Vector3(), aim = new THREE.Vector3();
 const muzzle = new THREE.Vector3();
-let shotsFired = 0, walked = 0, lastPX = NaN, lastPZ = NaN;
+let fireSeen = 0, blockCan = 0, blockCool = 0, blockHop = 0, shotsFired = 0, walked = 0, lastPX = NaN, lastPZ = NaN;
 function fireBall() {
   shotsFired++;
   camera.updateMatrixWorld();
@@ -711,6 +711,7 @@ function frame(now: number) {
     if (!Number.isNaN(lastPX)) walked += Math.hypot(player.x - lastPX, player.z - lastPZ); lastPX = player.x; lastPZ = player.z;
     if (round === 'idle') { const z = inStartZone(); if (z && !wasInZone) startRound(); wasInZone = z; }
     cooldown -= dt;
+    if (i.fire) { fireSeen++; if (!player.canFire) blockCan++; else if (cooldown > 0) blockCool++; else if (hopper <= 0) blockHop++; }
     if (i.fire && cooldown <= 0 && player.canFire && hopper > 0) { fireBall(); sinceFire = 0; cooldown = 1 / BALL.rof; if (round === 'live') { hopper--; showHopper(); } }
   }
 
@@ -1020,7 +1021,7 @@ function goggleSpray(color?: THREE.Color) {
   setInterval(() => {
     if (!dbg && !errs.length) return;
     const d = input.dbg;
-    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
+    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nfireFrames ${fireSeen} blocked: canFire ${blockCan} cooldown ${blockCool} hopper ${blockHop}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
   }, 250);
 }
 (window as unknown as { __pxbBoot?: number }).__pxbBoot = 1;

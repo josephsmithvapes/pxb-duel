@@ -32,6 +32,7 @@ export class Input {
   private padStancePrev = false;
   private padMountPrev = false;
   touchActive = false;
+  private fireLatch = false;
   /** for the on-screen debug readout (?debug) */
   dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '', stick: 0, look: 0, fire: 0, stale: 0, maxStick: 0, maxLook: 0 };
   get dbgState() { return `stick ${this.stick.id >= 0 ? this.stick.x.toFixed(2) + ',' + this.stick.y.toFixed(2) : 'off'} look ${this.lookTouchId >= 0 ? 'on' : 'off'} fire ${this.fireTouch >= 0 ? 'ON' : 'off'}`; }
@@ -86,7 +87,7 @@ export class Input {
         const hit = t.target as Element | null;
         // the element the browser says was touched wins; coordinates are the fallback (they can be off on iOS)
         const el = hit && hit !== document.body && hit !== document.documentElement && hit.id !== 'c' && hit.tagName !== 'CANVAS' ? hit : at;
-        if (el && (el === fireEl || fireEl.contains(el))) { this.dbg.fire++; this.fireTouch = t.identifier; this.fireLast = { x: t.clientX, y: t.clientY }; fireEl.classList.add('on'); }
+        if (el && (el === fireEl || fireEl.contains(el))) { this.dbg.fire++; this.fireLatch = true; this.fireTouch = t.identifier; this.fireLast = { x: t.clientX, y: t.clientY }; fireEl.classList.add('on'); }
         else if (el && (el === peekEl || peekEl.contains(el))) {
           this.peek.id = t.identifier;
           const r = peekEl.getBoundingClientRect();
@@ -164,7 +165,8 @@ export class Input {
     let moveY = (k('KeyW') ? 1 : 0) - (k('KeyS') ? 1 : 0);
     let lookX = this.mouseDX * LOOK_MOUSE + this.touchLookDX * LOOK_TOUCH;
     let lookY = -(this.mouseDY * LOOK_MOUSE + this.touchLookDY * LOOK_TOUCH);
-    let fire = this.mouseFire || k('KeyF') || this.fireTouch >= 0;
+    let fire = this.mouseFire || k('KeyF') || this.fireTouch >= 0 || this.fireLatch;
+    this.fireLatch = false;
     let sprint = k('ShiftLeft') || k('ShiftRight');
     let lean = (k('KeyE') ? 1 : 0) - (k('KeyQ') ? 1 : 0);
     let popUp = 0;
