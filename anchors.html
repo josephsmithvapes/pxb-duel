@@ -39,6 +39,7 @@
   a { color: var(--ally); }
   .seg.big button { padding: 12px 4px; font-size: 15px; line-height: 1.2; } .seg.big button small { display: block; font: 500 10px 'Barlow', system-ui; letter-spacing: .04em; opacity: .75; margin-top: 2px; }
   .state { font-weight: 800; letter-spacing: .1em; font-size: 12px; margin: 8px 0; padding: 6px 8px; border: 1px solid #ece8e133; } .state.ok { color: var(--ally); } .state.dirty { color: #ffd23f; border-color: #ffd23f; }
+  #nudge button { padding: 6px 2px; font-size: 11px; }
   details#adv { margin-top: 14px; border-top: 1px solid #ece8e133; padding-top: 8px; } details#adv summary { cursor: pointer; font-size: 12px; letter-spacing: .14em; font-weight: 700; color: var(--dim); }
   @media (max-width: 700px) { #panel { width: 230px; padding: 10px; } }
 </style>
@@ -55,8 +56,11 @@
       <h2>2 · MOVE IT</h2>
       <div class="seg" id="whatSeg"><button class="G on" data-w="G">MARKER</button><button class="R" data-w="R">RIGHT HAND</button><button class="L" data-w="L">LEFT HAND</button></div>
       <div class="seg" id="easyMode"><button class="on" data-m="translate">MOVE</button><button data-m="rotate">ROTATE</button></div>
-      <div class="seg" id="easyView"><button class="on" data-v="orbit">✋ DRAG VIEW (side)</button><button data-v="fp">👁 FIRST PERSON (check)</button></div>
-      <div class="hint">Drag the arrows on the yellow gizmo in DRAG VIEW (orbit with the mouse, wheel zooms). Flip to FIRST PERSON to see what you will see. The arms follow the marker. Peeking left is the mirror of this, automatic.</div>
+      <div class="seg" id="easyView"><button data-v="fp" class="on">👁 FIRST PERSON</button><button data-v="orbit">✋ SIDE VIEW</button></div>
+      <div class="hint">FIRST PERSON: just drag on the picture to slide it sideways and up/down; mouse wheel (or NEARER / FARTHER) moves it toward or away from you. Arrow pad = 1 cm nudges. SIDE VIEW: orbit and use the gizmo arrows. The arms follow the marker. Peeking left is the mirror of this, automatic.</div>
+      <div class="btns" id="nudge"></div>
+      <label><span>EYE TO BUNKER (CM) · TUCKED</span><span class="v" id="easyDistV">38</span><input type="range" id="easyDist" min="6" max="40" step="1" value="38" /></label>
+      <div class="hint">38 = normal. Smaller = your head leans in toward the bunker when tucked (the game does this once you save a value). The bunker in the picture moves to match.</div>
       <h2>3 · SAVE, THEN WATCH IT</h2>
       <div class="btns"><button class="primary" id="easySave">SAVE POSES</button><button id="easyReset">RESET THIS POSE</button></div>
       <div id="easyState" class="state ok">✓ NOTHING CHANGED</div>

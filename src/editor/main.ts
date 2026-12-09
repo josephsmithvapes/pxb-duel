@@ -201,7 +201,7 @@ function showContext() {
   const k = KINDS[kind], b = k.b;
   const m = new THREE.Mesh(bunkerGeometry(b), vinylMat);
   // tucked IN: the head leans in to the set distance; OFF: stepped back from the face
-  const face = playOff ? -(0.38 + COVER.offDist) : onBunker() ? -curDist() : -0.38;
+  const face = playOff ? -(0.38 + COVER.offDist) : onBunker() || poseAction === 'tuck' ? -curDist() : -0.38;
   const eye = poseAction === 'top' ? k.top || k.eye : k.eye;
   const x = LOOKX[poseAction] ? LOOKX[poseAction]!(b.hx) : poseAction === 'peekR' ? -0.04 - b.hx : poseAction === 'peekL' ? 0.04 + b.hx : 0;
   m.position.set(x, -eye, face - b.hz);
@@ -395,7 +395,44 @@ $('download').addEventListener('click', () => {
     tick();
   });
   // start in first person, tucked, moving the marker
-  setTimeout(() => { go('tuck'); setDirty(false); }, 600);
+  setTimeout(() => { click('#viewSeg [data-view="fp"]'); go('tuck'); setDirty(false); }, 600);
+}
+
+// ---- EASY MODE: drag straight on the picture, nudge pad, distance to bunker ----
+{
+  const cv = canvas; let drag: { x: number; y: number } | null = null;
+  const target = () => gizmo.object as THREE.Object3D | undefined;
+  const apply = () => { gizmo.dispatchEvent({ type: 'objectChange' } as never); };
+  // a vector in the eye's space (x right, y up, z toward you) -> the dragged object's own parent space
+  const move = (v: THREE.Vector3) => {
+    const o = target(); if (!o || !rig) return;
+    o.updateWorldMatrix(true, false);
+    const inv = new THREE.Matrix4().copy(o.parent ? o.parent.matrixWorld : new THREE.Matrix4()).invert();
+    const w = v.clone().applyMatrix4(rig.root.matrixWorld.clone().setPosition(0, 0, 0)); // direction only
+    o.position.add(w.transformDirection(inv).multiplyScalar(v.length()));
+    o.updateMatrixWorld(true); apply();
+  };
+  cv.addEventListener('pointerdown', (e) => {
+    if (view !== 'fp' || e.button !== 0 || !target() || gizmo.axis || gizmo.dragging) return;
+    drag = { x: e.clientX, y: e.clientY }; cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const o = target(); if (!o) return;
+    const wp = o.getWorldPosition(new THREE.Vector3()).applyMatrix4(fpCam.matrixWorldInverse.clone().identity()), depth = Math.max(0.1, Math.abs(wp.z) || 0.5);
+    const k = (2 * Math.tan(THREE.MathUtils.degToRad(fpCam.fov / 2)) * depth) / innerHeight;
+    move(new THREE.Vector3((e.clientX - drag.x) * k, -(e.clientY - drag.y) * k, 0)); drag = { x: e.clientX, y: e.clientY };
+  });
+  const end = () => { drag = null; }; cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  cv.addEventListener('wheel', (e) => { if (view !== 'fp' || !target()) return; e.preventDefault(); move(new THREE.Vector3(0, 0, (e.deltaY > 0 ? 1 : -1) * 0.01)); }, { passive: false });
+  const nudge = (x: number, y: number, z: number) => () => move(new THREE.Vector3(x * 0.01, y * 0.01, z * 0.01));
+  const pad = $('nudge'); const mk2 = (t: string, f: () => void) => { const b = document.createElement('button'); b.textContent = t; b.addEventListener('click', f); pad.append(b); };
+  mk2('◀', nudge(-1, 0, 0)); mk2('▲', nudge(0, 1, 0)); mk2('▼', nudge(0, -1, 0)); mk2('▶', nudge(1, 0, 0)); mk2('NEARER', nudge(0, 0, 1)); mk2('FARTHER', nudge(0, 0, -1));
+  // distance from the eye to the bunker face
+  const ed = $('easyDist') as HTMLInputElement, dv = $('easyDistV');
+  ed.addEventListener('input', () => { dv.textContent = ed.value; const d = $('dist') as HTMLInputElement; d.value = ed.value; d.dispatchEvent(new Event('input')); });
+  const sync = () => { const v = String(Math.round(curDist() * 100)); ed.value = v; dv.textContent = v; };
+  setInterval(sync, 700);
 }
 
 function loop() {
