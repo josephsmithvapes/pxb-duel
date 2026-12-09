@@ -771,6 +771,46 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     el('button', { textContent: '🧍 ATHLETIC STANCE · FACE FRONT', title: 'resets her to the standing rifle pose, facing you, camera in front (saved poses are turned off so you see the plain stance)', onclick: stance }, tp);
     const pb = el('button', { textContent: '🧍 STANCE', onclick: stance }, document.getElementById('tabs')!);
     pb.style.flex = '1 1 100%';
+    // ---- STANCE: feet, knees and spine in one go ----
+    const stBox = el('div', { className: 'move' }); stBox.dataset.tab = 'pose';
+    const gripHead = Array.from(list.children).find((c) => (c as HTMLElement).classList.contains('grp') && c.textContent === 'GRIP SETTINGS');
+    if (gripHead) list.insertBefore(stBox, gripHead);
+    el('div', { className: 'lbl', textContent: 'STANCE · FEET, KNEES, SPINE' }, stBox);
+    el('div', { className: 'hint', textContent: 'Both feet at once, symmetric about her hips. Faces forward = the way her body points. For one-off joints use the dots on her (click, click again = move/rotate).' }, stBox);
+    const ry = () => body!.root.rotation.y, fwdV = () => new THREE.Vector3(Math.sin(ry()), 0, Math.cos(ry())), leftV = () => new THREE.Vector3(Math.cos(ry()), 0, -Math.sin(ry()));
+    const toeOf = (sd: 'L' | 'R') => { let t: THREE.Object3D | null = null; body!.root.traverse((o) => { if (o.name.endsWith((sd === 'L' ? 'Left' : 'Right') + 'ToeBase')) t = o; }); return t as THREE.Object3D | null; };
+    const feetW = () => { const a = body!.footWorld('L', new THREE.Vector3()), b = body!.footWorld('R', new THREE.Vector3()); return { a, b }; };
+    const setWidth = (w: number) => {
+      const { a, b } = feetW(), c = body!.hipsWorld(new THREE.Vector3()); const L = leftV(), off = a.clone().add(b).multiplyScalar(0.5).sub(c).dot(fwdV());
+      body!.footMoved('L', new THREE.Vector3(c.x, a.y, c.z).addScaledVector(L, w / 2).addScaledVector(fwdV(), off));
+      body!.footMoved('R', new THREE.Vector3(c.x, b.y, c.z).addScaledVector(L, -w / 2).addScaledVector(fwdV(), off));
+    };
+    const setToe = (deg: number) => {
+      for (const sd of ['L', 'R'] as const) {
+        const foot = body!.poseBones[(sd === 'L' ? 'Left' : 'Right') + 'Foot'], toe = toeOf(sd); if (!foot || !toe) continue;
+        const fp2 = foot.getWorldPosition(new THREE.Vector3()), tp2 = toe.getWorldPosition(new THREE.Vector3()), d = tp2.sub(fp2).setY(0).normalize();
+        const t = THREE.MathUtils.degToRad(deg) * (sd === 'L' ? 1 : -1), want = fwdV().multiplyScalar(Math.cos(t)).addScaledVector(leftV(), Math.sin(t));
+        const ang = Math.atan2(d.z * want.x - d.x * want.z, d.x * want.x + d.z * want.z);
+        const q = foot.getWorldQuaternion(new THREE.Quaternion()); body!.boneRotated((sd === 'L' ? 'Left' : 'Right') + 'Foot', new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ang).multiply(q));
+      }
+    };
+    const wr1 = el('div', {}, stBox), widthR = el('input', { type: 'range', min: '0.1', max: '0.9', step: '0.01', value: '0.32' }, wr1), widthV = el('span', { className: 'val', textContent: 'feet apart 0.32 m' }, wr1);
+    const wr2 = el('div', {}, stBox), toeR = el('input', { type: 'range', min: '-20', max: '60', step: '1', value: '0' }, wr2), toeV = el('span', { className: 'val', textContent: 'toes out 0° (parallel)' }, wr2);
+    wr1.style.cssText = wr2.style.cssText = 'display:flex;align-items:center;gap:6px;margin:4px 0;font-size:12px'; widthR.style.cssText = toeR.style.cssText = 'flex:1;width:auto'; widthV.style.minWidth = toeV.style.minWidth = '110px';
+    const applyFeet = () => { setWidth(+widthR.value); setTimeout(() => setToe(+toeR.value), 70); widthV.textContent = 'feet apart ' + (+widthR.value).toFixed(2) + ' m'; toeV.textContent = 'toes out ' + toeR.value + '°' + (+toeR.value === 0 ? ' (parallel)' : ''); };
+    widthR.oninput = toeR.oninput = applyFeet;
+    const sr = el('div', { className: 'row2' }, stBox);
+    for (const [t, w] of [['PARALLEL · SHOULDER WIDTH', 0.32], ['PARALLEL · WIDE', 0.6], ['PARALLEL · NARROW', 0.16]] as const) el('button', { textContent: t, onclick: () => { widthR.value = String(w); toeR.value = '0'; applyFeet(); } }, sr);
+    const kr = el('div', { className: 'row2' }, stBox);
+    const hipsDy = (dy: number) => { const h = body!.hipsWorld(new THREE.Vector3()); h.y += dy; body!.hipsMoved(h); };
+    el('button', { textContent: 'KNEES BEND ▼', onclick: () => hipsDy(-0.05) }, kr);
+    el('button', { textContent: 'STAND TALLER ▲', onclick: () => hipsDy(0.05) }, kr);
+    el('button', { textContent: 'RESET LEGS', onclick: () => body!.resetLegs() }, kr);
+    const spineLean = (rad: number) => { for (const [n, k] of [['Spine', 0.3], ['Spine1', 0.35], ['Spine2', 0.35]] as const) { const b = body!.poseBones[n]; if (!b) continue; const q = b.getWorldQuaternion(new THREE.Quaternion()); body!.boneRotated(n, new THREE.Quaternion().setFromAxisAngle(leftV(), rad * k).multiply(q)); } };
+    const lr = el('div', { className: 'row2' }, stBox);
+    el('button', { textContent: 'LEAN FORWARD', onclick: () => spineLean(0.08) }, lr);
+    el('button', { textContent: 'LEAN BACK', onclick: () => spineLean(-0.08) }, lr);
+    el('button', { textContent: 'RESET SPINE', onclick: () => { for (const n of ['Spine', 'Spine1', 'Spine2']) body!.resetBone(n); } }, lr);
     openTab(showTab);
   }
   body.play(moves.aim.clip, 0, moves.aim.speed);
