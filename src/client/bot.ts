@@ -79,7 +79,7 @@ class Spring {
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
 export const BOT_MOVES_KEY = 'pxb.botmoves.v1';
-export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'dive' | 'breakout' | 'out' | 'death';
+export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'dive' | 'breakout' | 'breakRunL' | 'breakRunR' | 'out' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
   aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
@@ -88,6 +88,8 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   run: { label: 'RUN TO NEXT BUNKER', clip: 'sprint_forward', speed: 1 },
   dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
   breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1 },
+  breakRunL: { label: 'BREAKOUT RUN LEFT (CROUCHED, SHOOTING)', clip: 'walk_crouching_left', speed: 1.6 },
+  breakRunR: { label: 'BREAKOUT RUN RIGHT (CROUCHED, SHOOTING)', clip: 'walk_crouching_right', speed: 1.6 },
   out: { label: 'HIT: HAND UP, WALK OFF', clip: 'walk_forward', speed: 1 },
   death: { label: 'DEATH (PRACTICE, NO ROUNDS)', clip: 'death_from_the_front', speed: 1 },
 };
@@ -886,7 +888,7 @@ export class PeekBot implements HitTarget {
   /** the bunker she's playing and where she tucks behind it */
   private cover!: Bunker; private home!: Bunker; private coverZ = 0; private peekDist = 0.35;
   /** advancing to the next bunker */
-  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'dive' | 'breakout' } | null = null;
+  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'dive' | 'breakout'; side?: 'L' | 'R' } | null = null;
   /** how long a move's clip lasts at its speed, start to end point */
   private moveLen(k: BotState) { if (!this.char) return 0.8; const m = this.moves[k], [a, b] = this.char.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); }
   /** round start: out in the open on the side of her brick facing you, until GO */
@@ -963,6 +965,17 @@ export class PeekBot implements HitTarget {
   private time = 0; private flinch = 0;
 
   /** the next bunker toward you, on her side of the field (or the centre) */
+  /** where she breaks to at GO: a bunker on her own half, not the start brick, a few to ~14 m off the line */
+  private breakoutBunker(from: THREE.Vector3, oppZ: number): Bunker {
+    const fwd = Math.sign(oppZ - from.z) || 1;
+    const opts = BUNKERS.filter((b) => !b.practice && b !== this.home && b.z * fwd < -1 && (b.z - from.z) * fwd > -1.5)
+      .map((b) => ({ b, d: Math.hypot(b.x - from.x, b.z - from.z) })).filter((o) => o.d > 3 && o.d < 14);
+    if (!opts.length) return this.home;
+    // closer bunkers a bit more likely, but mix it up
+    const w = opts.map((o) => 1 / (1 + o.d * 0.15)), tot = w.reduce((a, b) => a + b, 0);
+    let r = Math.random() * tot; for (let i = 0; i < opts.length; i++) { r -= w[i]; if (r <= 0) return opts[i].b; }
+    return opts[0].b;
+  }
   private nextBunker(oppZ: number): Bunker | null {
     const fwd = Math.sign(oppZ - this.cover.z) || 1;
     let best: Bunker | null = null, bd = 1e9;
@@ -1016,18 +1029,29 @@ export class PeekBot implements HitTarget {
       this.target = 0; this.out = false; this.offset = 0;
       const sp = this.startPos; this.group.position.set(sp ? sp.x : this.cover.x, 0, sp ? sp.z : this.coverZ); this.group.lookAt(faceX, 0, faceZ);
     } else if (this.startPos) {
-      // GO: break round the end of the brick and tuck in behind it
+      // GO: break out from the inside of the start brick to a first bunker on her half (never the start brick):
+      // breakout clip off the line, sprint, and a dive into it if it's a long way
       const sp = this.startPos; this.startPos = null;
-      const side = Math.random() < 0.5 ? -1 : 1;
-      const corner = new THREE.Vector3(this.home.x + side * (this.home.hx + 0.5), 0, this.home.z);
-      this.run = { from: sp.clone(), to: corner, t: 0, dur: Math.max(sp.distanceTo(corner) / 5.5, this.moveLen('breakout')), next: this.home, then: new THREE.Vector3(this.cover.x, 0, this.coverZ), kind: 'breakout' };
+      const nb = this.breakoutBunker(sp, faceZ);
+      const away = -(Math.sign(faceZ - nb.z) || 1);
+      const to = new THREE.Vector3(nb.x, 0, nb.z + away * (nb.hz + 0.45));
+      const dist = sp.distanceTo(to);
+      // which way she runs, as she faces her opponent: to her left or her right
+      const f = new THREE.Vector3(faceX - sp.x, 0, faceZ - sp.z).normalize(), left = new THREE.Vector3(0, 1, 0).cross(f);
+      const lat = to.clone().sub(sp).dot(left);
+      this.run = { from: sp.clone(), to, t: 0, dur: Math.max(dist / 4.2, this.moveLen('breakout') + 0.3), next: nb, kind: 'breakout', side: lat >= 0 ? 'L' : 'R' };
     } else if (this.run) {
       // pushing up: sprint to the next bunker (hard bots shoot on the move)
       const r = this.run; r.t += dt;
       const k = Math.min(1, r.t / r.dur);
       this.group.position.lerpVectors(r.from, r.to, k);
-      this.group.lookAt(r.to.x, 0, r.to.z);
-      if (D.runGun && view && k > 0.15 && k < 0.85) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.6); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); } }
+      const shootingRun = r.kind === 'breakout' && r.t >= this.moveLen('breakout');
+      if (shootingRun) {
+        // crouched run to the side, square to her opponent, shooting as she goes
+        this.group.lookAt(faceX, 0, faceZ);
+        if (view) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.55); this.shoot(view); } }
+      } else this.group.lookAt(r.to.x, 0, r.to.z);
+      if (!shootingRun && D.runGun && view && k > 0.15 && k < 0.85) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.6); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); } }
       if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
       else if (k >= 1) { this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6; }
     } else {
@@ -1067,7 +1091,9 @@ export class PeekBot implements HitTarget {
           // breakout at GO plays its clip over the whole leg; a dive into a far bunker runs first and
           // blends into the dive so it lands as she arrives
           const r = this.run;
-          if (r.kind === 'breakout') { mv = this.moves.breakout; once = true; }
+          if (r.kind === 'breakout' && r.t < this.moveLen('breakout')) { mv = this.moves.breakout; once = true; }
+          else if (r.kind === 'breakout') mv = this.moves[r.side === 'L' ? 'breakRunL' : 'breakRunR'];
+          else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
           else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
           else mv = this.moves.run;
         }

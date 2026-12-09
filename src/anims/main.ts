@@ -53,14 +53,16 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   const startMk = mk(0x3cff96), endMk = mk(0xff4655);
   const lane = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]), new THREE.LineDashedMaterial({ color: 0xece8e1, dashSize: 0.2, gapSize: 0.12 }));
   lane.visible = false; scene.add(lane);
-  let trav: { k: BotState; t: number; dur: number; L: number; len: number; hold: number } | null = null;
+  let trav: { k: BotState; t: number; dur: number; L: number; len: number; hold: number; x: number } | null = null;
+  let travSide = 1;
   const moveLen = (k: BotState) => { const m = moves[k], [a, b] = body!.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); };
   function travel(k: BotState) {
-    const L = k === 'dive' ? 8 : k === 'breakout' ? 2.2 : 5;
-    const len = moveLen(k), dur = k === 'run' ? L / 5.5 : Math.max(L / 5.5, len);
-    trav = { k, t: 0, dur, L, len, hold: 0 };
-    startMk.position.set(0, 0.01, 0); endMk.position.set(0, 0.01, L);
-    lane.geometry.setFromPoints([new THREE.Vector3(0, 0.02, 0), new THREE.Vector3(0, 0.02, L)]); lane.computeLineDistances();
+    // breakout: off the line and a crouched run out to one side (alternates right / left each press), facing ahead
+    const L = k === 'dive' ? 8 : 5, x = k === 'breakout' ? (travSide = -travSide) * 4 : 0;
+    const len = moveLen(k), dist = Math.hypot(x, L), dur = k === 'run' ? L / 5.5 : k === 'breakout' ? Math.max(dist / 4.2, len + 0.3) : Math.max(L / 5.5, len);
+    trav = { k, t: 0, dur, L, len, hold: 0, x };
+    startMk.position.set(0, 0.01, 0); endMk.position.set(x, 0.01, L);
+    lane.geometry.setFromPoints([new THREE.Vector3(0, 0.02, 0), new THREE.Vector3(x, 0.02, L)]); lane.computeLineDistances();
     startMk.visible = endMk.visible = lane.visible = true;
     orbit.target.set(0, 0.9, L / 2); camera.position.set(L * 0.9 + 3, 2.4, L / 2); orbit.update();
   }
@@ -70,10 +72,11 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     if (r.t < r.dur) {
       r.t += dt;
       const k = Math.min(1, r.t / r.dur);
-      body.root.position.set(0, 0, r.L * k);
-      // same rule as the game: breakout plays over the whole leg; a dive runs, then blends into the dive to land on the end point
-      const mv = r.k === 'breakout' ? moves.breakout : r.k === 'dive' && r.dur - r.t <= r.len ? moves.dive : moves.run;
-      body.play(mv.clip, mv.fade ?? 0.12, mv.speed, r.k !== 'run' && mv !== moves.run);
+      body.root.position.set(r.x * k, 0, r.L * k);
+      // same rule as the game: breakout clip off the line, then the crouched run to that side (her left is +x here);
+      // a dive runs, then blends into the dive to land on the end point
+      const mv = r.k === 'breakout' ? (r.t < r.len ? moves.breakout : moves[r.x > 0 ? 'breakRunL' : 'breakRunR']) : r.k === 'dive' && r.dur - r.t <= r.len ? moves.dive : moves.run;
+      body.play(mv.clip, mv.fade ?? 0.12, mv.speed, mv === moves.breakout || mv === moves.dive);
     } else if ((r.hold += dt) > 1.2) {
       trav = null; body.root.position.set(0, 0, 0); startMk.visible = endMk.visible = lane.visible = false;
       body.play(moves.aim.clip, 0.2, moves.aim.speed); orbit.target.set(0, 0.9, 0); orbit.update();
@@ -104,7 +107,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     const fd = el('input', { type: 'range', min: '0', max: '0.8', step: '0.02', value: String(moves[k].fade ?? 0.12) }, box);
     const fdv = el('span', { className: 'val', textContent: 'blend in ' + (moves[k].fade ?? 0.12).toFixed(2) + 's' }, box);
     fd.oninput = () => { moves[k].fade = parseFloat(fd.value); fdv.textContent = 'blend in ' + moves[k].fade!.toFixed(2) + 's'; };
-    if (k === 'run' || k === 'dive' || k === 'breakout') el('button', { textContent: 'PREVIEW TRAVEL', onclick: () => travel(k) }, box);
+    if (k === 'run' || k === 'dive' || k === 'breakout') el('button', { textContent: k === 'breakout' ? 'PREVIEW BREAKOUT (ALTERNATES R / L)' : 'PREVIEW TRAVEL', onclick: () => travel(k) }, box);
     const hint = el('div', { className: 'hint' }, box);
     const showGrip = () => { hint.textContent = body!.hasOwnGrip(moves[k].clip) ? 'This clip has its own grip settings' : 'Uses the default grip'; };
     showGrip(); sel.addEventListener('change', showGrip);
