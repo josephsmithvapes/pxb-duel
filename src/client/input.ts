@@ -33,7 +33,7 @@ export class Input {
   private padMountPrev = false;
   touchActive = false;
   /** for the on-screen debug readout (?debug) */
-  dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '' };
+  dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '', stick: 0, look: 0, fire: 0, stale: 0, maxStick: 0, maxLook: 0 };
   get dbgState() { return `stick ${this.stick.id >= 0 ? this.stick.x.toFixed(2) + ',' + this.stick.y.toFixed(2) : 'off'} look ${this.lookTouchId >= 0 ? 'on' : 'off'} fire ${this.fireTouch >= 0 ? 'ON' : 'off'}`; }
   sensitivity = 1;
 
@@ -74,9 +74,19 @@ export class Input {
       if (isUI(e)) { this.dbg.ui++; return; }
       this.touchActive = true;
       document.body.classList.add('touch');
+      // iOS can drop a touchend: release anything held by a finger that is no longer down
+      const down = new Set(Array.from(e.touches).map((t) => t.identifier));
+      const gone = (id: number) => id >= 0 && !down.has(id);
+      if (gone(this.stick.id)) { this.stick.id = -1; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; this.dbg.stale++; }
+      if (gone(this.lookTouchId)) { this.lookTouchId = -1; this.dbg.stale++; }
+      if (gone(this.fireTouch)) { this.fireTouch = -1; fireEl.classList.remove('on'); this.dbg.stale++; }
+      if (gone(this.peek.id)) { this.peek.id = -1; this.peek.lean = 0; this.peek.up = 0; this.dbg.stale++; }
       for (const t of Array.from(e.changedTouches)) {
-        const el = document.elementFromPoint(t.clientX, t.clientY);
-        if (el && (el === fireEl || fireEl.contains(el))) { this.fireTouch = t.identifier; this.fireLast = { x: t.clientX, y: t.clientY }; fireEl.classList.add('on'); }
+        const at = document.elementFromPoint(t.clientX, t.clientY);
+        const hit = t.target as Element | null;
+        // the element the browser says was touched wins; coordinates are the fallback (they can be off on iOS)
+        const el = hit && hit !== document.body && hit !== document.documentElement && hit.id !== 'c' && hit.tagName !== 'CANVAS' ? hit : at;
+        if (el && (el === fireEl || fireEl.contains(el))) { this.dbg.fire++; this.fireTouch = t.identifier; this.fireLast = { x: t.clientX, y: t.clientY }; fireEl.classList.add('on'); }
         else if (el && (el === peekEl || peekEl.contains(el))) {
           this.peek.id = t.identifier;
           const r = peekEl.getBoundingClientRect();
@@ -86,12 +96,12 @@ export class Input {
         else if (el && (el === stanceEl || stanceEl.contains(el))) { this.stancePressed = true; }
         else if (el && (el === mountEl || mountEl.contains(el))) { this.mountPressed = true; mountEl.classList.add('on'); setTimeout(() => mountEl.classList.remove('on'), 140); }
         else if (t.clientX < innerWidth * 0.45 && this.stick.id < 0) {
-          this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
+          this.dbg.stick++; this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
           stickEl.style.display = 'block';
           stickEl.style.left = t.clientX - 62 + 'px'; stickEl.style.top = t.clientY - 62 + 'px';
           knob.style.transform = 'translate(0px,0px)';
         } else if (this.lookTouchId < 0) {
-          this.lookTouchId = t.identifier; this.lookLast = { x: t.clientX, y: t.clientY };
+          this.dbg.look++; this.lookTouchId = t.identifier; this.lookLast = { x: t.clientX, y: t.clientY };
         }
       }
       e.preventDefault();
@@ -104,10 +114,10 @@ export class Input {
           let dx = t.clientX - this.stick.ox, dy = t.clientY - this.stick.oy;
           const d = Math.hypot(dx, dy), max = 60;
           if (d > max) { dx *= max / d; dy *= max / d; }
-          this.stick.x = dx / max; this.stick.y = -dy / max;
+          this.stick.x = dx / max; this.stick.y = -dy / max; this.dbg.maxStick = Math.max(this.dbg.maxStick, d / max);
           knob.style.transform = `translate(${dx}px,${dy}px)`;
         } else if (t.identifier === this.lookTouchId) {
-          this.touchLookDX += t.clientX - this.lookLast.x; this.touchLookDY += t.clientY - this.lookLast.y;
+          this.dbg.maxLook += Math.abs(t.clientX - this.lookLast.x) + Math.abs(t.clientY - this.lookLast.y); this.touchLookDX += t.clientX - this.lookLast.x; this.touchLookDY += t.clientY - this.lookLast.y;
           this.lookLast = { x: t.clientX, y: t.clientY };
         } else if (t.identifier === this.fireTouch) {
           // the fire button is also a look surface: hold to shoot, drag to track
