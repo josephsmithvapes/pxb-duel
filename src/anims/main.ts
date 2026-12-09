@@ -756,6 +756,21 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     // the pose-editing state, visible beside the timeline
     const tp = document.getElementById('tlPoses')!; const ps = el('span', { style: 'font-size:12px;letter-spacing:.06em;margin-left:8px' }, tp);
     setInterval(() => { const live = body!.posesLive; ps.textContent = showPoses ? (live ? '✓ POSES ARE SHOWING' : '⚠ POSES HIDDEN: you are holding a joint (ESC)') : '⚠ POSES TURNED OFF'; ps.style.color = showPoses && live ? '#3cff96' : '#ffd23a'; }, 250);
+    // ---- named poses, and a one-click athletic stance ----
+    el('button', { textContent: '＋ NEW POSE…', className: 'on', title: 'name and save her pose exactly as it is on screen now; it appears in the START / END pose lists', onclick: (e: MouseEvent) => {
+      const nm = (prompt('Name this pose:', '') ?? '').trim(); if (!nm) return;
+      const id = 'pose#' + Date.now().toString(36); body!.poses.lib[id] = body!.capturePose(nm); savePoses(body!.poses); fillPoseSels(); markSaved();
+      flash(e.target as HTMLButtonElement, 'SAVED “' + nm.slice(0, 14) + '”');
+    } }, tp);
+    const stance = () => {
+      sb(false); trav = null; testTok++; letGo(); body!.root.position.set(0, 0, 0); body!.root.rotation.y = 0; body!.raise = false;
+      body!.play('idle_aiming', 0, 1); setPaused(true); body!.seek(body!.trimOf('idle_aiming')[0]);
+      showPoses = false; showBtn.textContent = 'SHOW POSES: OFF'; showBtn.classList.remove('on');
+      orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); orbit.update();
+    };
+    el('button', { textContent: '🧍 ATHLETIC STANCE · FACE FRONT', title: 'resets her to the standing rifle pose, facing you, camera in front (saved poses are turned off so you see the plain stance)', onclick: stance }, tp);
+    const pb = el('button', { textContent: '🧍 STANCE', onclick: stance }, document.getElementById('tabs')!);
+    pb.style.flex = '1 1 100%';
     openTab(showTab);
   }
   body.play(moves.aim.clip, 0, moves.aim.speed);
