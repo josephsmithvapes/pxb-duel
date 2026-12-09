@@ -85,7 +85,7 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
   strafeL: { label: 'STEP OUT LEFT', clip: 'walk_left', speed: 1 },
   strafeR: { label: 'STEP OUT RIGHT', clip: 'walk_right', speed: 1 },
-  run: { label: 'RUN TO NEXT BUNKER', clip: 'sprint_forward', speed: 1 },
+  run: { label: 'RUN TO NEXT BUNKER', clip: 'm_run_fast_2_inplace', speed: 1 },
   slide: { label: 'SLIDE INTO A CLOSE BUNKER', clip: 'm_hip_slide', speed: 1 },
   dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
   breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1, then: 'aim' },
@@ -94,6 +94,60 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   out: { label: 'HIT: HAND UP, WALK OFF', clip: 'walk_forward', speed: 1 },
   death: { label: 'DEATH (PRACTICE, NO ROUNDS)', clip: 'death_from_the_front', speed: 1 },
 };
+/**
+ * Ground speed (m/s) each in-place locomotion clip's legs cover at normal playback, measured from the planted foot
+ * (stance foot travels back at body speed). The game plays these at (real ground speed / this), so feet never skate.
+ */
+export const STRIDE: Record<string, number> = {
+  walk_left: 3.36, walk_right: 3.37, walk_forward: 3.35, walk_backward: 3.38,
+  walk_crouching_left: 3.61, walk_crouching_right: 3.92, walk_crouching_forward: 3.27,
+  m_run_fast_2_inplace: 6.91, m_Running: 4.74, m_Walking: 1.51,
+};
+/** which way each stride clip carries the body, in her own frame (x = her left, z = forward) */
+export const STRIDE_DIR: Record<string, [number, number]> = {
+  walk_left: [1, 0], walk_right: [-1, 0], walk_forward: [0, 1], walk_backward: [0, -1],
+  walk_crouching_left: [1, 0], walk_crouching_right: [-1, 0], walk_crouching_forward: [0, 1],
+  m_run_fast_2_inplace: [0, 1], m_Running: [0, 1], m_Walking: [0, 1],
+};
+/**
+ * How a player peeks a bunker: standing, crouched, prone or on tip-toe, to either side (left = the right-hand version mirrored),
+ * which is 8 ways. Feet go as wide as the bunker face allows. Tip-toe on a low bunker is just standing up over it.
+ */
+export type PeekStance = 'stand' | 'crouch' | 'prone' | 'tiptoe';
+export const STANCES: PeekStance[] = ['stand', 'crouch', 'prone', 'tiptoe'];
+export const STANCE_LABEL: Record<PeekStance, string> = { stand: 'STANDING', crouch: 'CROUCHED', prone: 'PRONE', tiptoe: 'TIP-TOE' };
+/** the clip each stance poses (prone and tip-toe are their own copies of a base clip, so each gets its own saved pose) */
+export const STANCE_CLIPS: Record<PeekStance, { tucked: string; peek: string; head: string }> = {
+  stand: { tucked: 'idle', peek: 'idle_aiming', head: 'stance_stand_head' },
+  crouch: { tucked: 'idle_crouching', peek: 'idle_crouching_aiming', head: 'stance_crouch_head' },
+  prone: { tucked: 'stance_prone_tucked', peek: 'stance_prone_peek', head: 'stance_prone_head' },
+  tiptoe: { tucked: 'stance_tiptoe_tucked', peek: 'stance_tiptoe_peek', head: 'stance_tiptoe_head' },
+};
+/** copies made at load: [new name, clip it starts from] */
+export const STANCE_ALIASES: [string, string][] = [
+  ['stance_prone_tucked', 'idle_crouching'], ['stance_prone_peek', 'idle_crouching_aiming'],
+  ['stance_tiptoe_tucked', 'idle'], ['stance_tiptoe_peek', 'idle_aiming'],
+  // head-only peeks (intel / bait): head and a shoulder out, nothing else
+  ['stance_stand_head', 'idle_aiming'], ['stance_crouch_head', 'idle_crouching_aiming'], ['stance_prone_head', 'idle_crouching_aiming'], ['stance_tiptoe_head', 'idle_aiming'],
+];
+/** per stance: widest foot spread (m, between feet), hips dropped (m), eye height (m, 0 = from the bunker) */
+export const STANCE_LEGS: Record<PeekStance, { w: number; drop: number; eye: number }> = {
+  stand: { w: 0.85, drop: 0, eye: 0 }, crouch: { w: 0.75, drop: 0, eye: 1.0 }, prone: { w: 0.35, drop: 0.36, eye: 0.5 }, tiptoe: { w: 0.24, drop: 0, eye: 0 },
+};
+/** which stances a bunker allows, weighted: tall ones stand / crouch / rise on toes, low ones kneel / lie down / pop up */
+export function stanceOptions(h: number): [PeekStance, number][] {
+  if (h >= 1.3) return [['stand', 0.5], ['crouch', 0.3], ['tiptoe', 0.2]];
+  if (h >= 0.75) return [['crouch', 0.45], ['tiptoe', 0.35], ['prone', 0.2]];
+  return [['prone', 0.45], ['crouch', 0.35], ['tiptoe', 0.2]];
+}
+/** a move whose clip is missing in the model (old saves, renamed clips) falls back to the default so the bot never freezes into a slide */
+export function sanitizeMoves(m: BotMoves, has: (clip: string) => boolean): BotMoves {
+  for (const k of Object.keys(BOT_STATES) as BotState[]) {
+    const c = m[k]?.clip?.replace(/~M$/, '');
+    if (!c || !has(c)) m[k] = { ...m[k], clip: BOT_STATES[k].clip, speed: BOT_STATES[k].speed };
+  }
+  return m;
+}
 /** fade = seconds to blend into this move from whatever was playing */
 export type BotMoves = Record<BotState, { clip: string; speed: number; fade?: number; then?: 'tucked' | 'aim' }>;
 /** start and end point (seconds) of each clip, set in Bot Setup; the game plays only that stretch */
@@ -210,6 +264,7 @@ export class BotBody {
     }
     this.mixer = new THREE.AnimationMixer(char);
     for (const c of gltf.animations) { this.clips.set(c.name, c); this.actions.set(c.name, this.mixer.clipAction(c)); }
+    for (const [n, f] of STANCE_ALIASES) this.aliasClip(n, f);
     for (const n of ['death_from_the_front', 'death_from_front_headshot', 'death_from_the_back']) {
       const a = this.actions.get(n); if (a) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
     }
@@ -442,6 +497,14 @@ export class BotBody {
   curTime() { return this.cur?.time ?? 0; }
   seek(t: number) { if (this.cur) { this.cur.time = t; this.cur.paused = false; } }
   clipNames() { return [...this.clips.keys()].filter((n) => !this.isMirror(n)); }
+  /** a copy of a clip under a new name, so it can carry its own saved pose and grip */
+  aliasClip(name: string, from: string) {
+    const src = this.clips.get(from); if (!src || this.clips.has(name)) return;
+    const c = src.clone(); c.name = name; this.clips.set(name, c); this.actions.set(name, this.mixer.clipAction(c));
+  }
+  /** feet pushed out sideways (m each, left foot / right foot) and hips lowered (m): wide stance, prone */
+  footSpread = { L: 0, R: 0 }; hipDrop = 0;
+  hasClip(n: string) { return this.clips.has(this.base(n)); }
   hasOwnGrip(clip: string) { return !!this.gripSet.clips[clip]; }
   /** level the marker on two-handed clips that have no grip of their own yet (Bot Setup toggle) */
   levelOn = loadLevel();
@@ -970,10 +1033,11 @@ export class BotBody {
     const g = this.g, A = g.anchor, O = A === 'R' ? 'L' : 'R';
     // hips moved off the clip (lower = deeper knee bend); feet stay put, legs bend to reach
     const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion());
-    const hasLegs = !!(g.hips && g.hips.some((v) => Math.abs(v) > 1e-4)) || !!(g.feet && [...g.feet.R, ...g.feet.L].some((v) => Math.abs(v) > 1e-4));
+    const hasLegs = !!(g.hips && g.hips.some((v) => Math.abs(v) > 1e-4)) || !!(g.feet && [...g.feet.R, ...g.feet.L].some((v) => Math.abs(v) > 1e-4)) || this.hipDrop > 1e-3 || this.footSpread.L > 1e-3 || this.footSpread.R > 1e-3;
     if (hasLegs && hipsB && hipsB.parent) {
-      if (g.hips) {
-        const w = this.animHips.clone().add(new THREE.Vector3().fromArray(g.hips).applyQuaternion(rootQ));
+      if (g.hips || this.hipDrop > 1e-3) {
+        const hv = g.hips ? [...g.hips] : [0, 0, 0]; hv[1] -= this.hipDrop;
+        const w = this.animHips.clone().add(new THREE.Vector3().fromArray(hv).applyQuaternion(rootQ));
         hipsB.parent.updateMatrixWorld(true);
         this.hipsPrev = hipsB.position.clone();
         hipsB.position.copy(hipsB.parent.worldToLocal(w)); hipsB.updateMatrixWorld(true);
@@ -995,6 +1059,7 @@ export class BotBody {
         if (!u || !k || !f) continue;
         const off = g.feet?.[sd]; const P = this.animFoot[sd].pos.clone();
         if (off) P.add(new THREE.Vector3().fromArray(off).applyQuaternion(rootQ));
+        P.add(new THREE.Vector3(sd === 'L' ? this.footSpread.L : -this.footSpread.R, 0, 0).applyQuaternion(rootQ));
         this.touch(u); this.touch(k); this.touch(f);
         // knee points the way it does in the clip (forward-ish)
         const knee = k.getWorldPosition(new THREE.Vector3()).addScaledVector(fwd, 0.4);
@@ -1157,7 +1222,7 @@ export class PeekBot implements HitTarget {
     out.length = 0;
     const p = this.group.position;
     // eye height like a player playing that bunker (kneeling behind a brick, standing at a tall one)
-    const H = !this.run && !this.startPos && this.cover ? heights(this.cover).eye : 1.42;
+    const H = !this.run && !this.startPos && this.cover ? (STANCE_LEGS[this.visStance].eye || heights(this.cover).eye) : 1.42;
     out.push(new THREE.Vector3(p.x, H, p.z));
     if (!this.run && !this.startPos && this.cover) {
       const w = this.peekDist + 0.32;
@@ -1181,6 +1246,7 @@ export class PeekBot implements HitTarget {
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     Promise.all([ld.loadAsync(MODELS[model].file), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
       this.char = new BotBody(c, m.scene);
+      sanitizeMoves(this.moves, (n) => this.char!.hasClip(n));
       applyKit(c.scene, this.kit);
       for (const o of [this.body, mask, hopper]) o.visible = false;
       this.group.add(this.char.root);
@@ -1191,7 +1257,7 @@ export class PeekBot implements HitTarget {
     this.cover = b;
     this.peekDist = Math.max(0.2, b.hx - 0.05);
     this.coverZ = b.z + awaySign * (b.hz + 0.45);
-    this.offset = 0; this.target = 0; this.out = false;
+    this.offset = 0; this.target = 0; this.out = false; this.headPeek = false; this.stance = this.pickStance(b);
     this.group.position.set(b.x, 0, this.coverZ);
   }
   private char: BotBody | null = null;
@@ -1208,9 +1274,80 @@ export class PeekBot implements HitTarget {
   moves = loadBotMoves();
   trans = loadTrans();
   private mvKey = '';
+  /** her real ground velocity (world, smoothed) and how far her feet disagree with it (m/s): 0 = planted, no skating */
+  private prevPos = new THREE.Vector3(); private havePrev = false; private gv = new THREE.Vector2();
+  skate = 0; groundSpeed = 0;
+  /** how she peeks this bunker now (changes each time she tucks back in) */
+  stance: PeekStance = 'stand';
+  /** a head-only peek: scouting or baiting a shot, no shooting back */
+  headPeek = false;
+  private legs = { L: 0, R: 0, drop: 0 };
+  private pickStance(b: Bunker): PeekStance {
+    const o = stanceOptions(b.h); let r = Math.random() * o.reduce((a, x) => a + x[1], 0);
+    for (const [st, w] of o) { r -= w; if (r <= 0) return st; }
+    return o[0][0];
+  }
+  /** what she looks like: tip-toe on a low bunker is just standing up over it */
+  private get visStance(): PeekStance { return this.stance === 'tiptoe' && this.cover && this.cover.h < 1.3 ? 'stand' : this.stance; }
+  private stanceMoves() {
+    const v = this.visStance;
+    if (v === 'stand') return { tucked: this.moves.tucked, peek: this.moves.aim, head: { clip: STANCE_CLIPS.stand.head, speed: 1 }, L: this.moves.strafeL, R: this.moves.strafeR };
+    const c = STANCE_CLIPS[v], mk = (clip: string) => ({ clip, speed: 1 }), low = v === 'crouch' || v === 'prone';
+    return { tucked: mk(c.tucked), peek: mk(c.peek), head: mk(c.head), L: low ? mk('walk_crouching_left') : this.moves.strafeL, R: low ? mk('walk_crouching_right') : this.moves.strafeR };
+  }
+  /** feet as wide as the stance wants, but never past the edge of the bunker face she's using */
+  private applyLegs(dt: number, facingSign: number) {
+    if (!this.char) return;
+    let tl = 0, tr = 0, td = 0;
+    if (!this.run && !this.startPos && this.dead <= 0 && this.cover) {
+      const P = STANCE_LEGS[this.visStance], hx = this.cover.hx, half = 0.11;
+      const face = this.cover.shape === 'cyl' ? hx * 1.6 : hx * 2;
+      const want = Math.max(0, (Math.min(P.w, face - 0.12) - half * 2) / 2);
+      // her left foot is toward world +x when she faces +z
+      const room = (dir: number) => Math.max(0, hx - 0.04 - half - this.offset * dir);
+      tl = Math.min(want, room(facingSign)); tr = Math.min(want, room(-facingSign)); td = P.drop;
+    }
+    const k = Math.min(1, dt * 9);
+    this.legs.L += (tl - this.legs.L) * k; this.legs.R += (tr - this.legs.R) * k; this.legs.drop += (td - this.legs.drop) * k;
+    this.char.footSpread.L = this.legs.L; this.char.footSpread.R = this.legs.R; this.char.hipDrop = this.legs.drop;
+  }
+  /** her heading from where she faces (Euler y alone is wrong past 90 degrees after lookAt) */
+  private yaw() { const f = new THREE.Vector3(0, 0, 1).applyQuaternion(this.group.quaternion); return Math.atan2(f.x, f.z); }
+  /** turn to a heading at a human rate */
+  private turnYaw(want: number, dt: number, rate = 11) {
+    const cur = this.yaw();
+    this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * rate), 0);
+  }
+  /**
+   * Running while facing her opponent: which clip really carries her along this leg (forward / sideways / backward, by the angle
+   * between where she's going and where she's looking) and which way to face. Mostly-forward runs turn the body toward the run,
+   * like a player's, so the legs never have to do a diagonal they have no clip for.
+   */
+  private plan: { mv: { clip: string; speed: number; fade?: number; key?: string }; yaw: number } | null = null;
+  private runPlan(r: { from: THREE.Vector3; to: THREE.Vector3 }, faceX: number, faceZ: number) {
+    const p = this.group.position, wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
+    const ao = Math.atan2(faceX - p.x, faceZ - p.z), ar = Math.atan2(r.to.x - r.from.x, r.to.z - r.from.z), d = wrap(ar - ao), ad = Math.abs(d);
+    if (ad < 0.87) return { mv: { clip: 'walk_crouching_forward', speed: 1, key: 'breakRunL' }, yaw: ao + d * 0.8 };
+    if (ad > 2.27) return { mv: { clip: 'walk_backward', speed: 1, key: 'breakRunR' }, yaw: ao + wrap(d - Math.sign(d) * Math.PI) * 0.8 };
+    return { mv: { ...this.moves[d > 0 ? 'breakRunL' : 'breakRunR'], key: d > 0 ? 'breakRunL' : 'breakRunR' }, yaw: ao + wrap(d - Math.sign(d) * Math.PI / 2) * 0.75 };
+  }
+  /** turn her body toward a point at a human rate instead of snapping */
+  private turnTo(x: number, z: number, dt: number, rate = 11) {
+    const dx = x - this.group.position.x, dz = z - this.group.position.z; if (Math.hypot(dx, dz) < 1e-3) return;
+    const cur = this.yaw(), want = Math.atan2(dx, dz);
+    this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * rate), 0);
+  }
+  /** fraction of a leg covered after t of dur: eases up to speed and back down (nobody starts at a sprint) */
+  private static prof(t: number, dur: number) {
+    if (dur <= 0) return 1; t = Math.max(0, Math.min(dur, t));
+    const ra = Math.min(0.22, dur / 3), V = 1 / (dur - ra);
+    if (t < ra) return V * t * t / (2 * ra);
+    if (t > dur - ra) return 1 - V * (dur - t) * (dur - t) / (2 * ra);
+    return V * (ra / 2 + t - ra);
+  }
   autoMirror = loadAutoMirror();
   /** Bot Setup saved something (maybe in another tab): pick it up now */
-  reloadSetup() { this.moves = loadBotMoves(); this.trans = loadTrans(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
+  reloadSetup() { this.moves = loadBotMoves(); if (this.char) sanitizeMoves(this.moves, (n) => this.char!.hasClip(n)); this.trans = loadTrans(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
@@ -1298,12 +1435,12 @@ export class PeekBot implements HitTarget {
         this.dead = 1;
         const p = this.group.position, w = this.walkOff[0];
         if (w) {
-          const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz), step = Math.min(d, 1.25 * dt);
+          const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz), step = Math.min(d, Math.min((STRIDE[this.moves.out.clip.replace(/~M$/, '')] ? STRIDE[this.moves.out.clip.replace(/~M$/, '')] * 0.9 : 1.25), this.groundSpeed + 4 * dt + 0.3) * dt);
           if (d > 1e-3) {
             p.x += dx / d * step; p.z += dz / d * step;
             // turn toward where she's walking, not snap
-            const want = Math.atan2(dx, dz), cur = this.group.rotation.y;
-            this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * 4), 0);
+            const want = Math.atan2(dx, dz), cur = this.yaw();
+            this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * 9), 0);
           }
           if (d < 0.15) this.walkOff.shift();
         }
@@ -1328,22 +1465,24 @@ export class PeekBot implements HitTarget {
       // which way she runs, as she faces her opponent: to her left or her right
       const f = new THREE.Vector3(faceX - sp.x, 0, faceZ - sp.z).normalize(), left = new THREE.Vector3(0, 1, 0).cross(f);
       const lat = to.clone().sub(sp).dot(left);
-      this.run = { from: sp.clone(), to, t: 0, dur: Math.max(dist / 4.2, this.moveLen('breakout') + 0.3), next: nb, kind: 'breakout', side: lat >= 0 ? 'L' : 'R' };
+      this.run = { from: sp.clone(), to, t: 0, dur: this.moveLen('breakout') + Math.max(0.3, dist / 4.2), next: nb, kind: 'breakout', side: lat >= 0 ? 'L' : 'R' };
     } else if (this.run) {
       // pushing up: sprint to the next bunker (hard bots shoot on the move)
       const r = this.run; r.t += dt;
       const k = Math.min(1, r.t / r.dur);
-      this.group.position.lerpVectors(r.from, r.to, k);
+      // the breakout clip is a standing getaway (no steps): she holds her spot through it, then accelerates into the run
+      const bt = r.kind === 'breakout' ? this.moveLen('breakout') : 0;
+      this.group.position.lerpVectors(r.from, r.to, PeekBot.prof(Math.max(0, r.t - bt), r.dur - bt));
       const shootingRun = r.kind === 'breakout' && r.t >= this.moveLen('breakout');
       if (shootingRun) {
         // crouched run to the side, square to her opponent, shooting as she goes
-        this.group.lookAt(faceX, 0, faceZ);
+        this.plan = this.runPlan(r, faceX, faceZ); this.turnYaw(this.plan.yaw, dt);
         if (view) { this.fireT -= dt; if (this.fireT <= 0) this.fireT = this.shoot(view) ? 1 / (D.rof * 0.55) : 0.05; }
-      } else this.group.lookAt(r.to.x, 0, r.to.z);
+      } else if (!(r.kind === 'flank' && view)) { this.plan = null; this.turnTo(r.to.x, r.to.z, dt, 9); }
       if (r.kind === 'flank' && view) {
         // flanking: sprinting down the side, snapping shots across at her opponent
-        // flanking: down the side square to her opponent (strafing), shooting
-        this.group.lookAt(faceX, 0, faceZ);
+        // flanking: down the side facing her opponent, shooting
+        this.plan = this.runPlan(r, faceX, faceZ); this.turnYaw(this.plan.yaw, dt);
         this.fireT -= dt; if (this.fireT <= 0) this.fireT = this.shoot(view) ? 1 / (D.rof * 0.5) : 0.05;
       } else if (!shootingRun && D.runGun && view && k > 0.15 && k < 0.85) {
         // run and gun: only when her opponent is ahead of her (she doesn't turn round to shoot)
@@ -1363,7 +1502,7 @@ export class PeekBot implements HitTarget {
       this.timer -= dt;
       if (this.timer <= 0) {
         if (this.out) {
-          this.target = 0; this.out = false; this.timer = rnd(D.tucked); this.peeks++;
+          this.target = 0; this.out = false; this.headPeek = false; this.timer = rnd(D.tucked); this.peeks++; this.stance = this.pickStance(this.cover);
           // after a few peeks, maybe push up to a closer bunker
           if (this.peeks >= D.pushEvery && Math.random() < D.pushChance) {
             const nb = Math.random() < D.flank ? null : this.nextBunker(faceZ);
@@ -1372,20 +1511,34 @@ export class PeekBot implements HitTarget {
               this.run = this.legTo(this.group.position.clone(), nb, faceZ); this.peeks = 0;
             } else if (this.startFlank(faceX, faceZ)) this.peeks = 0;
           }
-        } else { this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist; this.out = true; this.timer = rnd(D.out); this.outFor = 0; this.fireT = D.reaction; }
+        } else {
+          // sometimes just the head: stays inside the bunker's footprint, leans out, doesn't shoot (scouting / baiting a shot)
+          this.headPeek = Math.random() < (this.difficulty === 'hard' ? 0.22 : 0.1);
+          this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist * (this.headPeek ? 0.45 : 1); this.out = true;
+          this.timer = this.headPeek ? 0.5 + Math.random() * 0.5 : rnd(D.out); this.outFor = 0; this.fireT = D.reaction;
+        }
       }
       const rate = this.out ? 1 / 0.15 : 1 / 0.1;
       const d = this.target - this.offset;
-      this.offset += Math.sign(d) * Math.min(Math.abs(d), rate * this.peekDist * dt);
+      this.offset += Math.sign(d) * Math.min(Math.abs(d), Math.min(rate * this.peekDist, 5) * dt); // her legs can't step faster than ~5 m/s sideways
       this.group.position.set(this.cover.x + this.offset, 0, this.coverZ);
       this.group.lookAt(faceX, 0, faceZ);
       // out and settled: shoot at you after her reaction time
-      if (this.out && view && Math.abs(this.target - this.offset) < 0.03) {
+      if (this.out && view && !this.headPeek && Math.abs(this.target - this.offset) < 0.03) {
         this.outFor += dt; this.fireT -= dt;
         if (this.fireT <= 0) this.fireT = this.shoot(view) ? 1 / D.rof : 0.05;
       }
     }
 
+    // her real ground velocity this frame (a teleport, like a new round, isn't movement)
+    {
+      const gp = this.group.position;
+      if (this.havePrev && dt > 1e-4) {
+        const vx = (gp.x - this.prevPos.x) / dt, vz = (gp.z - this.prevPos.z) / dt;
+        if (Math.hypot(vx, vz) > 14) this.gv.set(0, 0); else this.gv.lerp(new THREE.Vector2(vx, vz), Math.min(1, dt * 20));
+      }
+      this.prevPos.copy(gp); this.havePrev = true; this.groundSpeed = this.gv.length();
+    }
     if (this.char) {
       const r0 = this.run;
       const aiming = this.dead <= 0 && !this.frozen && view && ((this.out && !r0) || (r0 && (r0.kind === 'flank' || (r0.kind === 'breakout' && r0.t >= this.moveLen('breakout')))));
@@ -1397,12 +1550,8 @@ export class PeekBot implements HitTarget {
           // blends into the dive so it lands as she arrives
           const r = this.run;
           if (r.kind === 'breakout' && r.t < this.moveLen('breakout')) { mv = this.moves.breakout; once = true; }
-          else if (r.kind === 'breakout') mv = this.moves[r.side === 'L' ? 'breakRunL' : 'breakRunR'];
-          else if (r.kind === 'flank') {
-            // strafing down the side: which way she's moving, as she faces her opponent
-            const f = new THREE.Vector3(0, 0, 1).applyQuaternion(this.group.quaternion), left = new THREE.Vector3(0, 1, 0).cross(f);
-            mv = this.moves[r.to.clone().sub(r.from).dot(left) >= 0 ? 'breakRunL' : 'breakRunR'];
-          }
+          else if (r.kind === 'breakout') mv = this.plan?.mv ?? this.moves[r.side === 'L' ? 'breakRunL' : 'breakRunR'];
+          else if (r.kind === 'flank') mv = this.plan?.mv ?? this.moves.breakRunL;
           else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
           else if (r.kind === 'slide' && r.dur - r.t <= this.moveLen('slide')) { mv = this.moves.slide; once = true; }
           else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
@@ -1411,19 +1560,46 @@ export class PeekBot implements HitTarget {
         else {
           const moving = Math.abs(this.target - this.offset) > 0.03;
           const dirX = Math.sign(this.target - this.offset) * facingSign;
-          // her left side: with auto-mirror, the right-side moves play mirrored (marker in the other hand)
+          // her left side: with auto-mirror the marker is in the other hand, so the clips play mirrored.
+          // A step plays the clip that really carries her that way (mirrored: the opposite one flipped), never an idle while she travels.
           const herLeft = Math.sign(this.target || this.offset) * facingSign > 0;
-          if (this.autoMirror && (this.out || moving) && herLeft) {
-            const base = this.moves[this.out ? 'aim' : 'strafeR'];
-            mv = { clip: base.clip.endsWith('~M') ? base.clip.slice(0, -2) : base.clip + '~M', speed: base.speed, key: this.out ? 'aim' : 'strafeR' };
-          } else mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
+          const mirrored = this.autoMirror && (this.out || moving) && herLeft;
+          const flip = (c: string) => (c.endsWith('~M') ? c.slice(0, -2) : c + '~M');
+          const sm = this.stanceMoves();
+          if (moving) {
+            const L = dirX > 0, nat = L ? sm.L : sm.R, opp = L ? sm.R : sm.L, k = L ? 'strafeL' : 'strafeR';
+            mv = mirrored ? { clip: flip(opp.clip), speed: opp.speed, key: k } : { ...nat, key: k };
+          } else if (this.out) { const pk = this.headPeek ? sm.head : sm.peek; mv = mirrored ? { clip: flip(pk.clip), speed: pk.speed, key: 'aim' } : { ...pk, key: 'aim' }; }
+          else mv = { ...sm.tucked, key: 'tucked' };
         }
         const key = mv.key ?? ((Object.keys(this.moves) as BotState[]).find((k) => this.moves[k] === mv) ?? '');
         const tf = this.trans[this.mvKey + '>' + key]?.fade;
         this.mvKey = key;
-        this.char.play(mv.clip, tf ?? mv.fade ?? 0.12, mv.speed, once);
+        // stride matching: an in-place walk/run clip plays at (ground speed / the speed its legs cover), so the planted foot stays planted
+        const baseClip = mv.clip.replace(/~M$/, ''), nat = STRIDE[baseClip];
+        const rate = nat ? Math.min(2.4, this.groundSpeed / nat) : mv.speed;
+        this.char.play(mv.clip, tf ?? mv.fade ?? 0.12, rate, once);
+        // what her feet say she's doing vs what she's really doing
+        let ix = 0, iz = 0;
+        if (nat && STRIDE_DIR[baseClip]) {
+          const d = STRIDE_DIR[baseClip], sx = mv.clip.endsWith('~M') ? -1 : 1, yaw = this.yaw(), c = Math.cos(yaw), sn = Math.sin(yaw);
+          const lx = d[0] * sx * rate * nat, lz = d[1] * rate * nat; // her frame: x = her left, z = forward
+          ix = lx * c + lz * sn; iz = -lx * sn + lz * c;       // to world
+        }
+        this.skate = Math.hypot(this.gv.x - ix, this.gv.y - iz);
       }
-      this.lean += ((this.out && this.dead <= 0 && !this.run ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
+      if (this.dead > 0 && this.walkOff) {
+        // walking off with a hand up: legs at the pace she's really moving
+        const bc = this.moves.out.clip.replace(/~M$/, ''), nat = STRIDE[bc];
+        if (nat) {
+          const rate = Math.min(2.4, this.groundSpeed / nat), d = STRIDE_DIR[bc] ?? [0, 1], yaw = this.yaw();
+          this.char.play(this.moves.out.clip, this.moves.out.fade ?? 0.25, rate);
+          const lx = d[0] * rate * nat, lz = d[1] * rate * nat;
+          this.skate = Math.hypot(this.gv.x - (lx * Math.cos(yaw) + lz * Math.sin(yaw)), this.gv.y - (-lx * Math.sin(yaw) + lz * Math.cos(yaw)));
+        }
+      }
+      this.applyLegs(dt, facingSign);
+      this.lean += ((this.out && this.dead <= 0 && !this.run ? Math.sign(this.target) * (this.headPeek ? 1.6 : 1) : 0) - this.lean) * Math.min(1, dt * 12);
       this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));
       this.caps = this.char.hitCapsules();
     }

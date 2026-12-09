@@ -851,6 +851,8 @@ if (duel) {
   botA.team = 0; botA.ballColor = 0xff4fa3; botA.kit = { ...kit, wrap: kit.wrap ?? 'blossom' };
   paint.targets.splice(0, paint.targets.length, bot, botA);
   for (const b of [bot, botA]) { b.difficulty = diff; b.roundMode = true; }
+  let simOnly = false;
+  (window as unknown as { __duel: unknown }).__duel = { bots: [bot, botA], step: (dt: number) => duelFrame(dt), set simOnly(v: boolean) { simOnly = v; } };
   const eye = (b: PeekBot) => b.group.position.clone().add(new THREE.Vector3(0, 1.25, 0));
   let phase: 'count' | 'live' | 'over' = 'count', t = 0, roundN = 1, sA = 0, sB = 0, winner: PeekBot | null = null, loser: PeekBot | null = null;
   const reset = () => {
@@ -973,7 +975,7 @@ if (duel) {
     if (camMode !== 'free') { camPos.lerp(wantPos, k); camLook.lerp(wantLook, k); }
     if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
     camera.position.copy(camPos); camera.up.set(0, 1, 0); camera.lookAt(camLook); camera.updateMatrixWorld();
-    renderer.clear(); renderer.render(world.scene, camera);
+    if (!simOnly) { renderer.clear(); renderer.render(world.scene, camera); }
     if (photoReq) { photoReq = false; canvas.toBlob((b) => { if (b) save(b, 'pxb-photo-' + stamp2() + '.png'); }, 'image/png'); say2('PHOTO SAVED'); }
   };
 }

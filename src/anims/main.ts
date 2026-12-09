@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { applyKit, loadKit, MODELS, loadBotModel, BOT_MODEL_KEY, WRAPS, type WrapId, type ModelId, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker } from '../shared/field';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, STANCES, STANCE_LABEL, STANCE_CLIPS, type PeekStance, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -921,30 +921,38 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     const E = (t: string, props: Record<string, unknown> = {}, parent?: HTMLElement) => { const e = el(t, props, parent); if (!parent) e.dataset.tab = 'easy'; return e; };
     E('div', { className: 'hint', textContent: 'SET HER TWO POSES. Pick one, pose her, SAVE. The game blends between them for you.' });
     const stepRow = E('div', { className: 'row2' });
-    type Step = 'tucked' | 'aim';
+    type Step = 'tucked' | 'aim' | 'head';
     let step: Step = 'tucked';
+    let stn: PeekStance = 'stand';
+    // the four ways to peek (standing, crouched, prone, tip-toe); left is these mirrored automatically
+    const stnRow = E('div', { className: 'row2' });
+    const stnBtn = {} as Record<PeekStance, HTMLButtonElement>;
+    for (const k of STANCES) stnBtn[k] = el('button', { textContent: STANCE_LABEL[k], onclick: () => { stn = k; goStep(step); } }, stnRow);
     const stepBtn: Record<Step, HTMLButtonElement> = {
       tucked: el('button', { textContent: '① TUCKED IN BUNKER', onclick: () => goStep('tucked') }, stepRow),
       aim: el('button', { textContent: '② PEEKING OUT', onclick: () => goStep('aim') }, stepRow),
+      head: el('button', { textContent: '③ HEAD ONLY PEEK (INTEL / BAIT)', onclick: () => goStep('head') }, stepRow),
     };
     const stepHint = E('div', { className: 'hint' });
-    const stepClip = (st: Step) => moves[st].clip;
+    const stepClip = (st: Step) => (stn === 'stand' && st !== 'head' ? moves[st].clip : STANCE_CLIPS[stn][st === 'aim' ? 'peek' : st]);
+    const stepSpeed = (st: Step) => (stn === 'stand' && st !== 'head' ? moves[st].speed : 1);
     function goStep(st: Step) {
       step = st; testTok++; sb(false); letGo(); body!.raise = false;
-      body!.play(stepClip(st), 0, moves[st].speed); setPaused(true); body!.seek(body!.trimOf(stepClip(st))[0]);
+      body!.play(stepClip(st), 0, stepSpeed(st)); setPaused(true); body!.seek(body!.trimOf(stepClip(st))[0]);
       showPoses = false; showBtn.textContent = 'SHOW POSES: OFF'; showBtn.classList.remove('on');
       orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); orbit.update();
-      for (const k of ['tucked', 'aim'] as const) stepBtn[k].classList.toggle('on', k === st);
+      for (const k of ['tucked', 'aim', 'head'] as const) stepBtn[k].classList.toggle('on', k === st);
+      for (const k of STANCES) stnBtn[k].classList.toggle('on', k === stn);
       refreshStep();
     }
     function refreshStep() {
       const c = stepClip(step).replace(/~M$/, ''), has = !!body!.poses.clips[c]?.hold;
-      stepHint.textContent = (step === 'tucked' ? 'TUCKED: hunkered behind the bunker, marker in. ' : 'PEEKING: leaned out, aiming. ') + 'Clip: ' + nice(c) + (has ? ' · YOUR POSE IS SAVED' : ' · no pose saved yet (plain clip)') + '\nMove her with the dots (click a dot; click again = move/rotate). Shift-click picks several. The helpers below do whole-body things.';
+      stepHint.textContent = STANCE_LABEL[stn] + ' · ' + (step === 'tucked' ? 'TUCKED: hunkered behind the bunker, marker in. ' : step === 'aim' ? 'PEEKING: leaned out, aiming. ' : 'HEAD ONLY: just the head (and a shoulder) out, body hidden, no shooting. ') + (stn === 'stand' ? '' : 'Feet go as wide as the bunker face allows in the game. ') + 'Clip: ' + nice(c) + (has ? ' · YOUR POSE IS SAVED' : ' · no pose saved yet (plain clip)') + '\nMove her with the dots (click a dot; click again = move/rotate). Shift-click picks several. The helpers below do whole-body things.';
       stepHint.style.whiteSpace = 'pre-line';
     }
     const saveRow = E('div', { className: 'row2' });
     el('button', { textContent: 'SAVE THIS POSE', className: 'on', onclick: (e: MouseEvent) => {
-      const c = body!.holdCurrent(BOT_STATES[step].label.replace(/ \(.*/, '') + ' pose'); body!.gripSet.clips[body!.currentClip()] = body!.gripData(); // arms: marker and hands for this clip
+      const c = body!.holdCurrent(STANCE_LABEL[stn] + ' ' + (step === 'head' ? 'HEAD PEEK' : BOT_STATES[step].label.replace(/ \(.*/, '')) + ' pose'); body!.gripSet.clips[body!.currentClip()] = body!.gripData(); // arms: marker and hands for this clip
       savePoses(body!.poses); saveGripSet(body!.gripSet); saveEverything(); refreshStep(); flash(e.target as HTMLButtonElement, 'SAVED ' + nice(c).slice(0, 12));
     } }, saveRow);
     el('button', { textContent: 'CLEAR THIS POSE', title: 'go back to the plain animation clip', onclick: () => { body!.clearHold(stepClip(step)); body!.resetBone(null); body!.resetLegs(); savePoses(body!.poses); refreshStep(); markSaved(); } }, saveRow);
@@ -953,10 +961,10 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       const tok = ++testTok; sb(false); letGo(); setPaused(false);
       const run = (a: Step, b: Step) => {
         if (tok !== testTok) return;
-        body!.raise = false; body!.play(moves[a].clip, 0.2, moves[a].speed);
-        setTimeout(() => { if (tok !== testTok) return; body!.play(moves[b].clip, fadeFor(a, b), moves[b].speed); setTimeout(() => run(b, a), 1700); }, 1500);
+        body!.raise = false; body!.play(stepClip(a), 0.2, stepSpeed(a));
+        setTimeout(() => { if (tok !== testTok) return; body!.play(stepClip(b), fadeFor(a === 'head' ? 'aim' : a, b === 'head' ? 'aim' : b), stepSpeed(b)); setTimeout(() => run(b, a), 1700); }, 1500);
       };
-      run('tucked', 'aim');
+      run('tucked', step === 'head' ? 'head' : 'aim');
     } }, watch);
     el('button', { textContent: '■ STOP / EDIT', onclick: () => goStep(step) }, watch);
     el('button', { textContent: '🧍 ATHLETIC STANCE', title: 'standing rifle pose facing front, a clean start', onclick: stance }, watch);
