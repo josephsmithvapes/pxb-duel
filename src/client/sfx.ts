@@ -25,6 +25,16 @@ export class Sfx {
 
   shot() { this.burst(900 + Math.random() * 200, 1.2, 0.07, 0.35); this.burst(180, 0.8, 0.05, 0.3, 'lowpass'); }
   breakNear(amount: number) { this.burst(2400, 2, 0.06, 0.25 * amount + 0.05); }
+  /** a bot's paint pinging off the bunker you're behind while she's suppressing you: a short, steady metallic tink, louder when closer */
+  ping(near: number) {
+    const c = this.ctx; if (!c) return;
+    const g0 = 0.04 + 0.1 * Math.max(0, Math.min(1, near));
+    const o = c.createOscillator(), g = c.createGain(); o.type = 'sine';
+    o.frequency.setValueAtTime(2300, c.currentTime); o.frequency.exponentialRampToValueAtTime(1500, c.currentTime + 0.06);
+    g.gain.setValueAtTime(g0, c.currentTime); g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + 0.07);
+    o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + 0.08);
+    this.burst(3400, 3, 0.03, g0 * 1.6);
+  }
   hit() { this.burst(600, 3, 0.18, 0.5); this.burst(3000, 4, 0.12, 0.2); }
   /** countdown beep and the GO horn */
   private tone(freq: number, dur: number, gain: number) {

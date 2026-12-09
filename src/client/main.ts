@@ -304,7 +304,16 @@ function pushFeed() {
   hitmark.classList.add('on'); setTimeout(() => hitmark.classList.remove('on'), 90);
 }
 bot.onHitCb = () => { updateStats(); sfx.hit(); pushFeed(); endRound(true); };
-paint.onSolidHit = (o, p, d, k) => bunkerImpact(o, p, d, k);
+/** hard bots shoot and move: while she's suppressing you, her paint hitting bunkers near you plays a steady ping so you can hear you're pinned */
+let lastPing = 0;
+paint.onSolidHit = (o, p, d, k) => {
+  bunkerImpact(o, p, d, k);
+  if (!bot.suppressing) return;
+  const to = camera.position.clone().sub(p), dist = to.length();
+  if (dist > 8 || d.dot(to) <= 0) return; // only paint travelling toward you, and near
+  const now = performance.now(); if (now - lastPing < 60) return; lastPing = now;
+  sfx.ping(1 - dist / 8);
+};
 paint.onBreakNear = (p) => { const d = p.distanceTo(camera.position); if (d < 3) sfx.breakNear(1 - d / 3); };
 
 function resize() {
