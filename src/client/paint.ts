@@ -61,6 +61,8 @@ export class Paint {
   private a = new THREE.Vector3(); private b = new THREE.Vector3(); private d = new THREE.Vector3();
   targets: HitTarget[] = [];
   onBreakNear?: (p: THREE.Vector3) => void;
+  /** any ball landing on something solid (bunkers wobble): what, where, which way, speed 0..1 */
+  onSolidHit?: (obj: THREE.Object3D, p: THREE.Vector3, dir: THREE.Vector3, speed: number) => void;
 
   constructor(scene: THREE.Scene, private solids: THREE.Object3D[]) {
     this.mesh = new THREE.InstancedMesh(new THREE.SphereGeometry(BALL.drawRadius, 8, 6), new THREE.MeshBasicMaterial(), MAX_BALLS);
@@ -285,6 +287,7 @@ export class Paint {
         const normal = wh.face ? wh.face.normal.clone().transformDirection(wh.object.matrixWorld) : new THREE.Vector3(0, 1, 0);
         const cos = Math.abs(normal.dot(this.d));
         const breakChance = Math.min(1, Math.max(0.3, (sp / BALL.speed) * cos * 1.35));
+        this.onSolidHit?.(wh.object, wh.point, this.d, (sp / BALL.speed) * (0.35 + 0.65 * cos));
         if (Math.random() < breakChance) {
           this.breakAt(wh.point, normal, this.d, ball.color, sp);
           this.onBreakNear?.(wh.point);

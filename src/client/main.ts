@@ -18,7 +18,7 @@ import '@fontsource/barlow-condensed/800.css';
 import '@fontsource/barlow/500.css';
 import * as THREE from 'three';
 import { loadKit, saveKit, otherTeam, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type TeamId, type DesignId, type PantsDesignId } from './kits';
-import { buildWorld, ARENAS, type ArenaId } from './world';
+import { buildWorld, bunkerImpact, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
 import { Paint, BALL, MuzzlePuffs, solveLaunch, segmentVsCapsule, gearTest, type GearPart } from './paint';
 import { PeekBot } from './bot';
@@ -298,6 +298,7 @@ function pushFeed() {
   hitmark.classList.add('on'); setTimeout(() => hitmark.classList.remove('on'), 90);
 }
 bot.onHitCb = () => { updateStats(); sfx.hit(); pushFeed(); endRound(true); };
+paint.onSolidHit = (o, p, d, k) => bunkerImpact(o, p, d, k);
 paint.onBreakNear = (p) => { const d = p.distanceTo(camera.position); if (d < 3) sfx.breakNear(1 - d / 3); };
 
 function resize() {

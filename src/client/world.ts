@@ -31,10 +31,42 @@ function toonGradient() {
 const vinyl = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.0, envMapIntensity: 0.9 });
 
 function bunkerMesh(b: Bunker): THREE.Mesh {
-  const m = new THREE.Mesh(bunkerGeometry(b), vinyl.clone()); // own material so it can be highlighted
+  const mat = vinyl.clone(); // own material so it can be highlighted (and wobble on its own)
+  const m = new THREE.Mesh(bunkerGeometry(b), mat);
   m.position.set(b.x, 0, b.z);
   m.userData.bunker = b;
+  // air-filled: a ball dents the vinyl where it lands (springing back) and sets the whole bunker swaying a little.
+  // Looks only: hits are still tested against the bunker's real shape.
+  const u = { jigP: { value: new THREE.Vector3() }, jigD: { value: new THREE.Vector3() }, jigT: { value: 9 }, jigA: { value: 0 }, jigS: { value: 0 }, jigH: { value: b.h } };
+  mat.onBeforeCompile = (sh) => {
+    Object.assign(sh.uniforms, u);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform vec3 jigP; uniform vec3 jigD; uniform float jigT, jigA, jigS, jigH;')
+      .replace('#include <begin_vertex>', `#include <begin_vertex>
+        if (jigT < 1.5) {
+          vec3 q = position - jigP;
+          float dent = jigA * exp(-jigT * 10.0) * cos(jigT * 40.0) * exp(-dot(q, q) / 0.02);
+          float sway = jigS * exp(-jigT * 4.5) * sin(jigT * 22.0) * clamp(position.y / jigH, 0.0, 1.0);
+          transformed += jigD * (dent + sway);
+        }`);
+  };
+  mat.customProgramCacheKey = () => 'bunker-jiggle';
+  m.userData.jiggle = u;
   return m;
+}
+const jiggling = new Set<THREE.Mesh>();
+/** a ball landed on a bunker: dent and sway (speed 0..1 of a full-speed shot) */
+export function bunkerImpact(m: THREE.Object3D, p: THREE.Vector3, dir: THREE.Vector3, speed: number) {
+  const u = m.userData.jiggle; if (!u) return;
+  const k = Math.max(0.45, Math.min(1, speed * 1.3));
+  u.jigP.value.copy(p).sub(m.position); u.jigD.value.copy(dir).normalize();
+  u.jigT.value = 0; u.jigA.value = 0.02 * k;
+  // repeated hits add up to a bigger sway, small bunkers move more
+  const b = m.userData.bunker as Bunker, small = Math.min(1.6, 1.1 / Math.max(0.5, b.hx * b.h));
+  u.jigS.value = Math.min(0.035, u.jigS.value * 0.5 + 0.011 * k * small);
+  jiggling.add(m as THREE.Mesh);
+}
+function tickJiggle(dt: number) {
+  for (const m of jiggling) { const u = m.userData.jiggle; u.jigT.value += dt; if (u.jigT.value > 1.5) { u.jigS.value = 0; jiggling.delete(m); } }
 }
 
 // Arena looks. Each is a 360° panorama plus matching floor, fog, turf, wall and light colours.
@@ -149,7 +181,7 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   for (const m of solids) { m.castShadow = true; m.receiveShadow = true; }
   turf.receiveShadow = true; floor.receiveShadow = true;
   const dust = addDust(scene);
-  return { scene, solids, ground: turf, setChrono: chrono, tick: (dt: number) => { if (!(dt > 0)) return; dust(dt); rave(dt); } };
+  return { scene, solids, ground: turf, setChrono: chrono, tick: (dt: number) => { if (!(dt > 0)) return; dust(dt); rave(dt); tickJiggle(dt); } };
 }
 
 /** Netting, posts, hanging lights, flag stations and pit gear around the field. */
