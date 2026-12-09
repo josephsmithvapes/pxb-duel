@@ -359,6 +359,7 @@ $('download').addEventListener('click', () => {
     click('#bunkerSeg [data-b="any"]'); click('#playSeg [data-p="in"]'); click(st === 'tuck' ? '#actionSeg [data-a="tuck"]' : '#actionSeg [data-a="peekR"]');
     document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => b.classList.toggle('on', b.dataset.step === st));
     $('easyHint').textContent = hints[st];
+    if (view === 'orbit' && rig) { const gp = rig.gun.getWorldPosition(new THREE.Vector3()); orbit.target.copy(gp); camera.position.copy(gp).add(new THREE.Vector3(1.5, 0.5, 1.2)); orbit.update(); }
     click('#sideSeg [data-side="G"]'); document.querySelectorAll<HTMLButtonElement>('#whatSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === 'G'));
   };
   document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => b.addEventListener('click', () => go(b.dataset.step as 'tuck' | 'peek')));
@@ -369,6 +370,10 @@ $('download').addEventListener('click', () => {
     click('#modeSeg [data-mode="' + b.dataset.m + '"]'); document.querySelectorAll<HTMLButtonElement>('#easyMode button').forEach((x) => x.classList.toggle('on', x === b));
   }));
   gizmo.addEventListener('objectChange', () => setDirty(true));
+  document.querySelectorAll<HTMLButtonElement>('#easyView button').forEach((b) => b.addEventListener('click', () => {
+    click('#viewSeg [data-view="' + b.dataset.v + '"]'); document.querySelectorAll<HTMLButtonElement>('#easyView button').forEach((x) => x.classList.toggle('on', x === b));
+    if (b.dataset.v === 'orbit') go(document.querySelector<HTMLButtonElement>('#stepSeg button.on')?.dataset.step === 'peek' ? 'peek' : 'tuck');
+  }));
   $('easySave').addEventListener('click', () => { click('#save'); setDirty(false); });
   $('easyReset').addEventListener('click', () => { click('#resetPose'); setDirty(true); });
   // watch the blend between the two poses, the way the game moves the marker
@@ -390,7 +395,7 @@ $('download').addEventListener('click', () => {
     tick();
   });
   // start in first person, tucked, moving the marker
-  setTimeout(() => { click('#viewSeg [data-view="fp"]'); go('tuck'); setDirty(false); }, 600);
+  setTimeout(() => { go('tuck'); setDirty(false); }, 600);
 }
 
 function loop() {
