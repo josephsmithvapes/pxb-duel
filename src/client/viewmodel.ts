@@ -49,55 +49,6 @@ export class Viewmodel {
     const barrel = gltf.scene.getObjectByName('barrel');
     this.barrel = barrel && ((barrel as THREE.Mesh).isMesh ? barrel : barrel.getObjectByProperty('isMesh', true));
     this.loaded = true;
-    this.addUpperArms().catch((e) => console.warn('upper arms', e));
-  }
-
-  /**
-   * Upper arms (cut from model 2's sleeves) so the forearms don't end in mid-air when an elbow comes into view.
-   * Each runs from a shoulder just beside and behind the eye down to the first-person elbow, stretched to fit every frame
-   * (the first-person rig's own shoulders sit out in front of the face, so they can't be used).
-   */
-  private async addUpperArms() {
-    let arms: THREE.SkinnedMesh | null = null;
-    this.gltfRoot!.traverse((o) => { const m = o as THREE.SkinnedMesh; if (m.isSkinnedMesh && !arms) arms = m; });
-    const fp = arms as THREE.SkinnedMesh | null; if (!fp) return;
-    const data: Record<'Left' | 'Right', { v: number[][]; f: number[][] }> = await (await fetch('models/fp_upperarms.json')).json();
-    const tex = await new THREE.TextureLoader().loadAsync('models/fp_sleeve.webp'); tex.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 });
-    for (const side of ['Left', 'Right'] as const) {
-      const elbow = fp.skeleton.bones.find((b) => b.name.replace(/[^A-Za-z]/g, '') === 'mixamorig' + side + 'ForeArm'); if (!elbow) continue;
-      const d = data[side], pos = new Float32Array(d.v.length * 3), uv = new Float32Array(d.v.length * 2);
-      d.v.forEach((v, k) => { pos.set([v[0], v[1], v[2]], k * 3); uv.set([v[3], v[4]], k * 2); });
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-      // no flaps (bits of armpit / chest that came with the sleeve), nothing past the elbow
-      g.setIndex(d.f.filter((t) => t.every((i) => d.v[i][1] < 1.06 && Math.hypot(d.v[i][0], d.v[i][2]) < 1.7 + Math.max(0, 0.25 - d.v[i][1]) * 3)).flat()); g.computeVertexNormals();
-      const m = new THREE.Mesh(g, mat); m.matrixAutoUpdate = false; m.frustumCulled = false; m.name = 'FP_UpperArm_' + side;
-      this.scene.add(m);
-      this.upper.push({ m, elbow, sx: side === 'Left' ? -1 : 1 });
-    }
-    this.upperArms = fp;
-  }
-  upperArms: THREE.SkinnedMesh | null = null;
-  private upper: { m: THREE.Mesh; elbow: THREE.Object3D; sx: number }[] = [];
-  /** where the shoulders are, in eye space (x out to the side, y down, z back) and how thick the arm is at the elbow */
-  shoulder = { x: 0.2, y: -0.24, z: 0.06, radius: 0.045 };
-  private placeUpperArms() {
-    if (!this.upper.length) return;
-    this.camera.updateMatrixWorld(true);
-    const S = new THREE.Vector3(), E = new THREE.Vector3(), x = new THREE.Vector3(), y = new THREE.Vector3(), z = new THREE.Vector3();
-    const fwd = new THREE.Vector3(0, 0, -1).transformDirection(this.camera.matrixWorld);
-    for (const u of this.upper) {
-      S.set(this.shoulder.x * u.sx, this.shoulder.y, this.shoulder.z).applyMatrix4(this.camera.matrixWorld);
-      u.elbow.getWorldPosition(E);
-      const L = E.distanceTo(S); if (L < 1e-4) continue;
-      y.copy(E).sub(S).divideScalar(L);
-      // her arm's frame faces forward (as in the rig it came from): keep that facing the way you look
-      z.copy(fwd).addScaledVector(y, -fwd.dot(y)).normalize(); x.crossVectors(y, z);
-      const r = this.shoulder.radius;
-      u.m.matrix.set(x.x * r, y.x * L, z.x * r, S.x, x.y * r, y.y * L, z.y * r, S.y, x.z * r, y.z * L, z.z * r, S.z, 0, 0, 0, 1);
-      u.m.matrixWorldNeedsUpdate = true;
-    }
   }
 
   /** Find the barrel tip and the cant pivot once the hold pose has placed the marker. */
@@ -324,7 +275,6 @@ export class Viewmodel {
     if (!this.poses) this.setupPoses();
     this.applyPose(this.lastDt);
     this.camera.updateMatrixWorld(true); this.rig.solve();
-    this.gltfRoot?.updateMatrixWorld(true); this.placeUpperArms();
   }
 
   fired() { /* markers barely move when they fire: no recoil kick, the puff at the muzzle sells the shot */ }

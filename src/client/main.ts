@@ -814,7 +814,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, renderer, bot, aids, dof, replay, BALL, setVelocity, input, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; }, startRound: () => startRound(), get youOut() { return youOut; }, get youPart() { return youPart; }, spray: () => goggleSpray() };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, input, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; }, startRound: () => startRound(), get youOut() { return youOut; }, get youPart() { return youPart; }, spray: () => goggleSpray() };
 
 
 // ---- bot vs bot (?botduel): two bots play rounds, a spectator camera films it ----
