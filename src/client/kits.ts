@@ -154,7 +154,32 @@ function kitMaterial(mesh: THREE.Mesh): KitUniforms {
   };
   m.customProgramCacheKey = () => 'kit';
   mesh.material = m; mesh.userData.kit = u;
+  makeStainable(mesh);
   return u;
+}
+
+/**
+ * Paint stains on a character: a per-vertex 'stain' attribute (rgb + amount) mixed into the surface colour,
+ * so hits colour the clothes and body themselves. Chains onto any existing material patch.
+ */
+export function makeStainable(mesh: THREE.Mesh) {
+  const g = mesh.geometry as THREE.BufferGeometry;
+  if (!g.getAttribute('stain')) g.setAttribute('stain', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 4), 4));
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  for (const m of mats as THREE.Material[]) {
+    if (m.userData.stain) continue;
+    m.userData.stain = true;
+    const prev = m.onBeforeCompile.bind(m), prevKey = m.customProgramCacheKey.bind(m);
+    m.onBeforeCompile = (sh, r) => {
+      prev(sh, r);
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 stain;\nvarying vec4 vStain;')
+        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvStain = stain;');
+      sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec4 vStain;')
+        .replace('#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vStain.rgb, clamp(vStain.a, 0.0, 1.0));');
+    };
+    m.customProgramCacheKey = () => prevKey() + '|stain';
+    m.needsUpdate = true;
+  }
 }
 
 /** The body hides skin flagged as covered by the outfit (no poke-through under a loose jersey). */
@@ -203,7 +228,7 @@ export function applyKit(root: THREE.Object3D, kit: Kit) {
       m.visible = w !== 'none';
       if (m.visible && m.userData.wrap !== w + kit.team) {
         m.userData.wrap = w + kit.team;
-        m.material = new THREE.MeshStandardMaterial({ map: wrapTexture(w, kit), roughness: 0.85, side: THREE.DoubleSide });
+        m.material = new THREE.MeshStandardMaterial({ map: wrapTexture(w, kit), roughness: 0.85, side: THREE.DoubleSide }); makeStainable(m);
       }
       m.castShadow = true;
     } else if (m.name === 'Body' || /Body/.test(m.name)) hideCoveredSkin(m, true);

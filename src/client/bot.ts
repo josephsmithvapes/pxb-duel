@@ -2,10 +2,9 @@
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
 import { segmentCapsule, segmentVsCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
-import { splatTextures, dripTexture } from './textures';
 import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
-import { applyKit, MODELS, loadBotModel, type ModelId, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
+import { applyKit, makeStainable, MODELS, loadBotModel, type ModelId, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
@@ -250,6 +249,7 @@ export class BotBody {
       if (bn.isBone && /Hand(Thumb|Index|Middle|Ring|Pinky)[123]$/.test(bn.name)) (/LeftHand/.test(bn.name) ? this.fingersL : this.fingersR).push(bn);
     });
     this.applyPackFit(loadPackFit());
+    char.traverse((o) => { const m = o as THREE.SkinnedMesh; if (m.isSkinnedMesh) makeStainable(m); });
     this.gripSet = loadGripSet();
     this.setGrip(this.gripFor('idle'), true);
     this.play('idle', 0);
@@ -289,53 +289,82 @@ export class BotBody {
   barrelDir(out = new THREE.Vector3()) { this.gun.updateMatrixWorld(true); return out.set(0, 0, 1).transformDirection(this.gun.matrixWorld); }
   /** angle (radians) between where the barrel points and a target */
   barrelError(target: THREE.Vector3) { const m = this.muzzle(); return this.barrelDir().angleTo(target.clone().sub(m)); }
-  /** paint on her from hits: up to 5, each stuck to the body part it hit, stretched the way the ball was going */
-  paintMarks: THREE.Mesh[] = [];
-  private static splatTex: THREE.Texture[] | null = null; private static dripTex: THREE.Texture | null = null;
-  addPaint(p: THREE.Vector3, dir: THREE.Vector3, color: THREE.Color, t = 0) {
-    BotBody.splatTex ??= splatTextures(4); BotBody.dripTex ??= dripTexture();
-    this.root.updateMatrixWorld(true);
-    // the body part: nearest bone segment to the hit
-    const segs: [string, string][] = [['Head', 'HeadTop_End'], ['Neck', 'Head'], ['Spine2', 'Neck'], ['Spine1', 'Spine2'], ['Spine', 'Spine1'], ['Hips', 'Spine'],
-      ['LeftArm', 'LeftForeArm'], ['LeftForeArm', 'LeftHand'], ['RightArm', 'RightForeArm'], ['RightForeArm', 'RightHand'],
-      ['LeftUpLeg', 'LeftLeg'], ['LeftLeg', 'LeftFoot'], ['RightUpLeg', 'RightLeg'], ['RightLeg', 'RightFoot']];
-    let best: { bone: THREE.Object3D; c: THREE.Vector3; d: number; rad: number } | null = null;
-    const RAD: Record<string, number> = { Head: 0.125, Neck: 0.08, Spine2: 0.2, Spine1: 0.19, Spine: 0.18, Hips: 0.19, LeftArm: 0.08, RightArm: 0.08, LeftForeArm: 0.07, RightForeArm: 0.07, LeftUpLeg: 0.125, RightUpLeg: 0.125, LeftLeg: 0.1, RightLeg: 0.1 };
-    for (const [a, b] of segs) {
-      const A = this.root.getObjectByName('mixamorig' + a), Bn = this.root.getObjectByName('mixamorig' + b); if (!A || !Bn) continue;
-      const pa = A.getWorldPosition(new THREE.Vector3()), pb = Bn.getWorldPosition(new THREE.Vector3()), ab = pb.clone().sub(pa);
-      const k = Math.max(0, Math.min(1, p.clone().sub(pa).dot(ab) / Math.max(1e-6, ab.lengthSq()))), c = pa.addScaledVector(ab, k);
-      const d = c.distanceTo(p) - (RAD[a] ?? 0.08); if (!best || d < best.d) best = { bone: A, c, d, rad: RAD[a] ?? 0.08 };
-    }
-    if (!best) return;
-    // on the surface of her kit at that body part (thickness includes the baggy jersey and pants)
-    const out = p.clone().sub(best.c); if (out.lengthSq() < 1e-8) out.copy(dir).negate(); out.normalize();
-    const at = best.c.clone().addScaledVector(out, best.rad);
-    // out of the body at the hit; size kept to how thick that part is (no edges in the air)
-    const n = at.clone().sub(best.c); if (n.lengthSq() < 1e-8) n.copy(dir).negate(); n.normalize();
-    const size = Math.min(0.11, Math.max(0.045, best.rad * 1.1)); // baggy kit: sit just proud of the body part
-    const y = dir.clone().addScaledVector(n, -dir.dot(n)); if (y.lengthSq() < 1e-6) y.set(0, 1, 0).addScaledVector(n, -n.y); y.normalize();
-    const x = new THREE.Vector3().crossVectors(y, n);
-    const mat = (tex: THREE.Texture) => new THREE.MeshStandardMaterial({ map: tex, color, roughness: 0.3, transparent: true, alphaTest: 0.04, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
-    const mark = new THREE.Group();
-    // the impact: stretched along the way the ball was travelling
-    const sp = new THREE.Mesh(new THREE.PlaneGeometry(size, size * 1.7), mat(BotBody.splatTex[Math.floor(Math.random() * BotBody.splatTex.length)]));
-    mark.add(sp);
-    // and a short run down the body
-    const down = new THREE.Vector3(0, -1, 0).addScaledVector(n, n.y); if (down.lengthSq() > 0.05) {
-      down.normalize(); const len = 0.05 + Math.random() * 0.04;
-      const dr = new THREE.Mesh(new THREE.PlaneGeometry(size * 0.28, len), mat(BotBody.dripTex));
-      const lx = down.dot(x), ly = down.dot(y);
-      dr.position.set(lx * len * 0.5, ly * len * 0.5, 0.001); dr.rotation.z = Math.atan2(ly, lx) - Math.PI / 2 + Math.PI; mark.add(dr);
-    }
-    mark.position.copy(at).addScaledVector(n, 0.006);
-    mark.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, n));
-    mark.userData.t = t;
-    best.bone.attach(mark); // rides with that body part from now on
-    this.paintMarks.push(mark as unknown as THREE.Mesh);
-    while (this.paintMarks.length > 5) { const o = this.paintMarks.shift()!; o.removeFromParent(); }
+  /**
+   * Paint on her from hits, as stains coloured into her clothes and body (up to 5). Each stain is worked out once,
+   * at the hit, on the pose she's in: the vertices it covers and how much, so it rides with her from then on.
+   */
+  private stains: { t: number; color: THREE.Color; hits: [number, number, number][] }[] = [];
+  private stainMeshes: THREE.SkinnedMesh[] = [];
+  /** for each mesh, vertices grouped by the bone that moves them most (to look only near the hit) */
+  private byBone: Map<THREE.Object3D, [number, number][]> | null = null;
+  private indexVerts() {
+    this.stainMeshes = []; this.byBone = new Map();
+    this.root.traverse((o) => { const m = o as THREE.SkinnedMesh; if (m.isSkinnedMesh) this.stainMeshes.push(m); });
+    this.stainMeshes.forEach((m, mi) => {
+      const si = m.geometry.attributes.skinIndex as THREE.BufferAttribute, sw = m.geometry.attributes.skinWeight as THREE.BufferAttribute;
+      for (let v = 0; v < si.count; v++) {
+        let best = 0, bw = -1; for (let k = 0; k < 4; k++) { const w = sw.getComponent(v, k); if (w > bw) { bw = w; best = si.getComponent(v, k); } }
+        const bone = m.skeleton.bones[best]; if (!bone) continue;
+        let list = this.byBone!.get(bone); if (!list) this.byBone!.set(bone, list = []); list.push([mi, v]);
+      }
+    });
   }
-  clearPaint() { for (const o of this.paintMarks) o.removeFromParent(); this.paintMarks = []; }
+  addPaint(p: THREE.Vector3, dir: THREE.Vector3, color: THREE.Color, t = 0) {
+    if (!this.byBone) this.indexVerts();
+    this.root.updateMatrixWorld(true);
+    const d = dir.clone().normalize(), a = p.clone().addScaledVector(d, -0.5);
+    // candidate vertices: the bones near the hit (and their neighbours)
+    const near: THREE.Object3D[] = [];
+    for (const [bone] of this.byBone!) { const bp = bone.getWorldPosition(new THREE.Vector3()); if (bp.distanceTo(p) < 0.32) near.push(bone); }
+    const w = new THREE.Vector3(), verts: { mi: number; v: number; w: THREE.Vector3 }[] = [];
+    for (const bone of near) for (const [mi, v] of this.byBone!.get(bone)!) {
+      const m = this.stainMeshes[mi]; m.getVertexPosition(v, w); w.applyMatrix4(m.matrixWorld);
+      if (w.distanceTo(p) < 0.22) verts.push({ mi, v, w: w.clone() });
+    }
+    if (!verts.length) return;
+    // where the ball's line first meets her: the nearest-along vertex close to the line
+    let c: THREE.Vector3 | null = null, ct = Infinity;
+    for (const x of verts) { const tt = x.w.clone().sub(a).dot(d); const perp = x.w.clone().sub(a).addScaledVector(d, -tt).length(); if (perp < 0.035 && tt > 0 && tt < ct) { ct = tt; c = x.w; } }
+    if (!c) { let bd = Infinity; for (const x of verts) { const dd = x.w.distanceTo(p); if (dd < bd) { bd = dd; c = x.w; } } }
+    const C = c!.clone();
+    // the splat: round-ish, stretched along the way it was going across her, ragged edge, a few flecks, a short run
+    const R = 0.04 + Math.random() * 0.02, side = new THREE.Vector3(0, 1, 0).cross(d).normalize(), up = d.clone().cross(side).normalize();
+    const along = up.clone().multiplyScalar(Math.random() - 0.5).addScaledVector(side, Math.random() - 0.5).normalize();
+    const across = d.clone().cross(along).normalize();
+    const flecks = Array.from({ length: 4 }, () => ({ o: C.clone().addScaledVector(along, (0.06 + Math.random() * 0.07) * (Math.random() < 0.5 ? -1 : 1)).addScaledVector(across, (Math.random() - 0.5) * 0.05), r: 0.01 + Math.random() * 0.012 }));
+    const hash = (n: number) => { const x = Math.sin(n * 12.9898) * 43758.5453; return x - Math.floor(x); };
+    const hits: [number, number, number][] = [];
+    for (const x of verts) {
+      const rel = x.w.clone().sub(C), depth = rel.dot(d);
+      if (depth > 0.06 || depth < -0.08) continue; // the side facing the ball only
+      const lx = rel.dot(along), ly = rel.dot(across);
+      let amt = 1 - Math.hypot(lx / (R * 1.5), ly / R) + (hash(x.v * 7.1 + x.mi) - 0.5) * 0.5;
+      for (const f of flecks) amt = Math.max(amt, 1 - x.w.distanceTo(f.o) / f.r + (hash(x.v) - 0.5) * 0.3);
+      // a little run down from the centre
+      const below = C.y - x.w.y, lat = Math.hypot(x.w.x - C.x, x.w.z - C.z);
+      if (below > 0 && below < 0.07 && lat < 0.012 + 0.01 * hash(x.v * 3.3)) amt = Math.max(amt, 0.9 - below / 0.08);
+      if (amt > 0.02) hits.push([x.mi, x.v, Math.min(1, amt * 1.6)]);
+    }
+    this.stains.push({ t, color: color.clone(), hits });
+    while (this.stains.length > 5) this.stains.shift();
+    this.applyStains(Infinity);
+  }
+  /** colour the stains in (the replay shows only those that had landed by then) */
+  applyStains(upTo: number) {
+    if (!this.byBone) return;
+    for (const m of this.stainMeshes) { const at = m.geometry.getAttribute('stain') as THREE.BufferAttribute | undefined; if (at) { (at.array as Float32Array).fill(0); at.needsUpdate = true; } }
+    for (const st of this.stains) {
+      if (st.t > upTo) continue;
+      for (const [mi, v, amt] of st.hits) {
+        const at = this.stainMeshes[mi].geometry.getAttribute('stain') as THREE.BufferAttribute | undefined; if (!at) continue;
+        if (amt > at.getW(v)) at.setXYZW(v, st.color.r, st.color.g, st.color.b, amt);
+      }
+    }
+  }
+  private stainUpTo = Infinity;
+  stainsUpTo(t: number) { if (t !== this.stainUpTo) { this.stainUpTo = t; this.applyStains(t); } }
+  get paintCount() { return this.stains.length; }
+  clearPaint() { this.stains = []; this.applyStains(Infinity); }
   /** the clip's hips and feet this frame, before offsets (world) */
   animHips = new THREE.Vector3();
   private hipsPrev: THREE.Vector3 | null = null;
@@ -1036,7 +1065,8 @@ export class PeekBot implements HitTarget {
   /** clip playing now (for checks) */
   get clipNow() { return this.char?.currentClip() ?? ''; }
   /** paint marks on her body */
-  get paintMarks(): THREE.Object3D[] { return this.char?.paintMarks ?? []; }
+  stainsUpTo(t: number) { this.char?.stainsUpTo(t); }
+  get paintCount() { return this.char?.paintCount ?? 0; }
   /** what she's doing (for checks) */
   get runKind() { return this.run?.kind ?? (this.out ? 'peek' : 'tucked'); }
   /** which clip plays for each thing she does (set in Bot Setup) */

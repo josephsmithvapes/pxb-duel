@@ -86,7 +86,7 @@ export class Replay {
   /** the round just ended: record a little longer, then the caller starts playback */
   /** the kill: where the ball struck, its velocity there and how long it flew */
   private hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null;
-  private hitP = new THREE.Vector3(); lastMarks: THREE.Object3D[] = []; private tFire = Infinity;
+  private hitP = new THREE.Vector3(); private tFire = Infinity;
   /** the kill ball's path, found after the fact (time, position), oldest first */
   private path: { t: number; p: THREE.Vector3 }[] = [];
   kill(winnerIsYou: boolean, hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null) {
@@ -159,7 +159,7 @@ export class Replay {
 
   stop() {
     this.playing = false;
-    for (const m of this.lastMarks) m.visible = true;
+    this.botStains?.(Infinity);
     if (this.avatar) this.avatar.root.visible = false;
     this.ballMesh.visible = false; this.ballMesh.count = 0;
     // keep this round as it is (so it can be played again / saved); the next round resets it
@@ -168,7 +168,9 @@ export class Replay {
   }
 
   /** advance playback; poses her, you and the balls, and places the camera */
-  update(dt: number, botGroup: THREE.Object3D, botChar: THREE.Object3D | null, camera: THREE.PerspectiveCamera, botMarks: THREE.Object3D[] = []) {
+  /** shows her stains as of a replay time (Infinity = all) */
+  botStains?: (t: number) => void;
+  update(dt: number, botGroup: THREE.Object3D, botChar: THREE.Object3D | null, camera: THREE.PerspectiveCamera) {
     if (!this.playing) return;
     // slow through the kill, quicker once they're walking off
     const inFlight = this.tPlay >= this.tFire - 0.05 && this.tPlay <= this.killT;
@@ -207,7 +209,7 @@ export class Replay {
       if (a.you.clip.clip !== this.avatarClip) { this.avatarClip = a.you.clip.clip; av.play(a.you.clip.clip, 0.15, a.you.clip.speed); }
       av.raise = !!a.you.raise;
       // her paint shows from when each ball landed; yours lands on the stand-in at the same moments
-      for (const m of botMarks) m.visible = this.tPlay >= (m.userData.t ?? 0);
+      this.botStains?.(this.tPlay);
       av.root.updateMatrixWorld(true);
       const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
       for (const h of this.youHits) if (!h.done && this.tPlay >= h.t) { h.done = true; av.addPaint(av.root.position.clone().add(h.off.clone().applyQuaternion(q)), h.dir.clone().applyQuaternion(q), h.color); }

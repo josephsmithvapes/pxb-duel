@@ -150,7 +150,7 @@ let botWrap: WrapId = 'splatter'; try { const w = localStorage.getItem(BOT_WRAP_
 if (!kit.wrap) kit = { ...kit, wrap: 'blossom' };
 bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0, wrap: botWrap };
 paint.targets.push(bot);
-queueMicrotask(() => { bot.paintClock = () => replay.clock; });
+queueMicrotask(() => { bot.paintClock = () => replay.clock; replay.botStains = (t) => bot.stainsUpTo(t); });
 // you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
 let taken = 0;
 paint.targets.push({
@@ -726,7 +726,7 @@ function frame(now: number) {
   }
   puffs.update(dt);
   if (replay.playing) {
-    replay.lastMarks = bot.paintMarks; replay.update(dt, bot.group, bot.charRoot, camera, bot.paintMarks);
+    replay.update(dt, bot.group, bot.charRoot, camera);
     renderer.clear(); renderer.render(world.scene, camera);
     return;
   }
