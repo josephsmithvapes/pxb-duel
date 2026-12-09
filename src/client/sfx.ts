@@ -23,7 +23,9 @@ export class Sfx {
     src.connect(f).connect(g).connect(c.destination); src.start(); src.stop(c.currentTime + dur);
   }
 
-  shot(v = 1) { this.burst(900 + Math.random() * 200, 1.2, 0.07, 0.35 * v); this.burst(180, 0.8, 0.05, 0.3 * v, 'lowpass'); }
+  shot() { this.burst(900 + Math.random() * 200, 1.2, 0.07, 0.35); this.burst(180, 0.8, 0.05, 0.3, 'lowpass'); }
+  /** a paintball hitting a bunker: a short wet slap on foam plus a soft low thud; v 0..1 is how close/loud */
+  splat(v: number) { const f = 0.8 + Math.random() * 0.4; this.burst(1100 * f, 0.9, 0.045, 0.3 * v); this.burst(2600 * f, 1.5, 0.02, 0.1 * v); this.burst(160 * f, 0.7, 0.07, 0.35 * v, 'lowpass'); }
   breakNear(amount: number) { this.burst(2400, 2, 0.06, 0.25 * amount + 0.05); }
   hit() { this.burst(600, 3, 0.18, 0.5); this.burst(3000, 4, 0.12, 0.2); }
   /** countdown beep and the GO horn */

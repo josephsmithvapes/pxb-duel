@@ -304,16 +304,16 @@ function pushFeed() {
   hitmark.classList.add('on'); setTimeout(() => hitmark.classList.remove('on'), 90);
 }
 bot.onHitCb = () => { updateStats(); sfx.hit(); pushFeed(); endRound(true); };
-/** her paint landing on bunkers near you sounds like a quiet shot report, the same for every bot shot (suppressing or not), so it never gives away that she's moving */
+/** her paint hitting bunkers near you sounds like the ball hitting foam, the same for every bot shot (suppressing or not), so it never gives away that she's moving */
 let lastPing = 0;
 paint.onSolidHit = (o, p, d, k) => {
   bunkerImpact(o, p, d, k);
   const to = camera.position.clone().sub(p), dist = to.length();
   if (dist > 8 || d.dot(to) <= 0) return; // only paint travelling toward you, and near
   const now = performance.now(); if (now - lastPing < 40) return; lastPing = now;
-  sfx.shot(0.18 + 0.22 * (1 - dist / 8));
+  sfx.splat(0.3 + 0.7 * (1 - dist / 8));
 };
-paint.onBreakNear = (p) => { const d = p.distanceTo(camera.position); if (d < 3) sfx.breakNear(1 - d / 3); };
+paint.onBreakNear = (p) => { const d = p.distanceTo(camera.position); if (d < 3 && performance.now() - lastPing > 30) sfx.breakNear(1 - d / 3); }; // skip the old click when the splat just played
 
 function resize() {
   const w = innerWidth, h = innerHeight;
