@@ -137,7 +137,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   anchorBtns.R.onclick = () => body!.swapAnchor('R'); anchorBtns.L.onclick = () => body!.swapAnchor('L');
   // handles
   const trow = el('div', { className: 'row2' });
-  type Edit = 'gun' | 'R' | 'L' | 'bone' | 'pack' | 'hips' | 'footR' | 'footL' | 'follow' | 'prop';
+  type Edit = 'gun' | 'R' | 'L' | 'bone' | 'pack' | 'hips' | 'footR' | 'footL' | 'follow' | 'prop' | 'multi';
   let editing: Edit | null = null;
   const proxy = { R: new THREE.Object3D(), L: new THREE.Object3D() }; scene.add(proxy.R, proxy.L);
   const editBtns = {} as Record<Edit, HTMLButtonElement>;
@@ -441,7 +441,9 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
 
   // ---- click a joint to grab it; click it again to switch move <-> rotate ----
   type Joint = { key: string; label: string; col: number; obj: () => THREE.Object3D | null; modes: ('translate' | 'rotate')[]; grab: (m: 'translate' | 'rotate') => void };
+  const multiKeys = new Set<string>();
   const sel = { key: '', mode: 'translate' as 'translate' | 'rotate' };
+  let multiInfo: (() => string) | null = null, multiClear: () => void = () => {}, onDotClick: (j: Joint, shift: boolean) => boolean = () => false;
   const hdrSel = document.getElementById('hdrSel')!;
   const highlight = () => { for (const [kk, bt] of Object.entries(editBtns)) bt.classList.toggle('on', kk === editing); };
   const setMode = (m: 'translate' | 'rotate') => { gizmo.setMode(m); modeBtn.textContent = m === 'rotate' ? 'ROTATE' : 'MOVE'; gizmo.showX = gizmo.showY = gizmo.showZ = true; };
@@ -470,12 +472,13 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   const dotGeo = new THREE.SphereGeometry(0.022, 12, 8);
   const dots = joints.map((j) => { const m = new THREE.Mesh(dotGeo, new THREE.MeshBasicMaterial({ color: j.col, depthTest: false, transparent: true, opacity: 0.9 })); m.renderOrder = 999; m.userData.joint = j; scene.add(m); return m; });
   const showSel = () => {
+    if (multiInfo) { hdrSel.textContent = multiInfo(); return; }
     const j = joints.find((x) => x.key === sel.key);
     hdrSel.textContent = j ? `HOLDING: ${j.label} · ${sel.mode === 'rotate' ? 'ROTATE' : 'MOVE'}` + (j.modes.length > 1 ? ' · CLICK AGAIN TO ' + (sel.mode === 'rotate' ? 'MOVE' : 'ROTATE') : ' · ROTATE ONLY') + ' · ESC LETS GO'
       : selProp ? `HOLDING: BUNKER · ${sel.mode === 'rotate' ? 'ROTATE' : 'MOVE'} · CLICK AGAIN TO ${sel.mode === 'rotate' ? 'MOVE' : 'ROTATE'} · ESC LETS GO`
       : 'CLICK A DOT ON HER TO GRAB A JOINT · CLICK AGAIN: MOVE ↔ ROTATE · ESC LETS GO';
   };
-  const letGo = () => { sel.key = ''; selProp = null; editing = null; highlight(); gizmo.detach(); showSel(); };
+  const letGo = () => { multiClear(); sel.key = ''; selProp = null; editing = null; highlight(); gizmo.detach(); showSel(); };
   const grabJoint = (j: Joint) => {
     selProp = null;
     if (sel.key === j.key) { const i = j.modes.indexOf(sel.mode); sel.mode = j.modes[(i + 1) % j.modes.length]; }
@@ -524,7 +527,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     // dots: pick the nearest to the ray in screen terms (they're small)
     let best: THREE.Mesh | null = null, bd = Infinity;
     for (const d of dots) { if (!d.visible) continue; const p = d.position.clone().project(camera); const dd = Math.hypot((p.x - ndc.x) * r.width / 2, (p.y - ndc.y) * r.height / 2); if (dd < 14 && dd < bd) { bd = dd; best = d; } }
-    if (best) { grabJoint(best.userData.joint as Joint); return; }
+    if (best) { if (!onDotClick(best.userData.joint as Joint, e.shiftKey)) { multiClear(); grabJoint(best.userData.joint as Joint); } return; }
     const hp = ray.intersectObjects(props.children, false)[0];
     if (hp) grabProp(hp.object as THREE.Mesh);
   });
@@ -538,7 +541,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       d.visible = !!o && !(window as unknown as { __sbOn?: boolean }).__sbOn; if (!o) return;
       if (j.key === 'pack') body!.packRestWorld(d.position, new THREE.Quaternion()); else o.getWorldPosition(d.position);
       if (j.key === 'gun') d.position.add(new THREE.Vector3(0, 0.07, 0).applyQuaternion(o.getWorldQuaternion(new THREE.Quaternion())));
-      const on = sel.key === j.key; d.scale.setScalar(on ? 1.6 : 1); (d.material as THREE.MeshBasicMaterial).color.set(on ? 0xffffff : j.col);
+      const on = sel.key === j.key || multiKeys.has(j.key); d.scale.setScalar(on ? 1.6 : 1); (d.material as THREE.MeshBasicMaterial).color.set(on ? 0xffffff : j.col);
     });
   };
   showSel();
@@ -811,6 +814,64 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     el('button', { textContent: 'LEAN FORWARD', onclick: () => spineLean(0.08) }, lr);
     el('button', { textContent: 'LEAN BACK', onclick: () => spineLean(-0.08) }, lr);
     el('button', { textContent: 'RESET SPINE', onclick: () => { for (const n of ['Spine', 'Spine1', 'Spine2']) body!.resetBone(n); } }, lr);
+    // ---- MULTI-SELECT and MIRROR ----
+    type Tgt = { j: Joint; mir: boolean; p0: THREE.Vector3; q0: THREE.Quaternion };
+    const PAIR: Record<string, string> = { R: 'L', L: 'R', footR: 'footL', footL: 'footR', RightShoulder: 'LeftShoulder', LeftShoulder: 'RightShoulder', RightLeg: 'LeftLeg', LeftLeg: 'RightLeg' };
+    let mirrorOn = false, tg: { j: Joint; mir: boolean }[] = [], gm0 = new THREE.Matrix4(), starts: Tgt[] = [], pairKey = '';
+    const mproxy = new THREE.Object3D(); scene.add(mproxy);
+    const jointOf = (k: string) => joints.find((x) => x.key === k);
+    const readJ = (j: Joint) => { const o = j.obj(); const p = new THREE.Vector3(), q = new THREE.Quaternion(); if (o) { o.getWorldPosition(p); o.getWorldQuaternion(q); } return { p, q }; };
+    multiClear = () => { tg = []; multiKeys.clear(); multiInfo = null; pairKey = ''; if (editing === 'multi') { editing = null; gizmo.detach(); } };
+    const refreshMulti = () => {
+      multiKeys.clear(); for (const t of tg) multiKeys.add(t.j.key);
+      if (!tg.length) { multiClear(); showSel(); return; }
+      editing = 'multi'; sel.key = ''; selProp = null; highlight();
+      const c = new THREE.Vector3(); const prim = tg.filter((t) => !t.mir); for (const t of prim) c.add(readJ(t.j).p); c.divideScalar(prim.length);
+      mproxy.position.copy(c); mproxy.quaternion.identity(); mproxy.updateMatrixWorld(true);
+      setMode(sel.mode); attach(mproxy);
+      multiInfo = () => 'HOLDING: ' + prim.length + ' JOINT' + (prim.length > 1 ? 'S' : '') + (tg.some((t) => t.mir) ? ' + MIRROR' : '') + ' · ' + (sel.mode === 'rotate' ? 'ROTATE' : 'MOVE') + ' · SHIFT-CLICK ADDS · CLICK A HELD DOT: MOVE ↔ ROTATE · ESC LETS GO';
+      showSel();
+    };
+    onDotClick = (j, shift) => {
+      if (j.key === 'gun' || j.key === 'pack') return false;
+      const held = editing === 'multi' && tg.some((t) => t.j.key === j.key && !t.mir);
+      if (shift) {
+        const cur = tg.filter((t) => !t.mir).map((t) => t.j.key); const i = cur.indexOf(j.key);
+        if (i >= 0) cur.splice(i, 1); else cur.push(j.key);
+        if (editing !== 'multi' && sel.key && !cur.includes(sel.key)) cur.unshift(sel.key);
+        tg = []; for (const k of cur) { const jj = jointOf(k)!; tg.push({ j: jj, mir: false }); if (mirrorOn && PAIR[k] && !cur.includes(PAIR[k])) tg.push({ j: jointOf(PAIR[k])!, mir: true }); }
+        refreshMulti(); return true;
+      }
+      if (held) { sel.mode = sel.mode === 'rotate' ? 'translate' : 'rotate'; refreshMulti(); return true; }
+      if (mirrorOn && PAIR[j.key] && jointOf(PAIR[j.key])) {
+        if (pairKey === j.key) sel.mode = sel.mode === 'rotate' ? 'translate' : 'rotate'; else { sel.mode = j.modes[0] === 'rotate' ? 'rotate' : 'translate'; }
+        pairKey = j.key; tg = [{ j, mir: false }, { j: jointOf(PAIR[j.key])!, mir: true }]; refreshMulti(); return true;
+      }
+      return false;
+    };
+    gizmo.addEventListener('dragging-changed', (e) => {
+      if (!e.value || editing !== 'multi') return;
+      mproxy.updateMatrixWorld(true); gm0 = mproxy.matrixWorld.clone();
+      starts = tg.map((t) => { const r = readJ(t.j); return { ...t, p0: r.p, q0: r.q }; });
+    });
+    const rootW = () => body!.root.updateMatrixWorld(true), mirrorM = () => { rootW(); const r = body!.root.matrixWorld; return r.clone().multiply(new THREE.Matrix4().makeScale(-1, 1, 1)).multiply(r.clone().invert()); };
+    gizmo.addEventListener('objectChange', () => {
+      if (editing !== 'multi' || !starts.length) return;
+      mproxy.updateMatrixWorld(true);
+      const D = mproxy.matrixWorld.clone().multiply(gm0.clone().invert()), M = mirrorM(), Dm = M.clone().multiply(D).multiply(M);
+      for (const t of starts) {
+        const X = t.mir ? Dm : D, p = t.p0.clone().applyMatrix4(X), dq = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().extractRotation(X)), q = dq.multiply(t.q0.clone());
+        const k = t.j.key, rot = sel.mode === 'rotate';
+        if (k === 'R' || k === 'L') body!.handMoved(k, p, q);
+        else if (k === 'footR' || k === 'footL') { if (rot) body!.boneRotated(k === 'footR' ? 'RightFoot' : 'LeftFoot', q); else body!.footMoved(k === 'footR' ? 'R' : 'L', p); }
+        else if (k === 'hips') { if (rot) body!.boneRotated('Hips', q); else body!.hipsMoved(p); }
+        else if (rot) body!.boneRotated(k, q);
+      }
+    });
+    const mrow = el('div', { className: 'row2' }, stBox);
+    const mirBtn = el('button', { textContent: 'MIRROR L↔R: OFF', title: 'ON: click a hand, foot, shoulder or knee and its other side moves the opposite way', onclick: () => { mirrorOn = !mirrorOn; mirBtn.textContent = 'MIRROR L↔R: ' + (mirrorOn ? 'ON' : 'OFF'); mirBtn.classList.toggle('on', mirrorOn); if (editing === 'multi') letGo(); } }, mrow);
+    el('button', { textContent: 'CLEAR SELECTION', onclick: () => letGo() }, mrow);
+    el('div', { className: 'hint', textContent: 'MULTI: SHIFT-CLICK several dots on her, then drag the gizmo — they move or rotate together. Click one held dot again for MOVE ↔ ROTATE.' }, stBox);
     openTab(showTab);
   }
   body.play(moves.aim.clip, 0, moves.aim.speed);
