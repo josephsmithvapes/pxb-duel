@@ -4,6 +4,8 @@
 
 const DB = 'pxb-music', STORE = 'track', KEY = 'current';
 const SET_KEY = 'pxb.music.v1';
+/** how much of the track gets played: a stretch about this long */
+const CLIP_SECS = 300;
 type Settings = { vol: number; on: boolean; duck: number };
 
 function idb(): Promise<IDBDatabase> {
@@ -40,14 +42,33 @@ export class Music {
     // a hosted track, if one is ever added at public/audio/arena.mp3; otherwise the one you loaded
     getTrack().then((t) => {
       if (t) { this.useBlob(t.blob, t.name); return; }
-      fetch('audio/arena.mp3', { method: 'HEAD' }).then((r) => { if (r.ok && /audio/.test(r.headers.get('content-type') || '')) { this.url = 'audio/arena.mp3'; this.el.src = this.url; this.trackName = 'arena.mp3'; } }).catch(() => {});
+      fetch('audio/arena.mp3').then(async (r) => { if (r.ok && /audio/.test(r.headers.get('content-type') || '')) this.useBlob(await r.blob(), 'arena.mp3'); }).catch(() => {});
     });
   }
+  /**
+   * Only a ~5 minute piece of the track is ever played: a random stretch of the file's bytes (MP3 frames stand
+   * on their own, so a cut plays fine), picked each time the map loads and looped. Nothing is decoded up front.
+   */
   private useBlob(b: Blob, name: string) {
-    if (this.url.startsWith('blob:')) URL.revokeObjectURL(this.url);
-    this.url = URL.createObjectURL(b); this.el.src = this.url; this.trackName = name;
-    if (this.started) this.playFromRandom();
+    this.trackName = name;
+    const probe = new Audio(), purl = URL.createObjectURL(b);
+    probe.preload = 'metadata';
+    const pick = () => {
+      const d = probe.duration; URL.revokeObjectURL(purl);
+      let piece = b;
+      if (isFinite(d) && d > CLIP_SECS + 20) {
+        const want = Math.floor(b.size * CLIP_SECS / d), from = Math.floor(Math.random() * (b.size - want));
+        piece = b.slice(from, from + want, b.type || 'audio/mpeg');
+      }
+      if (this.url.startsWith('blob:')) URL.revokeObjectURL(this.url);
+      this.url = URL.createObjectURL(piece); this.el.src = this.url; this.clipped = piece !== b;
+      if (this.started) this.playFromRandom();
+    };
+    probe.addEventListener('loadedmetadata', pick, { once: true });
+    probe.addEventListener('error', pick, { once: true });
+    probe.src = purl;
   }
+  private clipped = false;
   /** load a track from your device (kept in this browser) */
   async load(file: File) { await putTrack(file, file.name); this.useBlob(file, file.name); }
   save() { try { localStorage.setItem(SET_KEY, JSON.stringify(this.set)); } catch { /* ignore */ } this.apply(0.2); }
@@ -66,7 +87,7 @@ export class Music {
   }
   private playFromRandom() {
     if (!this.url || !this.set.on) return;
-    const go = () => { const d = this.el.duration; if (isFinite(d) && d > 30) this.el.currentTime = Math.random() * (d - 20); this.el.play().catch(() => {}); this.apply(2.5); };
+    const go = () => { const d = this.el.duration; if (!this.clipped && isFinite(d) && d > 30) this.el.currentTime = Math.random() * (d - 20); this.el.play().catch(() => {}); this.apply(2.5); };
     if (this.el.readyState >= 1) go(); else this.el.addEventListener('loadedmetadata', go, { once: true });
   }
   /** the music as a track to record along with a video (null if there's no music running) */

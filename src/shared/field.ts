@@ -31,6 +31,8 @@ export const VENUE = {
   halfX: FIELD.halfWidth + 16, halfZ: FIELD.halfLength + 4,
   /** gaps in the side netting at your end of the field (z range), so you can walk out */
   door: [FIELD.halfLength - 4.2, FIELD.halfLength - 1.4] as [number, number],
+  /** gates at both ends (z ranges), each side; players who are out leave through the one at their end */
+  doors: [[FIELD.halfLength - 4.2, FIELD.halfLength - 1.4], [-(FIELD.halfLength - 1.4), -(FIELD.halfLength - 4.2)]] as [number, number][],
   /** shooting range: lane centre x, shooting line z (facing -Z), chronograph a metre downrange */
   range: { x: FIELD.halfWidth + 9, lineZ: FIELD.halfLength - 1, chronoZ: FIELD.halfLength - 2.1, chronoY: 1.32 },
   practiceX: -(FIELD.halfWidth + 9),
@@ -102,7 +104,7 @@ export function resolveCircle(x: number, z: number, r: number): [number, number]
   // the netting round the field is a wall, except the doors in the side nets at your end
   const V = VENUE;
   const inX = Math.abs(x) < V.netX, inZ = Math.abs(z) < V.netZ;
-  const atDoor = z > V.door[0] + r * 0.5 && z < V.door[1] - r * 0.5;
+  const atDoor = V.doors.some(([a, b]) => z > a + r * 0.5 && z < b - r * 0.5);
   if (Math.abs(Math.abs(x) - V.netX) < r && Math.abs(z) < V.netZ + r && !atDoor) x = Math.sign(x) * (inX ? V.netX - r : V.netX + r);
   if (Math.abs(Math.abs(z) - V.netZ) < r && Math.abs(x) < V.netX + r) z = Math.sign(z) * (inZ ? V.netZ - r : V.netZ + r);
   x = Math.max(-V.halfX + r, Math.min(V.halfX - r, x));
@@ -132,4 +134,79 @@ export function rayToCover(x: number, z: number, y: number, dx: number, dz: numb
     if (t !== null && t < best) best = t;
   }
   return best;
+}
+
+/**
+ * Walking path from one point to another round the bunkers, the netting (through the gates) and anything
+ * else to keep clear of (e.g. the other player): A* on a half-metre grid, then straightened.
+ */
+export function planPath(fx: number, fz: number, tx: number, tz: number, avoid: { x: number; z: number; r: number }[] = []): { x: number; z: number }[] {
+  const V = VENUE, C = 0.5, W = Math.ceil(V.halfX * 2 / C), H = Math.ceil(V.halfZ * 2 / C);
+  const cx = (x: number) => Math.max(0, Math.min(W - 1, Math.floor((x + V.halfX) / C))), cz = (z: number) => Math.max(0, Math.min(H - 1, Math.floor((z + V.halfZ) / C)));
+  const wx = (i: number) => -V.halfX + (i + 0.5) * C, wz = (j: number) => -V.halfZ + (j + 0.5) * C;
+  const PAD = PLAYER_RADIUS + 0.25;
+  const blocked = new Uint8Array(W * H);
+  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    const x = wx(i), z = wz(j); let b = false;
+    for (const k of BUNKERS) {
+      if (k.shape === 'cyl') { if (Math.hypot(x - k.x, z - k.z) < k.hx + PAD) { b = true; break; } }
+      else if (Math.abs(x - k.x) < k.hx + PAD && Math.abs(z - k.z) < k.hz + PAD) { b = true; break; }
+    }
+    // netting (side nets open at the gates; end nets closed)
+    if (!b && Math.abs(Math.abs(x) - V.netX) < 0.35 && Math.abs(z) < V.netZ && !V.doors.some(([a, c]) => z > a + 0.2 && z < c - 0.2)) b = true;
+    if (!b && Math.abs(Math.abs(z) - V.netZ) < 0.35 && Math.abs(x) < V.netX) b = true;
+    if (!b) for (const a of avoid) if (Math.hypot(x - a.x, z - a.z) < a.r) { b = true; break; }
+    blocked[j * W + i] = b ? 1 : 0;
+  }
+  const si = cx(fx), sj = cz(fz), gi = cx(tx), gj = cz(tz);
+  // free the cells right round the start (she may be tucked in close, inside the padding) and the goal
+  for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+    const i = si + di, j = sj + dj; if (i < 0 || j < 0 || i >= W || j >= H) continue;
+    const x = wx(i), z = wz(j);
+    if (!BUNKERS.some((k) => k.shape === 'cyl' ? Math.hypot(x - k.x, z - k.z) < k.hx + PLAYER_RADIUS : Math.abs(x - k.x) < k.hx + PLAYER_RADIUS && Math.abs(z - k.z) < k.hz + PLAYER_RADIUS)) blocked[j * W + i] = 0;
+  }
+  blocked[sj * W + si] = 0; blocked[gj * W + gi] = 0;
+  // A*
+  const N = W * H, g = new Float32Array(N).fill(Infinity), came = new Int32Array(N).fill(-1), open: number[] = [], inOpen = new Uint8Array(N);
+  const hx = (n: number) => Math.hypot((n % W) - gi, Math.floor(n / W) - gj);
+  const f = new Float32Array(N).fill(Infinity);
+  const start = sj * W + si, goal = gj * W + gi;
+  g[start] = 0; f[start] = hx(start); open.push(start); inOpen[start] = 1;
+  let found = false, guard = 0;
+  while (open.length && guard++ < N * 2) {
+    let bi = 0; for (let k = 1; k < open.length; k++) if (f[open[k]] < f[open[bi]]) bi = k;
+    const n = open[bi]; open[bi] = open[open.length - 1]; open.pop(); inOpen[n] = 0;
+    if (n === goal) { found = true; break; }
+    const i = n % W, j = Math.floor(n / W);
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+      if (!di && !dj) continue;
+      const ni = i + di, nj = j + dj; if (ni < 0 || nj < 0 || ni >= W || nj >= H) continue;
+      const m = nj * W + ni; if (blocked[m]) continue;
+      if (di && dj && (blocked[j * W + ni] || blocked[nj * W + i])) continue; // no cutting corners
+      const ng = g[n] + (di && dj ? 1.4142 : 1);
+      if (ng < g[m]) { g[m] = ng; f[m] = ng + hx(m); came[m] = n; if (!inOpen[m]) { open.push(m); inOpen[m] = 1; } }
+    }
+  }
+  if (!found) return [{ x: tx, z: tz }];
+  const cells: number[] = []; for (let n = goal; n !== -1; n = came[n]) cells.unshift(n);
+  // straighten: keep a point only where the straight line to the next kept one would cross a blocked cell
+  const clear = (a: number, b: number) => {
+    const ax = a === start ? fx : wx(a % W), az = a === start ? fz : wz(Math.floor(a / W)), bx = wx(b % W), bz = wz(Math.floor(b / W)), L = Math.hypot(bx - ax, bz - az), steps = Math.ceil(L / (C * 0.5));
+    for (let k = 1; k < steps; k++) {
+      const x = ax + (bx - ax) * k / steps, z = az + (bz - az) * k / steps;
+      if (blocked[cz(z) * W + cx(x)]) return false;
+      // exact check too, so a freed cell by the start can't let the line clip a bunker
+      if (Math.hypot(x - fx, z - fz) > 0.3 && BUNKERS.some((q) => q.shape === 'cyl' ? Math.hypot(x - q.x, z - q.z) < q.hx + PLAYER_RADIUS + 0.08 : Math.abs(x - q.x) < q.hx + PLAYER_RADIUS + 0.08 && Math.abs(z - q.z) < q.hz + PLAYER_RADIUS + 0.08)) return false;
+    }
+    return true;
+  };
+  const out: { x: number; z: number }[] = []; let k = 0;
+  while (k < cells.length - 1) { let far = cells.length - 1; while (far > k + 1 && !clear(cells[k], cells[far])) far--; out.push({ x: wx(cells[far] % W), z: wz(Math.floor(cells[far] / W)) }); k = far; }
+  if (out.length) out[out.length - 1] = { x: tx, z: tz };
+  return out;
+}
+/** where someone who's out walks to: just outside the gate at their end, on the nearer side */
+export function exitGate(x: number, z: number) {
+  const V = VENUE, end = z >= 0 ? V.doors[0] : V.doors[1], gz = (end[0] + end[1]) / 2, side = x >= 0 ? 1 : -1;
+  return { x: side * (V.netX + 1.6), z: gz };
 }

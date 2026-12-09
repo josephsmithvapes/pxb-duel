@@ -1,6 +1,6 @@
 import { setVelocity, loadVelocity } from './paint';
 import { startZoneCentre, START_ZONE } from './world';
-import { VENUE } from '../shared/field';
+import { VENUE, planPath, exitGate } from '../shared/field';
 import { DepthOfField } from './dof';
 import { Music } from './music';
 import { WRAPS, MODELS, loadBotModel, BOT_MODEL_KEY, type WrapId, type ModelId } from './kits';
@@ -62,8 +62,10 @@ const aids = new TuckAids(world.scene, world.solids);
 const threat: THREE.Vector3[] = [];
 let settleU: number | undefined, sinceFire = 99;
 const replay = new Replay(world.scene, kit);
+let saveNext = false;
 replay.onDone = () => {
-  document.body.classList.remove('replaying');
+  document.body.classList.remove('replaying', 'recording');
+  if (saveNext) { saveNext = false; saveReplay(); return; } // SAVE pressed while watching: play it again, recording
   if (rec) { const r = rec; rec = null; r.stop(); setTag('REPLAY', 'TAP TO SKIP'); }
   showRoundOver();
 };
@@ -73,7 +75,8 @@ let rec: MediaRecorder | null = null, recChunks: Blob[] = [], recCancel = false;
 const saveBtn = document.getElementById('roSave') as HTMLButtonElement;
 const setTag = (a: string, b: string) => { const t = document.getElementById('replayTag'); if (t) t.innerHTML = a + '<small>' + b + '</small>'; };
 function saveReplay() {
-  if (replay.playing || !replay.canPlay || typeof MediaRecorder === 'undefined') { saveBtn.textContent = 'CAN\'T SAVE HERE'; return; }
+  if (typeof MediaRecorder === 'undefined' || !replay.canPlay) { saveBtn.textContent = 'CAN\'T SAVE HERE'; return; }
+  if (replay.playing) { if (!rec) { saveNext = true; replay.stop(); } return; }
   const stream = canvas.captureStream(30);
   const track = music.captureTrack(); if (track) stream.addTrack(track);
   const types = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
@@ -83,7 +86,7 @@ function saveReplay() {
   r.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
   r.onstop = () => {
     stream.getVideoTracks().forEach((t) => t.stop());
-    if (recCancel) { saveBtn.textContent = 'SAVE REPLAY'; return; }
+    if (recCancel) { saveBtn.textContent = '⬇ SAVE REPLAY'; return; }
     const type = r.mimeType || mime || 'video/webm', ext = /mp4/.test(type) ? 'mp4' : 'webm';
     const d = new Date(), pad = (n: number) => String(n).padStart(2, '0');
     const name = `PXB Duel replay ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
@@ -93,12 +96,13 @@ function saveReplay() {
     saveBtn.textContent = 'SAVED ✓';
   };
   roEl.style.display = 'none';
-  document.body.classList.add('replaying'); setTag('SAVING REPLAY', 'TAP TO CANCEL');
+  document.body.classList.add('replaying', 'recording'); setTag('SAVING REPLAY', 'TAP TO CANCEL');
   dof.amount = 0; dof.tunnel = 0; music.duck(false);
   rec = r; r.start(250); replay.start();
 }
 saveBtn.addEventListener('click', (e) => { e.stopPropagation(); saveReplay(); });
 saveBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+{ const b = document.getElementById('rpSave')!; b.addEventListener('click', (e) => { e.stopPropagation(); saveReplay(); }); b.addEventListener('pointerdown', (e) => e.stopPropagation()); }
 addEventListener('pointerdown', skipReplay); addEventListener('keydown', skipReplay);
 /** balls in the hopper: a full 200 each round */
 const HOPPER_CAP = 200;
@@ -110,7 +114,8 @@ function showHopper() {
   hopEl.classList.toggle('low', hopper > 0 && hopper <= HOPPER_CAP * 0.2); hopEl.classList.toggle('empty', hopper === 0);
 }
 let lastWon = false, heldLean = 0, heldPop = 0, heldMoveX = 0, heldMoveY = 0;
-let youOut: number | null = null; // walking off after being hit: direction along x
+/** walking off after being hit: the way to the gate at your end, round bunkers and her */
+let youOut: { x: number; z: number }[] | null = null;
 /** which clip your stand-in body plays in the replay: matches what you're doing in first person */
 let lastPos = { x: 0, z: 0 };
 function yourClip(dt: number) {
@@ -150,7 +155,7 @@ let botWrap: WrapId = 'splatter'; try { const w = localStorage.getItem(BOT_WRAP_
 if (!kit.wrap) kit = { ...kit, wrap: 'blossom' };
 bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0, wrap: botWrap };
 paint.targets.push(bot);
-queueMicrotask(() => { bot.paintClock = () => replay.clock; replay.botStains = (t) => bot.stainsUpTo(t); });
+queueMicrotask(() => { bot.avoidWalk = () => [{ x: player.x, z: player.z, r: 0.9 }]; bot.paintClock = () => replay.clock; replay.botStains = (t) => bot.stainsUpTo(t); });
 // you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
 let taken = 0;
 paint.targets.push({
@@ -175,7 +180,7 @@ paint.targets.push({
     if (round !== 'live' || pendingEnd) return; // bonus balls mark you, they don't count again
     taken++; $('taken').textContent = String(taken); sfx.hit(); endRound(false);
     // out: leave cover, hand up, walk to the nearest sideline
-    youOut = Math.sign(player.x) || 1;
+    { const g = exitGate(player.x, player.z), b = bot.group.position; youOut = planPath(player.x, player.z, g.x, g.z, [{ x: b.x, z: b.z, r: 0.9 }]); }
     player.mode = 'free'; player.spot = null; player.lateral = 0; player.head = 0; player.rise = 0; player.peekLock = 0; player.lean = 0;
     const h = $('hurt'); h.style.transition = 'none'; h.style.opacity = '1'; requestAnimationFrame(() => { h.style.transition = 'opacity .5s'; h.style.opacity = '0'; });
   },
@@ -321,7 +326,7 @@ let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
 const countEl = $('count'), roEl = $('roundOver');
 function startRound() {
   player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
-  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null; pendingEnd = null; saveBtn.textContent = 'SAVE REPLAY';
+  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null; pendingEnd = null; saveBtn.textContent = '⬇ SAVE REPLAY';
   hopper = HOPPER_CAP; showHopper();
   round = 'countdown'; countT = 3.0; countEl.style.display = 'flex'; music.duck(true);
   if (!input.touchActive) canvas.requestPointerLock?.();
@@ -667,10 +672,15 @@ function frame(now: number) {
     if (first) { player.yaw -= i.lookX; player.pitch = Math.max(-1.45, Math.min(1.45, player.pitch + i.lookY)); if (i.stance || i.mount) stepPlayer(player, { moveX: 0, moveY: 0, yawDelta: 0, pitchDelta: 0, sprint: false, lean: i.lean, popUp: i.popUp, stance: i.stance, fire: false, mount: i.mount, mountTarget: target, oppX: bot.group.position.x, oppZ: bot.group.position.z }, 0); }
     if (youOut !== null) {
       // walking off: turn toward the sideline and go
-      const want = Math.atan2(-youOut, 0);
-      player.yaw += Math.atan2(Math.sin(want - player.yaw), Math.cos(want - player.yaw)) * Math.min(1, dt * 3);
-      if (Math.abs(player.x) < FIELD.halfWidth + 1.5) player.x += youOut * 1.25 * dt;
-      player.speed = 1.25;
+      const w = youOut[0];
+      if (w) {
+        const dx = w.x - player.x, dz = w.z - player.z, d = Math.hypot(dx, dz), step = Math.min(d, 1.25 * dt);
+        const want = Math.atan2(-dx, -dz);
+        player.yaw += Math.atan2(Math.sin(want - player.yaw), Math.cos(want - player.yaw)) * Math.min(1, dt * 3);
+        if (d > 1e-3) { player.x += dx / d * step; player.z += dz / d * step; }
+        if (d < 0.15) youOut.shift();
+        player.speed = youOut.length ? 1.25 : 0;
+      } else player.speed = 0;
     }
     if (round === 'idle') { const z = inStartZone(); if (z && !wasInZone) startRound(); wasInZone = z; }
     cooldown -= dt;
@@ -780,7 +790,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, input, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, input, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; }, startRound: () => startRound(), get youOut() { return youOut; } };
 
 
 // ---- bot vs bot (?botduel): two bots play rounds, a spectator camera films it ----

@@ -89,6 +89,10 @@
     font-weight: 800; letter-spacing: .3em; font-size: 15px; color: #fff; background: #ff4655; padding: 5px 14px 5px 18px; }
   #replayTag small { display: block; font-size: 10px; letter-spacing: .2em; opacity: .8; font-weight: 600; text-align: center; }
   body.replaying #replayTag { display: block; }
+  #rpSave { position: fixed; z-index: 8; right: max(14px, env(safe-area-inset-right)); top: calc(max(14px, env(safe-area-inset-top)) + 4px); display: none;
+    background: #ffd23a; color: #111; border: 0; padding: 10px 16px; font: 700 15px 'Barlow Condensed', sans-serif; letter-spacing: .12em; cursor: pointer; }
+  body.replaying #rpSave { display: block; } body.recording #rpSave { display: none; }
+  #roundOver .save { background: #ffd23a; color: #111; margin-top: 8px; min-width: 232px; }
   #chronoHud { position: fixed; z-index: 5; left: 50%; top: calc(max(10px, env(safe-area-inset-top)) + 70px); transform: translateX(-50%); font: 800 18px/1 var(--font); letter-spacing: .14em; color: #3cff96; background: #0b120ee0; padding: 8px 14px; opacity: 0; transition: opacity .2s; pointer-events: none; }
   #chronoHud.on { opacity: 1; }
   #expo { position: fixed; inset: 0; pointer-events: none; z-index: 3; opacity: 0; transition: opacity .12s; }
@@ -242,8 +246,9 @@
   <div id="expo"></div>
   <div id="chronoHud"></div>
   <div id="replayTag">REPLAY<small>TAP TO SKIP</small></div>
+  <button id="rpSave" class="clip">⬇ SAVE REPLAY</button>
   <div id="roundOver" class="clip"><b id="roTitle">YOU'RE OUT</b><span id="roScore">0 — 0</span><span class="q">PLAY AGAIN?</span>
-    <div class="row"><button id="roYes" class="btn clip">YES</button><button id="roNo" class="btn clip ghost">NO</button></div><button id="roSave" class="btn clip ghost" style="margin-top:8px">SAVE REPLAY</button></div>
+    <div class="row"><button id="roYes" class="btn clip">YES</button><button id="roNo" class="btn clip ghost">NO</button></div><button id="roSave" class="btn clip save">⬇ SAVE REPLAY</button></div>
   <div id="rotate">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="7" y="3" width="10" height="18" rx="1"/><path d="M20 14a8 8 0 0 1-6 6M17 20h-3v-3"/></svg>
     ROTATE TO LANDSCAPE

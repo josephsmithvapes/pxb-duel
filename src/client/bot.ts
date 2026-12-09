@@ -2,7 +2,7 @@
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
 import { segmentCapsule, segmentVsCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
-import { BUNKERS, FIELD, type Bunker } from '../shared/field';
+import { BUNKERS, FIELD, planPath, exitGate, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
 import { applyKit, makeStainable, MODELS, loadBotModel, type ModelId, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -1159,9 +1159,17 @@ export class PeekBot implements HitTarget {
       if (this.walkOff) {
         // walking off with a hand up, until the next round
         this.dead = 1;
-        const p = this.group.position;
-        if (Math.abs(p.x) < FIELD.halfWidth + 1.5) p.addScaledVector(this.walkOff, 1.25 * dt);
-        this.group.lookAt(p.x + this.walkOff.x, 0, p.z + this.walkOff.z);
+        const p = this.group.position, w = this.walkOff[0];
+        if (w) {
+          const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz), step = Math.min(d, 1.25 * dt);
+          if (d > 1e-3) {
+            p.x += dx / d * step; p.z += dz / d * step;
+            // turn toward where she's walking, not snap
+            const want = Math.atan2(dx, dz), cur = this.group.rotation.y;
+            this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * 4), 0);
+          }
+          if (d < 0.15) this.walkOff.shift();
+        }
       } else if (this.dead <= 0 && this.roundMode) { this.dead = 1e-3; }
       else if (this.dead <= 0) {
         // back in at her starting bunker, in the next design
@@ -1284,7 +1292,10 @@ export class PeekBot implements HitTarget {
   /** her hit areas this frame (from her bones) */
   private caps: { p0: THREE.Vector3; p1: THREE.Vector3; r: number }[] = [];
   /** eliminated in a round: walking off this way */
-  private walkOff: THREE.Vector3 | null = null;
+  /** where she walks when out: the way to the gate at her end, round bunkers and players */
+  private walkOff: { x: number; z: number }[] | null = null;
+  /** others on the field to walk round (set by the game) */
+  avoidWalk: () => { x: number; z: number; r: number }[] = () => [];
   /** -1..1 upper-body lean toward world +x */
   lean = 0;
 
@@ -1312,7 +1323,7 @@ export class PeekBot implements HitTarget {
     if (this.char && this.roundMode) {
       // eliminated: front-grip hand up, walk off to the nearest sideline
       this.dead = 1; this.run = null; this.startPos = null; this.target = this.offset; this.out = false;
-      const p = this.group.position; this.walkOff = new THREE.Vector3(Math.sign(p.x) || 1, 0, 0);
+      const p = this.group.position, g = exitGate(p.x, p.z); this.walkOff = planPath(p.x, p.z, g.x, g.z, this.avoidWalk());
       this.char.raise = true; this.char.play(this.moves.out.clip, this.moves.out.fade ?? 0.25, this.moves.out.speed);
     } else if (this.char) { this.dead = 3; this.run = null; this.target = this.offset; this.char.play(this.moves.death.clip, 0.1, this.moves.death.speed, true); }
     else this.flinch = 1;

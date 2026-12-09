@@ -155,11 +155,23 @@ function addSurroundings(scene: THREE.Scene, W: number, L: number, gapX: number,
   const metal = new THREE.MeshStandardMaterial({ color: 0x2a2b2f, roughness: 0.5, metalness: 0.6 });
   const NET_H = 5.5, nx = W + 1.5, nz = L + 1.5;
   // safety netting on posts all round the field
-  // side nets come in two pieces with a door gap at your end of the field
-  const [d0, d1] = VENUE.door;
-  const sideA = (d0 + nz) , sideB = nz - d1; // lengths: from -nz to d0, and from d1 to nz
+  // side nets come in three pieces, with a gate at each end of the field (players who are out leave through them)
+  const gates = [...VENUE.doors].sort((a, b) => a[0] - b[0]);
+  const cuts = [-nz, ...gates.flat(), nz];
   const nets: [number, number, number, number][] = [[nx * 2, 0, nz, 0], [nx * 2, 0, -nz, 0]];
-  for (const sx of [nx, -nx]) nets.push([sideA, sx, (-nz + d0) / 2, Math.PI / 2], [sideB, sx, (d1 + nz) / 2, Math.PI / 2]);
+  for (const sx of [nx, -nx]) for (let k = 0; k < cuts.length; k += 2) nets.push([cuts[k + 1] - cuts[k], sx, (cuts[k] + cuts[k + 1]) / 2, Math.PI / 2]);
+  // gate frames, each with a dead flag hanging from the header
+  const flagMat = new THREE.MeshStandardMaterial({ color: 0xff5a14, roughness: 0.75, side: THREE.DoubleSide });
+  for (const sx of [nx, -nx]) for (const [g0, g1] of gates) {
+    for (const gz of [g0, g1]) { const post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 2.6, 8), metal); post.position.set(sx, 1.3, gz); scene.add(post); }
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, g1 - g0), metal); head.position.set(sx, 2.6, (g0 + g1) / 2); scene.add(head);
+    const fz = g1 - 0.25, pole = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.75, 6), metal);
+    pole.position.set(sx, 2.25, fz); scene.add(pole);
+    const fg = new THREE.PlaneGeometry(0.5, 0.36, 4, 2); fg.translate(0, -0.18, 0);
+    const pos = fg.attributes.position; for (let i = 0; i < pos.count; i++) pos.setZ(i, Math.sin(pos.getY(i) * 6) * 0.02 + pos.getY(i) * 0.04);
+    fg.computeVertexNormals();
+    const flag = new THREE.Mesh(fg, flagMat); flag.position.set(sx, 2.0, fz - 0.27); flag.rotation.y = Math.PI / 2; scene.add(flag);
+  }
   for (const [len, x, z, ry] of nets) {
     const net = new THREE.Mesh(new THREE.PlaneGeometry(len, NET_H), new THREE.MeshBasicMaterial({ map: netTexture([len / 0.11, NET_H / 0.11]), transparent: true, alphaTest: 0.35, side: THREE.DoubleSide, color: 0x9a9aa0 }));
     net.position.set(x, NET_H / 2, z); net.rotation.y = ry; scene.add(net);
