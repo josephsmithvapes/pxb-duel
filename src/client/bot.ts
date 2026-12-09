@@ -322,22 +322,49 @@ export class BotBody {
       }
     });
   }
-  addPaint(p: THREE.Vector3, dir: THREE.Vector3, color: THREE.Color, t = 0) {
+  /** returns where the ball really met her (on the mesh), or null */
+  /** her posed surface round a point: the vertices near it (world), from the bones close by */
+  private around(p: THREE.Vector3, reach = 0.3) {
     if (!this.byBone) this.indexVerts();
     this.root.updateMatrixWorld(true);
-    const d = dir.clone().normalize(), a = p.clone().addScaledVector(d, -0.5);
-    // candidate vertices: the bones near the hit (and their neighbours)
     const near: THREE.Object3D[] = [];
-    for (const [bone] of this.byBone!) { const bp = bone.getWorldPosition(new THREE.Vector3()); if (bp.distanceTo(p) < 0.32) near.push(bone); }
+    for (const [bone] of this.byBone!) { const bp = bone.getWorldPosition(new THREE.Vector3()); if (bp.distanceTo(p) < reach + 0.12) near.push(bone); }
     const w = new THREE.Vector3(), verts: { mi: number; v: number; w: THREE.Vector3 }[] = [];
     for (const bone of near) for (const [mi, v] of this.byBone!.get(bone)!) {
       const m = this.stainMeshes[mi]; m.getVertexPosition(v, w); w.applyMatrix4(m.matrixWorld);
-      if (w.distanceTo(p) < 0.22) verts.push({ mi, v, w: w.clone() });
+      if (w.distanceTo(p) < reach) verts.push({ mi, v, w: w.clone() });
     }
-    if (!verts.length) return;
-    // where the ball's line first meets her: the nearest-along vertex close to the line
-    let c: THREE.Vector3 | null = null, ct = Infinity;
-    for (const x of verts) { const tt = x.w.clone().sub(a).dot(d); const perp = x.w.clone().sub(a).addScaledVector(d, -tt).length(); if (perp < 0.035 && tt > 0 && tt < ct) { ct = tt; c = x.w; } }
+    return verts;
+  }
+  /** where a line (from a, along d, up to max) first crosses her surface, using the triangles of those vertices */
+  private firstCross(verts: { mi: number; v: number; w: THREE.Vector3 }[], a: THREE.Vector3, d: THREE.Vector3, max: number): THREE.Vector3 | null {
+    const ray = new THREE.Ray(a, d), key = new Map<number, THREE.Vector3>(), hitP = new THREE.Vector3(); let best = max, c: THREE.Vector3 | null = null;
+    for (const x of verts) key.set(x.mi * 1e7 + x.v, x.w);
+    this.stainMeshes.forEach((m, mi) => {
+      const ix = m.geometry.index; if (!ix) return;
+      const arr = ix.array;
+      for (let k = 0; k < arr.length; k += 3) {
+        const A = key.get(mi * 1e7 + arr[k]); if (!A) continue; const B = key.get(mi * 1e7 + arr[k + 1]); if (!B) continue; const Cc = key.get(mi * 1e7 + arr[k + 2]); if (!Cc) continue;
+        if (ray.intersectTriangle(A, B, Cc, false, hitP)) { const dd = hitP.distanceTo(a); if (dd < best) { best = dd; c = hitP.clone(); } }
+      }
+    });
+    return c;
+  }
+  /**
+   * Does a ball's path this frame (a -> b) really reach her body? The hit capsules say roughly where she is;
+   * this checks against her posed mesh round that spot. Returns the point on her surface, or null (it missed her).
+   */
+  surfaceHit(a: THREE.Vector3, b: THREE.Vector3, near: THREE.Vector3): THREE.Vector3 | null {
+    const d = b.clone().sub(a), len = d.length(); if (len < 1e-6) return null; d.divideScalar(len);
+    const verts = this.around(near, 0.32); if (!verts.length) return null;
+    return this.firstCross(verts, a, d, len + 0.02);
+  }
+  addPaint(p: THREE.Vector3, dir: THREE.Vector3, color: THREE.Color, t = 0): THREE.Vector3 | null {
+    const d = dir.clone().normalize(), a = p.clone().addScaledVector(d, -0.5);
+    const verts = this.around(p, 0.22);
+    if (!verts.length) return null;
+    // exactly where the ball's line first crosses her surface
+    let c = this.firstCross(verts, a, d, 0.8);
     if (!c) { let bd = Infinity; for (const x of verts) { const dd = x.w.distanceTo(p); if (dd < bd) { bd = dd; c = x.w; } } }
     const C = c!.clone();
     // the splat: round-ish, stretched along the way it was going across her, ragged edge, a few flecks, a short run
@@ -361,6 +388,7 @@ export class BotBody {
     this.stains.push({ t, color: color.clone(), hits });
     while (this.stains.length > 5) this.stains.shift();
     this.applyStains(Infinity);
+    return C;
   }
   /** colour the stains in (the replay shows only those that had landed by then) */
   applyStains(upTo: number) {
@@ -1358,6 +1386,11 @@ export class PeekBot implements HitTarget {
       // her marker and hopper
       this.char.gun.updateMatrixWorld(true);
       const g = gearTest(a, b, r, this.char.gun.matrixWorld);
+      if (best !== null && !(g && g.t < best)) {
+        // the capsules are only roughly her: confirm against her real surface (a ball through a gap misses)
+        const len = a.distanceTo(b), S = this.char.surfaceHit(a, b, a.clone().lerp(b, best));
+        if (!S) best = null; else best = Math.min(1, S.distanceTo(a) / len);
+      }
       this.lastPart = g && (best === null || g.t < best) ? g.part : 'body';
       if (g && (best === null || g.t < best)) best = g.t;
       return best;
@@ -1372,13 +1405,16 @@ export class PeekBot implements HitTarget {
   hittable = true;
   /** time stamp for paint marks (the replay shows each one from when it landed) */
   paintClock = () => 0;
+  /** where the last ball really met her (on her mesh, not her hit capsule) */
+  impact: THREE.Vector3 | null = null;
   /** what the last ball that hit her landed on */
   lastPart: 'body' | GearPart = 'body';
   onHit(p?: THREE.Vector3, _owner?: number, dir?: THREE.Vector3, color?: THREE.Color) {
     if (this.lastPart === 'hopperBreak') { this.lastPart = 'body'; return; } // broke on the hopper's edge: sprays her goggles, not an out
     const onGear = this.lastPart === 'marker'; this.lastPart = 'body';
     if (onGear) { if (this.dead > 0 || !this.hittable) return; p = undefined; } // a break on the marker: out, no stain on her
-    if (p && dir && color && this.char) this.char.addPaint(p, dir, color, this.paintClock());
+    this.impact = p ? p.clone() : null;
+    if (p && dir && color && this.char) this.impact = this.char.addPaint(p, dir, color, this.paintClock()) ?? this.impact;
     if (this.dead > 0 || !this.hittable) return;
     this.hits++; this.flash = 1; this.onHitCb?.();
     if (this.char && this.roundMode) {

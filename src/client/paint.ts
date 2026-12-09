@@ -22,6 +22,8 @@ export interface HitTarget {
   /** returns distance along the segment (0..1) if hit, else null */
   testSegment(a: THREE.Vector3, b: THREE.Vector3, r: number): number | null;
   onHit(point: THREE.Vector3, owner: number, dir?: THREE.Vector3, color?: THREE.Color): void;
+  /** set in onHit: where the ball really met the body (its mesh), when known */
+  impact?: THREE.Vector3 | null;
   /** balls fired by this owner pass through (no friendly fire on yourself) */
   team?: number;
 }
@@ -180,6 +182,17 @@ export class Paint {
     r.m.position.copy(r.m.userData.top).addScaledVector(r.m.userData.down, h / 2 - r.w * 0.2);
   }
 
+  /** a ball breaking on a player: a puff and a few droplets off the impact (the stain is on the body itself) */
+  private bodyBreak(point: THREE.Vector3, dir: THREE.Vector3, color: THREE.Color) {
+    for (let i = 0; i < 8; i++) {
+      const dr = this.drops.find((x) => !x.alive); if (!dr) break;
+      dr.v.set(Math.random() - 0.5, Math.random() * 0.6, Math.random() - 0.5).multiplyScalar(2.4).addScaledVector(dir, -0.6 - Math.random() * 0.8);
+      dr.p.copy(point).addScaledVector(dir, -0.01); dr.c.copy(color); dr.t = 0; dr.alive = true; dr.big = false;
+    }
+    const mi = this.mist.find((x) => x.t >= 1) ?? this.mist[0];
+    mi.t = 0; mi.m.visible = true; mi.m.position.copy(point).addScaledVector(dir, -0.02);
+    (mi.m.material as THREE.MeshBasicMaterial).color.copy(color);
+  }
   /** The full break: splat, droplets thrown across the surface, a puff of mist and a run on steep faces. */
   /**
    * The full break, shaped by the angle of impact: head-on bursts out in a ring; a glancing hit smears along the
@@ -281,7 +294,11 @@ export class Paint {
       if (hitT) {
         const p = this.a.clone().lerp(this.b, bestT);
         this.lastHit = { p: p.clone(), v: ball.v.clone(), age: ball.t };
+        hitT.impact = null;
         hitT.onHit(p, ball.owner, ball.v.clone().normalize(), ball.color.clone());
+        // the break shows where the ball met the body itself, not the edge of its hit area
+        const q = hitT.impact ?? p; this.lastHit.p.copy(q);
+        this.bodyBreak(q, ball.v.clone().normalize(), ball.color);
         ball.alive = false;
       } else if (wh) {
         const normal = wh.face ? wh.face.normal.clone().transformDirection(wh.object.matrixWorld) : new THREE.Vector3(0, 1, 0);

@@ -262,7 +262,15 @@ export class Replay {
       this.botStains?.(this.tPlay);
       av.root.updateMatrixWorld(true);
       const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
-      for (const h of this.youHits) if (!h.done && this.tPlay >= h.t) { h.done = true; av.addPaint(av.root.position.clone().add(h.off.clone().applyQuaternion(q)), h.dir.clone().applyQuaternion(q), h.color); }
+      for (const h of this.youHits) if (!h.done && this.tPlay >= h.t) {
+        h.done = true;
+        const C = av.addPaint(av.root.position.clone().add(h.off.clone().applyQuaternion(q)), h.dir.clone().applyQuaternion(q), h.color);
+        // the kill ball: end it where it really met your stand-in, and the spray from there
+        if (C && this.hit && Math.abs(h.t - this.killT) < 0.05) {
+          this.hit.p.copy(C); const last = this.path[this.path.length - 1]; if (last) last.p.copy(C);
+          if (this.drops.length && C.y > this.topY - 0.45) this.burst(C, this.hit.v);
+        }
+      }
       // your lean tilts the upper body the same way (toward camera-right when positive)
       const lean = a.you.lean + (b.you.lean - a.you.lean) * k;
       av.update(dt * rate, 0, 0, lean, new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)));
