@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { applyKit, loadKit, MODELS, loadBotModel, BOT_MODEL_KEY, WRAPS, type WrapId, type ModelId, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker } from '../shared/field';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, STANCES, STANCE_LABEL, STANCE_CLIPS, type PeekStance, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, loadLeg, saveLeg, slidePlan, slidePos, type SlidePlan, STANCES, STANCE_LABEL, STANCE_CLIPS, type PeekStance, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -53,14 +53,15 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   const startMk = mk(0x3cff96), endMk = mk(0xff4655);
   const lane = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, 1)]), new THREE.LineDashedMaterial({ color: 0xece8e1, dashSize: 0.2, gapSize: 0.12 }));
   lane.visible = false; scene.add(lane);
-  let trav: { k: BotState; t: number; dur: number; L: number; len: number; hold: number; x: number } | null = null;
+  let trav: { k: BotState; t: number; dur: number; L: number; len: number; hold: number; x: number; sl?: SlidePlan } | null = null;
   let travSide = 1;
   const moveLen = (k: BotState) => { const m = moves[k], [a, b] = body!.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); };
   function travel(k: BotState) {
     // breakout: off the line and a crouched run out to one side (alternates right / left each press), facing ahead
-    const L = k === 'dive' ? 8 : k === 'slide' ? 4 : 5, x = k === 'breakout' ? (travSide = -travSide) * 4 : 0;
+    const L = k === 'dive' ? Math.max(9, legCfg.diveAt + 3) : k === 'slide' ? 6 : 5, x = k === 'breakout' ? (travSide = -travSide) * 4 : 0;
     const len = moveLen(k), dist = Math.hypot(x, L), dur = k === 'run' ? L / 5.5 : k === 'breakout' ? Math.max(dist / 4.2, len + 0.3) : Math.max(L / 5.5, len);
-    trav = { k, t: 0, dur, L, len, hold: 0, x };
+    const sl = k === 'slide' || k === 'dive' ? slidePlan(L, k, legCfg, 6.5) : undefined;
+    trav = { k, t: 0, dur: sl ? sl.dur : dur, L, len, hold: 0, x, sl };
     startMk.position.set(0, 0.01, 0); endMk.position.set(x, 0.01, L);
     lane.geometry.setFromPoints([new THREE.Vector3(0, 0.02, 0), new THREE.Vector3(x, 0.02, L)]); lane.computeLineDistances();
     startMk.visible = endMk.visible = lane.visible = true;
@@ -71,12 +72,12 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     const r = trav;
     if (r.t < r.dur) {
       r.t += dt;
-      const k = Math.min(1, r.t / r.dur);
+      const k = r.sl ? Math.min(1, slidePos(r.sl, r.t) / r.L) : Math.min(1, r.t / r.dur);
       body.root.position.set(r.x * k, 0, r.L * k);
       // same rule as the game: breakout clip off the line, then the crouched run to that side (her left is +x here);
       // a dive runs, then blends into the dive to land on the end point
-      const mv = r.k === 'breakout' ? (r.t < r.len ? moves.breakout : moves[r.x > 0 ? 'breakRunL' : 'breakRunR']) : (r.k === 'dive' || r.k === 'slide') && r.dur - r.t <= r.len ? moves[r.k] : moves.run;
-      body.play(mv.clip, mv.fade ?? 0.12, mv.speed, mv === moves.breakout || mv === moves.dive || mv === moves.slide);
+      const mv = r.k === 'breakout' ? (r.t < r.len ? moves.breakout : moves[r.x > 0 ? 'breakRunL' : 'breakRunR']) : r.sl && r.t >= r.sl.ts ? { ...moves[r.k], speed: r.len * moves[r.k].speed / r.sl.Ts } : moves.run;
+      body.play(mv.clip, mv.fade ?? 0.12, mv.speed, mv === moves.breakout || !!(r.sl && r.t >= r.sl.ts));
     } else if (r.hold === 0 || r.hold < 1.2) {
       // arrived: into what the move ends in, held a moment on the end mark
       if (r.hold === 0) { const end = moves[(moves[r.k].then ?? 'tucked') === 'aim' ? 'aim' : 'tucked']; body.play(end.clip, end.fade ?? 0.2, end.speed); }
@@ -91,6 +92,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   heading('BOT MOVES');
   el('div', { className: 'hint', textContent: 'Pick the clip for each move. ★ = your custom clips. Saved moves apply in the game after a refresh.' });
   const moves = loadBotMoves();
+  const legCfg = loadLeg();
   let autoMirror = loadAutoMirror();
   const amBtn = el('button', {});
   const showAm = () => { amBtn.textContent = 'AUTO-MIRROR HER LEFT SIDE: ' + (autoMirror ? 'ON' : 'OFF'); amBtn.classList.toggle('on', autoMirror); };
@@ -117,6 +119,23 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       el('span', { className: 'val', textContent: 'ENDS IN:' }, er);
       const ends: ['tucked' | 'aim', string][] = [['tucked', 'TUCKED'], ['aim', 'AIMING']];
       const eb = ends.map(([v, t]) => el('button', { textContent: t, className: (moves[k].then ?? 'tucked') === v ? 'on' : '', onclick: () => { moves[k].then = v; eb.forEach((b: HTMLButtonElement, j: number) => b.classList.toggle('on', ends[j][0] === v)); } }, er));
+    }
+    if (k === 'slide' || k === 'dive') {
+      // how far the move carries her and how fast she's going as it starts (she sprints up to the launch point first)
+      const num = (label: string, min: number, max: number, step: number, get: () => number, set: (v: number) => void, unit: string) => {
+        el('div', { className: 'lbl', textContent: label }, box);
+        const r = el('input', { type: 'range', min: String(min), max: String(max), step: String(step), value: String(get()) }, box);
+        const v = el('span', { className: 'val', textContent: get().toFixed(1) + unit }, box);
+        r.oninput = () => { set(parseFloat(r.value)); v.textContent = get().toFixed(1) + unit; markDirty(); };
+      };
+      if (k === 'slide') {
+        num('SLIDE CARRIES HER (m)', 0.5, 6, 0.1, () => legCfg.slideTravel, (v) => (legCfg.slideTravel = v), ' m');
+        num('SLIDE ENTRY SPEED (slows to a stop)', 2, 10, 0.1, () => legCfg.slideEntry, (v) => (legCfg.slideEntry = v), ' m/s');
+        num('DIVE INSTEAD OF SLIDE WHEN NEXT BUNKER IS OVER', 3, 14, 0.5, () => legCfg.diveAt, (v) => (legCfg.diveAt = v), ' m');
+      } else {
+        num('DIVE CARRIES HER (m)', 1, 8, 0.1, () => legCfg.diveTravel, (v) => (legCfg.diveTravel = v), ' m');
+        num('DIVE ENTRY SPEED (slows to a stop)', 2, 10, 0.1, () => legCfg.diveEntry, (v) => (legCfg.diveEntry = v), ' m/s');
+      }
     }
     if (k === 'run' || k === 'dive' || k === 'slide' || k === 'breakout') el('button', { textContent: k === 'breakout' ? 'PREVIEW BREAKOUT (ALTERNATES R / L)' : 'PREVIEW TRAVEL', onclick: () => travel(k) }, box);
     const hint = el('div', { className: 'hint' }, box);
@@ -593,7 +612,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   const trans = loadTrans();
   const saveEverything = () => {
     try { localStorage.setItem(BOT_MOVES_KEY, JSON.stringify(moves)); } catch { /* ignore */ }
-    saveTrans(trans); saveTrims(body!.trims); savePoses(body!.poses); saveGripSet(body!.gripSet); markSaved();
+    saveLeg(legCfg); saveTrans(trans); saveTrims(body!.trims); savePoses(body!.poses); saveGripSet(body!.gripSet); markSaved();
   };
   const fadeFor = (from: string, to: BotState) => trans[from + '>' + to]?.fade ?? moves[to].fade ?? 0.12;
 
@@ -697,7 +716,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     const keysHelp = S('div', { className: 'hint', textContent: 'WASD: walk (camera-relative)\nQ: peek out / tuck back (aim ↔ tucked)\nWhile peeked, A/D step out left/right\nSPACE: slide · F: dive · G: breakout\nH: hit (hand up) · K: death · R: reset\nSHIFT: walk instead of run' });
     keysHelp.style.whiteSpace = 'pre-line';
     const hud = document.getElementById('sbHud')!;
-    let sbOn = false, aimMode = false, lastKey = '', yaw = 0, act: { k: BotState; t: number; dur: number; dir: THREE.Vector3 } | null = null, deadOrOut: BotState | null = null, bsd = 1;
+    let sbOn = false, aimMode = false, lastKey = '', yaw = 0, act: { k: BotState; t: number; dur: number; dir: THREE.Vector3; v0?: number } | null = null, deadOrOut: BotState | null = null, bsd = 1;
     const kd = new Set<string>();
     const sb = (on: boolean) => {
       sbOn = on; (window as unknown as { __sbOn?: boolean }).__sbOn = on; if (on) letGo(); sbBtn.textContent = on ? 'STOP SANDBOX' : 'START SANDBOX'; sbBtn.classList.toggle('on', on); hud.style.display = on ? 'block' : 'none';
@@ -722,7 +741,12 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
         const st: BotState = k === ' ' ? 'slide' : k === 'f' ? 'dive' : 'breakout';
         const dir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)); const [a, b] = body!.trimOf(moves[st].clip);
         if (st === 'breakout') { bsd = -bsd; dir.set(bsd * 0.8, 0, 0.6).normalize(); yaw = Math.atan2(dir.x, dir.z); }
-        act = { k: st, t: 0, dur: Math.max(0.3, (b - a) / Math.max(0.05, moves[st].speed)), dir }; playMove(st, true);
+        if (st === 'breakout') { act = { k: st, t: 0, dur: Math.max(0.3, (b - a) / Math.max(0.05, moves[st].speed)), dir }; playMove(st, true); }
+        else {
+          // same as the game: carried legCfg travel, slowing from the entry speed to a stop, clip stretched to fit
+          const T = st === 'slide' ? legCfg.slideTravel : legCfg.diveTravel, v0 = st === 'slide' ? legCfg.slideEntry : legCfg.diveEntry, Ts = Math.max(0.2, 2 * T / v0);
+          act = { k: st, t: 0, dur: Ts, dir, v0 }; playMove(st, true); body!.play(moves[st].clip, moves[st].fade ?? 0.12, (b - a) / Ts, true);
+        }
       }
     });
     addEventListener('keyup', (e) => kd.delete(e.key.toLowerCase()));
@@ -736,7 +760,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       let label = '';
       if (deadOrOut) label = BOT_STATES[deadOrOut].label;
       else if (act) {
-        act.t += dt; pos.addScaledVector(act.dir, (act.k === 'breakout' ? 4.2 : 5.5) * dt);
+        act.t += dt; pos.addScaledVector(act.dir, (act.k === 'breakout' ? 4.2 : Math.max(0, act.v0 ?? 5.5) * Math.max(0, 1 - act.t / act.dur)) * dt);
         yaw = Math.atan2(act.dir.x, act.dir.z); label = BOT_STATES[act.k].label;
         if (act.t >= act.dur) { const then = moves[act.k].then ?? 'tucked'; aimMode = then === 'aim'; act = null; playMove(aimMode ? 'aim' : 'tucked'); }
       } else if (aimMode) {

@@ -140,6 +140,29 @@ export function stanceOptions(h: number): [PeekStance, number][] {
   if (h >= 0.75) return [['crouch', 0.45], ['tiptoe', 0.35], ['prone', 0.2]];
   return [['prone', 0.45], ['crouch', 0.35], ['tiptoe', 0.2]];
 }
+/**
+ * Slides and dives (Bot Setup > MOVES): she sprints up to a launch point, then the move carries her `travel` metres,
+ * starting at `entry` m/s and slowing to a stop; the clip is stretched to last exactly that long.
+ * She dives instead of sliding when the next bunker is further than `diveAt`.
+ */
+export const BOT_LEG_KEY = 'pxb.botleg.v1';
+export interface LegCfg { slideTravel: number; slideEntry: number; diveTravel: number; diveEntry: number; diveAt: number }
+export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6 };
+export function loadLeg(): LegCfg { try { return { ...LEG_DEFAULT, ...JSON.parse(localStorage.getItem(BOT_LEG_KEY) || '{}') }; } catch { return { ...LEG_DEFAULT }; } }
+export function saveLeg(c: LegCfg) { try { localStorage.setItem(BOT_LEG_KEY, JSON.stringify(c)); } catch { /* ignore */ } }
+export interface SlidePlan { sd: number; V: number; ra: number; ts: number; T: number; v0: number; Ts: number; dur: number }
+export function slidePlan(dist: number, kind: 'slide' | 'dive', c: LegCfg, sprint: number): SlidePlan {
+  const T = Math.min(dist, kind === 'slide' ? c.slideTravel : c.diveTravel), v0 = Math.max(1, kind === 'slide' ? c.slideEntry : c.diveEntry);
+  const sd = Math.max(0, dist - T), ra = Math.min(0.22, sd / sprint), ts = sd > 1e-3 ? sd / sprint + ra / 2 : 0, Ts = Math.max(0.2, 2 * T / v0);
+  return { sd, V: sprint, ra, ts, T, v0, Ts, dur: ts + Ts };
+}
+/** distance covered t seconds into the leg */
+export function slidePos(p: SlidePlan, t: number): number {
+  t = Math.max(0, t);
+  if (t < p.ts) return t < p.ra ? p.V * t * t / (2 * p.ra) : p.V * (t - p.ra / 2);
+  const u = Math.min(p.Ts, t - p.ts), a = p.v0 / p.Ts;
+  return p.sd + p.v0 * u - a * u * u / 2;
+}
 /** a move whose clip is missing in the model (old saves, renamed clips) falls back to the default so the bot never freezes into a slide */
 export function sanitizeMoves(m: BotMoves, has: (clip: string) => boolean): BotMoves {
   for (const k of Object.keys(BOT_STATES) as BotState[]) {
@@ -1197,7 +1220,7 @@ export class PeekBot implements HitTarget {
   /** the bunker she's playing and where she tucks behind it */
   private cover!: Bunker; private home!: Bunker; private coverZ = 0; private peekDist = 0.35;
   /** advancing to the next bunker */
-  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'slide' | 'dive' | 'breakout' | 'flank'; side?: 'L' | 'R'; path?: { to: THREE.Vector3; kind: 'flank' | 'dive' | 'slide' | 'run' }[] } | null = null;
+  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'slide' | 'dive' | 'breakout' | 'flank'; side?: 'L' | 'R'; path?: { to: THREE.Vector3; kind: 'flank' | 'dive' | 'slide' | 'run' }[]; sl?: SlidePlan } | null = null;
   /** how long a move's clip lasts at its speed, start to end point */
   private moveLen(k: BotState) { if (!this.char) return 0.8; const m = this.moves[k], [a, b] = this.char.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); }
   /** round start: out in the open on the side of her brick facing you, until GO */
@@ -1347,19 +1370,25 @@ export class PeekBot implements HitTarget {
   }
   autoMirror = loadAutoMirror();
   /** Bot Setup saved something (maybe in another tab): pick it up now */
-  reloadSetup() { this.moves = loadBotMoves(); if (this.char) sanitizeMoves(this.moves, (n) => this.char!.hasClip(n)); this.trans = loadTrans(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
+  reloadSetup() { this.leg = loadLeg(); this.moves = loadBotMoves(); if (this.char) sanitizeMoves(this.moves, (n) => this.char!.hasClip(n)); this.trans = loadTrans(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
 
   /** the next bunker toward you, on her side of the field (or the centre) */
   private static SPRINT = 6.5;
+  private leg = loadLeg();
+  /** timing for a slide / dive leg, or just a plain run when it's neither */
+  private legTime(dist: number, kind: string | undefined) {
+    if (kind === 'slide' || kind === 'dive') { const sl = slidePlan(dist, kind, this.leg, PeekBot.SPRINT); return { dur: sl.dur, sl }; }
+    return { dur: Math.max(dist / (kind === 'flank' ? 5 : PeekBot.SPRINT), 0.05), sl: undefined };
+  }
   /** a sprint from `from` into cover at `nb`: slides in if it's close, dives in if it's far */
   private legTo(from: THREE.Vector3, nb: Bunker, oppZ: number) {
     const away = -(Math.sign(oppZ - nb.z) || 1);
     const to = new THREE.Vector3(nb.x, 0, nb.z + away * (nb.hz + 0.45));
-    const dist = from.distanceTo(to), kind = dist > 6 ? 'dive' as const : 'slide' as const;
-    return { from, to, t: 0, dur: Math.max(dist / PeekBot.SPRINT, this.moveLen(kind) * 0.8), next: nb, kind };
+    const dist = from.distanceTo(to), kind = dist > this.leg.diveAt ? 'dive' as const : 'slide' as const;
+    return { from, to, t: 0, ...this.legTime(dist, kind), next: nb, kind };
   }
   /** flank: leave the bunkers, sprint down the nearer sideline shooting, then dive into a bunker level with her opponent */
   private startFlank(faceX: number, faceZ: number): boolean {
@@ -1472,7 +1501,8 @@ export class PeekBot implements HitTarget {
       const k = Math.min(1, r.t / r.dur);
       // the breakout clip is a standing getaway (no steps): she holds her spot through it, then accelerates into the run
       const bt = r.kind === 'breakout' ? this.moveLen('breakout') : 0;
-      this.group.position.lerpVectors(r.from, r.to, PeekBot.prof(Math.max(0, r.t - bt), r.dur - bt));
+      const total = r.from.distanceTo(r.to);
+      this.group.position.lerpVectors(r.from, r.to, r.sl && total > 1e-3 ? Math.min(1, slidePos(r.sl, r.t) / total) : PeekBot.prof(Math.max(0, r.t - bt), r.dur - bt));
       const shootingRun = r.kind === 'breakout' && r.t >= this.moveLen('breakout');
       if (shootingRun) {
         // crouched run to the side, square to her opponent, shooting as she goes
@@ -1490,7 +1520,7 @@ export class PeekBot implements HitTarget {
       }
       if (k >= 1 && r.path && r.path.length) {
         const nx = r.path.shift()!;
-        this.run = { from: r.to.clone(), to: nx.to, t: 0, dur: Math.max(r.to.distanceTo(nx.to) / (nx.kind === 'flank' ? 5 : PeekBot.SPRINT), nx.kind === 'dive' || nx.kind === 'slide' ? this.moveLen(nx.kind) * 0.8 : 0.05), next: r.next, kind: nx.kind, path: r.path };
+        this.run = { from: r.to.clone(), to: nx.to, t: 0, ...this.legTime(r.to.distanceTo(nx.to), nx.kind), next: r.next, kind: nx.kind, path: r.path };
       } else if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
       else if (k >= 1) {
         this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6;
@@ -1552,9 +1582,11 @@ export class PeekBot implements HitTarget {
           if (r.kind === 'breakout' && r.t < this.moveLen('breakout')) { mv = this.moves.breakout; once = true; }
           else if (r.kind === 'breakout') mv = this.plan?.mv ?? this.moves[r.side === 'L' ? 'breakRunL' : 'breakRunR'];
           else if (r.kind === 'flank') mv = this.plan?.mv ?? this.moves.breakRunL;
-          else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
-          else if (r.kind === 'slide' && r.dur - r.t <= this.moveLen('slide')) { mv = this.moves.slide; once = true; }
-          else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
+          else if (r.sl && r.t >= r.sl.ts) {
+            // the slide / dive itself: the clip is stretched to last exactly as long as she's carried
+            const m = this.moves[r.kind as 'slide' | 'dive'], [ta, tb] = this.char.trimOf(m.clip);
+            mv = { ...m, speed: (tb - ta) / r.sl.Ts }; once = true;
+          }
           else mv = this.moves.run;
         }
         else {
