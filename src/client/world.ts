@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { bunkerGeometry } from './bunkers';
+import { addFieldPaint } from './fieldpaint';
 import { turfTextures, concreteTexture, netTexture } from './textures';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 THREE.BufferGeometry.prototype.computeBoundsTree = computeBoundsTree;
@@ -109,6 +110,9 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   };
   for (const b of BUNKERS) wear(b.x, b.z, Math.max(b.hx ?? 0.5, b.hz ?? 0.5) + 1.3, 0.32);
   for (const sgn of [1, -1]) { wear(0, FIELD.startZ * sgn, 2.2, 0.4); wear(0, FIELD.startZ * sgn * 0.8, 2.5, 0.18); }
+  // old paint speckled all over the turf (baked into this texture: free at run time)
+  const PAINT = ['255,79,163', '255,210,58', '255,138,31', '60,255,150', '56,211,255', '242,242,242'];
+  for (let k = 0; k < 5200; k++) { cx.fillStyle = `rgba(${PAINT[k % PAINT.length]},${0.18 + Math.random() * 0.3})`; const r = Math.random() < 0.9 ? 0.7 : 1.6; cx.beginPath(); cx.arc(Math.random() * 960, Math.random() * 1200, r, 0, 7); cx.fill(); }
   cx.strokeStyle = 'rgba(255,255,255,0.16)'; cx.lineWidth = 2;
   for (let f = 10; f < 120; f += 10) { cx.beginPath(); cx.moveTo(f * 8, 0); cx.lineTo(f * 8, 1200); cx.stroke(); }
   for (let f = 10; f < 150; f += 10) { cx.beginPath(); cx.moveTo(0, f * 8); cx.lineTo(960, f * 8); cx.stroke(); }
@@ -133,6 +137,7 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   const solids: THREE.Mesh[] = [];
   for (const b of BUNKERS) { const m = bunkerMesh(b); scene.add(m); solids.push(m); }
   addStartZones(scene);
+  addFieldPaint(scene, solids);
   addSpeakers(scene);
   const chrono = addRange(scene, solids);
   addPracticeArea(scene);
