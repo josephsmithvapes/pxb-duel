@@ -462,3 +462,23 @@ export const VELOCITY_KEY = 'pxb.velocity.v1';
 export function loadVelocity(): number { try { const v = parseFloat(localStorage.getItem(VELOCITY_KEY) || ''); if (v >= 250 && v <= 350) return v; } catch { /* ignore */ } return 285; }
 /** the setting is what the range chronograph reads from the firing line (~1.5 m out), so the muzzle is a touch faster */
 export function setVelocity(fps: number) { BALL.speed = fps * 0.3048 * Math.exp(BALL.drag * 1.5); try { localStorage.setItem(VELOCITY_KEY, String(fps)); } catch { /* ignore */ } }
+
+/** a moving ball (a->b, radius r) against any capsule p0-p1 (radius cr): fraction along a->b where it first touches, or null */
+export function segmentVsCapsule(a: THREE.Vector3, b: THREE.Vector3, r: number, p0: THREE.Vector3, p1: THREE.Vector3, cr: number): number | null {
+  const d1 = _v1.subVectors(b, a), d2 = _v2.subVectors(p1, p0), w = _v3.subVectors(a, p0);
+  const A = d1.dot(d1), B = d1.dot(d2), C = d2.dot(d2), D = d1.dot(w), E = d2.dot(w), den = A * C - B * B;
+  let s = den > 1e-9 ? (B * E - C * D) / den : 0; s = Math.max(0, Math.min(1, s));
+  let t = C > 1e-9 ? (B * s + E) / C : 0;
+  if (t < 0) { t = 0; s = A > 1e-9 ? Math.max(0, Math.min(1, -D / A)) : 0; } else if (t > 1) { t = 1; s = A > 1e-9 ? Math.max(0, Math.min(1, (B - D) / A)) : 0; }
+  const R = cr + r, dx = w.x + d1.x * s - d2.x * t, dy = w.y + d1.y * s - d2.y * t, dz = w.z + d1.z * s - d2.z * t;
+  if (dx * dx + dy * dy + dz * dz > R * R) return null;
+  // step back to the first touch so paint lands on the near side
+  for (let k = 0; k <= 8; k++) {
+    const q = (s * k) / 8, x = a.x + d1.x * q - p0.x, y = a.y + d1.y * q - p0.y, z = a.z + d1.z * q - p0.z;
+    const u = C > 1e-9 ? Math.max(0, Math.min(1, (x * d2.x + y * d2.y + z * d2.z) / C)) : 0;
+    const ex = x - d2.x * u, ey = y - d2.y * u, ez = z - d2.z * u;
+    if (ex * ex + ey * ey + ez * ez < R * R) return q;
+  }
+  return s;
+}
+const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();

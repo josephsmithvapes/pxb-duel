@@ -15,13 +15,12 @@ import * as THREE from 'three';
 import { loadKit, saveKit, otherTeam, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type TeamId, type DesignId, type PantsDesignId } from './kits';
 import { buildWorld, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
-import { Paint, BALL, MuzzlePuffs, solveLaunch } from './paint';
+import { Paint, BALL, MuzzlePuffs, solveLaunch, segmentVsCapsule } from './paint';
 import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
 import { DIFFICULTY, saveDifficulty, type Difficulty } from './bot';
 import { FIELD } from '../shared/field';
-import { segmentCapsule } from './paint';
 import { BUNKERS } from '../shared/field';
 import { mountSpot, FACE_GAP } from '../shared/cover';
 import { loadCoverCfg, faceDist } from './gunposes';
@@ -122,10 +121,18 @@ let taken = 0;
 paint.targets.push({
   team: 0,
   testSegment(a, b, r) {
+    // your body as it actually is: legs where your feet are, torso tilting from your hips to your head when you
+    // lean or peek (it doesn't all come out with your head), head round your eyes
     const [ex, ey, ez] = eyePosition(player);
-    const legs = segmentCapsule(a, b, r, player.x, player.z, 0.05, Math.min(0.85, ey - 0.6), 0.2);
-    const top = segmentCapsule(a, b, r, ex, ez, Math.min(0.85, ey - 0.6), ey + 0.12, 0.22);
-    return legs === null ? top : top === null ? legs : Math.min(legs, top);
+    const hip = Math.min(0.9, Math.max(0.35, ey - 0.5));
+    const caps: [THREE.Vector3, THREE.Vector3, number][] = [
+      [new THREE.Vector3(player.x, 0.08, player.z), new THREE.Vector3(player.x, hip, player.z), 0.17],
+      [new THREE.Vector3(player.x, hip, player.z), new THREE.Vector3(ex, ey - 0.2, ez), 0.2],
+      [new THREE.Vector3(ex, ey - 0.06, ez), new THREE.Vector3(ex, ey + 0.1, ez), 0.13],
+    ];
+    let best: number | null = null;
+    for (const [p0, p1, cr] of caps) { const t = segmentVsCapsule(a, b, r, p0, p1, cr); if (t !== null && (best === null || t < best)) best = t; }
+    return best;
   },
   onHit(p, _owner, dir, color) {
     // paint on you (shows on your stand-in in the replay), bonus balls included

@@ -1,7 +1,7 @@
 // Practice opponent: tucks behind a bunker and pops out to either side.
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
-import { segmentCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
+import { segmentCapsule, segmentVsCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
 import { splatTextures, dripTexture } from './textures';
 import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
@@ -270,6 +270,25 @@ export class BotBody {
   poseBones: Record<string, THREE.Bone> = {};
   /** hit: front-grip hand up (eased) */
   raise = false; private raiseW = 0;
+  /** hit area thickness per body part (metres, kit included), checked against her real mesh */
+  static HIT_R = { head: 0.1, torso: 0.15, chest: 0.1, arm: 0.06, fore: 0.05, thigh: 0.1, shin: 0.075 };
+  /** her hit areas right now, from her bones (head, torso, arms, legs; sized for the baggy kit). The marker doesn't count. */
+  hitCapsules(): { p0: THREE.Vector3; p1: THREE.Vector3; r: number }[] {
+    const W = (n: string) => this.root.getObjectByName('mixamorig' + n)?.getWorldPosition(new THREE.Vector3());
+    const out: { p0: THREE.Vector3; p1: THREE.Vector3; r: number }[] = [];
+    const cap = (a: string, b: string, r: number) => { const p0 = W(a), p1 = W(b); if (p0 && p1) out.push({ p0, p1, r }); };
+    const R = BotBody.HIT_R;
+    cap('Head', 'HeadTop_End', R.head); cap('Hips', 'Spine2', R.torso); cap('LeftArm', 'RightArm', R.chest);
+    for (const sd of ['Left', 'Right']) { cap(sd + 'Arm', sd + 'ForeArm', R.arm); cap(sd + 'ForeArm', sd + 'Hand', R.fore); cap(sd + 'UpLeg', sd + 'Leg', R.thigh); cap(sd + 'Leg', sd + 'Foot', R.shin); }
+    return out;
+  }
+  /** when set, her trigger hand turns (up to 30°) so the barrel points here */
+  aimAt: THREE.Vector3 | null = null;
+  /** muzzle and barrel direction right now */
+  muzzle(out = new THREE.Vector3()) { return this.gun.localToWorld(out.set(0, 0.1, 0.32)); }
+  barrelDir(out = new THREE.Vector3()) { this.gun.updateMatrixWorld(true); return out.set(0, 0, 1).transformDirection(this.gun.matrixWorld); }
+  /** angle (radians) between where the barrel points and a target */
+  barrelError(target: THREE.Vector3) { const m = this.muzzle(); return this.barrelDir().angleTo(target.clone().sub(m)); }
   /** paint on her from hits: up to 5, each stuck to the body part it hit, stretched the way the ball was going */
   paintMarks: THREE.Mesh[] = [];
   private static splatTex: THREE.Texture[] | null = null; private static dripTex: THREE.Texture | null = null;
@@ -856,6 +875,18 @@ export class BotBody {
       const hp = new THREE.Vector3(), hq = new THREE.Quaternion(); handW.decompose(hp, hq, new THREE.Vector3());
       drive(A, hp, hq, 1);
     }
+    // 1c) aiming: turn the trigger hand (about the grip) so the barrel points at the target, up to 30°
+    if (this.aimAt) {
+      this.gun.updateMatrixWorld(true);
+      const d = new THREE.Vector3(0, 0, 1).transformDirection(this.gun.matrixWorld), m = this.gun.localToWorld(new THREE.Vector3(0, 0.1, 0.32));
+      const t = this.aimAt.clone().sub(m).normalize(), ang = d.angleTo(t);
+      if (ang > 0.002) {
+        const q = new THREE.Quaternion().setFromUnitVectors(d, t); if (ang > 0.52) q.slerp(new THREE.Quaternion(), 1 - 0.52 / ang);
+        const hand = this.hand[A], hp = hand.getWorldPosition(new THREE.Vector3()), hq = hand.getWorldQuaternion(new THREE.Quaternion());
+        const gp = this.gripPts[A].clone().applyMatrix4(this.gun.matrixWorld);
+        drive(A, gp.clone().add(hp.sub(gp).applyQuaternion(q)), q.multiply(hq), 1);
+      }
+    }
     // 2) the other hand onto its spot on the marker (or left to the clip)
     this.raiseW += ((this.raise ? 1 : 0) - this.raiseW) * (dt > 0 ? Math.min(1, dt * 6) : 1);
     if (g.other.on && g.other.w > 0.001 && this.raiseW < 0.99) {
@@ -1037,7 +1068,7 @@ export class PeekBot implements HitTarget {
     for (const b of BUNKERS) { if (b.practice) continue; const d = Math.hypot(b.x - w2.x, b.z - w2.z); if (d < bd && Math.sign(b.x) === side) { bd = d; best = b; } }
     const fin = best ?? this.cover;
     const end = this.legTo(w2, fin, faceZ);
-    this.run = { from: p.clone(), to: w1, t: 0, dur: p.distanceTo(w1) / PeekBot.SPRINT, next: fin, kind: 'flank', path: [{ to: w2, kind: 'flank' }, { to: end.to, kind: end.kind }] };
+    this.run = { from: p.clone(), to: w1, t: 0, dur: p.distanceTo(w1) / 5, next: fin, kind: 'flank', path: [{ to: w2, kind: 'flank' }, { to: end.to, kind: end.kind }] };
     void faceX;
     return true;
   }
@@ -1066,17 +1097,24 @@ export class PeekBot implements HitTarget {
 
   /** seconds since she last fired (for the gunfight tunnel focus) */
   sinceShot = 99;
-  private shoot(v: BotView) {
-    this.sinceShot = 0;
-    if (!this.char) return;
+  /** fires only if she's facing the target and her barrel is on it (no shots over her shoulder) */
+  private shoot(v: BotView): boolean {
+    if (!this.char) return false;
     const D = DIFFICULTY[this.difficulty];
-    const muzzle = this.char.gun.localToWorld(new THREE.Vector3(0, 0.1, 0.32));
-    const dir = solveLaunch(muzzle, v.eye.clone().add(new THREE.Vector3(0, -0.15, 0)));
+    const aim = v.eye.clone().add(new THREE.Vector3(0, -0.15, 0));
+    this.char.aimAt = aim;
+    const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.group.quaternion).setY(0).normalize();
+    const to = aim.clone().sub(this.group.position).setY(0).normalize();
+    if (fwd.angleTo(to) > THREE.MathUtils.degToRad(45) || this.char.barrelError(aim) > THREE.MathUtils.degToRad(8)) return false;
+    this.sinceShot = 0;
+    const muzzle = this.char.muzzle();
+    const dir = solveLaunch(muzzle, aim);
     // spread: a random tilt within the cone
     const sp = THREE.MathUtils.degToRad(D.spread) * Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2;
     const ortho = new THREE.Vector3(0, 1, 0).cross(dir).normalize(), up = dir.clone().cross(ortho).normalize();
     dir.addScaledVector(ortho, Math.cos(a) * Math.tan(sp)).addScaledVector(up, Math.sin(a) * Math.tan(sp)).normalize();
     v.paint.fire(muzzle, dir, this.ballColor, this.team, muzzle);
+    return true;
   }
 
   update(dt: number, faceX: number, faceZ: number, view?: BotView) {
@@ -1125,15 +1163,20 @@ export class PeekBot implements HitTarget {
       if (shootingRun) {
         // crouched run to the side, square to her opponent, shooting as she goes
         this.group.lookAt(faceX, 0, faceZ);
-        if (view) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.55); this.shoot(view); } }
+        if (view) { this.fireT -= dt; if (this.fireT <= 0) this.fireT = this.shoot(view) ? 1 / (D.rof * 0.55) : 0.05; }
       } else this.group.lookAt(r.to.x, 0, r.to.z);
       if (r.kind === 'flank' && view) {
         // flanking: sprinting down the side, snapping shots across at her opponent
-        this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.5); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); }
-      } else if (!shootingRun && D.runGun && view && k > 0.15 && k < 0.85) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.6); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); } }
+        // flanking: down the side square to her opponent (strafing), shooting
+        this.group.lookAt(faceX, 0, faceZ);
+        this.fireT -= dt; if (this.fireT <= 0) this.fireT = this.shoot(view) ? 1 / (D.rof * 0.5) : 0.05;
+      } else if (!shootingRun && D.runGun && view && k > 0.15 && k < 0.85) {
+        // run and gun: only when her opponent is ahead of her (she doesn't turn round to shoot)
+        this.fireT -= dt; if (this.fireT <= 0) this.fireT = this.shoot(view) ? 1 / (D.rof * 0.6) : 0.05;
+      }
       if (k >= 1 && r.path && r.path.length) {
         const nx = r.path.shift()!;
-        this.run = { from: r.to.clone(), to: nx.to, t: 0, dur: Math.max(r.to.distanceTo(nx.to) / PeekBot.SPRINT, nx.kind === 'dive' || nx.kind === 'slide' ? this.moveLen(nx.kind) * 0.8 : 0.05), next: r.next, kind: nx.kind, path: r.path };
+        this.run = { from: r.to.clone(), to: nx.to, t: 0, dur: Math.max(r.to.distanceTo(nx.to) / (nx.kind === 'flank' ? 5 : PeekBot.SPRINT), nx.kind === 'dive' || nx.kind === 'slide' ? this.moveLen(nx.kind) * 0.8 : 0.05), next: r.next, kind: nx.kind, path: r.path };
       } else if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
       else if (k >= 1) { this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6; }
     } else {
@@ -1159,11 +1202,14 @@ export class PeekBot implements HitTarget {
       // out and settled: shoot at you after her reaction time
       if (this.out && view && Math.abs(this.target - this.offset) < 0.03) {
         this.outFor += dt; this.fireT -= dt;
-        if (this.fireT <= 0) { this.fireT = 1 / D.rof; this.shoot(view); }
+        if (this.fireT <= 0) this.fireT = this.shoot(view) ? 1 / D.rof : 0.05;
       }
     }
 
     if (this.char) {
+      const r0 = this.run;
+      const aiming = this.dead <= 0 && !this.frozen && view && ((this.out && !r0) || (r0 && (r0.kind === 'flank' || (r0.kind === 'breakout' && r0.t >= this.moveLen('breakout')))));
+      this.char.aimAt = aiming && view ? view.eye.clone().add(new THREE.Vector3(0, -0.15, 0)) : null;
       if (this.dead <= 0) {
         let mv: { clip: string; speed: number; fade?: number }, once = false;
         if (this.run) {
@@ -1172,6 +1218,11 @@ export class PeekBot implements HitTarget {
           const r = this.run;
           if (r.kind === 'breakout' && r.t < this.moveLen('breakout')) { mv = this.moves.breakout; once = true; }
           else if (r.kind === 'breakout') mv = this.moves[r.side === 'L' ? 'breakRunL' : 'breakRunR'];
+          else if (r.kind === 'flank') {
+            // strafing down the side: which way she's moving, as she faces her opponent
+            const f = new THREE.Vector3(0, 0, 1).applyQuaternion(this.group.quaternion), left = new THREE.Vector3(0, 1, 0).cross(f);
+            mv = this.moves[r.to.clone().sub(r.from).dot(left) >= 0 ? 'breakRunL' : 'breakRunR'];
+          }
           else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
           else if (r.kind === 'slide' && r.dur - r.t <= this.moveLen('slide')) { mv = this.moves.slide; once = true; }
           else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
@@ -1191,9 +1242,12 @@ export class PeekBot implements HitTarget {
       }
       this.lean += ((this.out && this.dead <= 0 && !this.run ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
       this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));
+      this.caps = this.char.hitCapsules();
     }
   }
   private dead = 0;
+  /** her hit areas this frame (from her bones) */
+  private caps: { p0: THREE.Vector3; p1: THREE.Vector3; r: number }[] = [];
   /** eliminated in a round: walking off this way */
   private walkOff: THREE.Vector3 | null = null;
   /** -1..1 upper-body lean toward world +x */
@@ -1201,6 +1255,11 @@ export class PeekBot implements HitTarget {
 
   testSegment(a: THREE.Vector3, b: THREE.Vector3, r: number) {
     if (this.dead > 0 && !this.walkOff) return null; // already down (bonus balls still land while she walks off)
+    if (this.char && this.caps.length) {
+      let best: number | null = null;
+      for (const c of this.caps) { const t = segmentVsCapsule(a, b, r, c.p0, c.p1, c.r); if (t !== null && (best === null || t < best)) best = t; }
+      return best;
+    }
     const p = this.group.position;
     const legs = segmentCapsule(a, b, r, p.x, p.z, 0.05, 0.85, 0.2);
     const top = segmentCapsule(a, b, r, p.x + this.lean * 0.32, p.z, 0.85, 1.75, 0.24);
