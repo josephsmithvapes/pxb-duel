@@ -605,11 +605,19 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       if (c.classList.contains('grp') && tabOf[c.textContent ?? '']) cur = tabOf[c.textContent ?? ''];
       c.dataset.tab = cur;
     }
-    const tabs: [string, string][] = [['moves', 'MOVES'], ['trans', 'TRANSITIONS'], ['sand', 'SANDBOX'], ['pose', 'POSE / GRIP'], ['clips', 'ALL CLIPS'], ['scene', 'SCENE / KIT']];
-    const tabBar = document.getElementById('tabs')!, tabBtns: Record<string, HTMLButtonElement> = {};
-    let showTab = 'moves';
-    const openTab = (t: string) => { showTab = t; for (const c of Array.from(list.children) as HTMLElement[]) c.hidden = c.dataset.tab !== t; for (const [k, b] of Object.entries(tabBtns)) b.classList.toggle('on', k === t); };
-    for (const [k, t] of tabs) tabBtns[k] = el('button', { textContent: t, onclick: () => openTab(k) }, tabBar);
+    const subTabs: [string, string][] = [['moves', 'MOVES'], ['trans', 'TRANSITIONS'], ['pose', 'POSE / GRIP'], ['clips', 'ALL CLIPS'], ['scene', 'SCENE / KIT']];
+    const tabBar = document.getElementById('tabs')!, tabBtns: Record<string, HTMLButtonElement> = {}, mainBtns: Record<string, HTMLButtonElement> = {};
+    const subBar = el('div', { id: 'subtabs', className: 'chips' }, tabBar.parentElement!); tabBar.after(subBar);
+    let showTab = 'easy', lastAdv = 'moves';
+    const openTab = (t: string) => {
+      showTab = t; if (t !== 'easy' && t !== 'sand') lastAdv = t;
+      for (const c of Array.from(list.children) as HTMLElement[]) c.hidden = c.dataset.tab !== t;
+      for (const [k, b] of Object.entries(tabBtns)) b.classList.toggle('on', k === t);
+      const m = t === 'easy' || t === 'sand' ? t : 'adv'; for (const [k, b] of Object.entries(mainBtns)) b.classList.toggle('on', k === m); subBar.hidden = m !== 'adv'; document.getElementById('timeline')!.style.display = m === 'adv' ? '' : 'none';
+    };
+    for (const [k, t, go] of [['easy', 'EASY · POSE', 'easy'], ['sand', 'SANDBOX', 'sand'], ['adv', 'ADVANCED', ''] ] as const) mainBtns[k] = el('button', { textContent: t, onclick: () => openTab(go || lastAdv) }, tabBar);
+    for (const [k, t] of subTabs) tabBtns[k] = el('button', { textContent: t, onclick: () => openTab(k) }, subBar);
+    const tabs = [] as [string, string][]; void tabs;
 
     // ---- MOVES: quick jump chips ----
     const movesTop = el('div', { className: 'chips' }); movesTop.dataset.tab = 'moves'; list.prepend(movesTop);
@@ -772,8 +780,6 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); orbit.update();
     };
     el('button', { textContent: '🧍 ATHLETIC STANCE · FACE FRONT', title: 'resets her to the standing rifle pose, facing you, camera in front (saved poses are turned off so you see the plain stance)', onclick: stance }, tp);
-    const pb = el('button', { textContent: '🧍 STANCE', onclick: stance }, document.getElementById('tabs')!);
-    pb.style.flex = '1 1 100%';
     // ---- STANCE: feet, knees and spine in one go ----
     const stBox = el('div', { className: 'move' }); stBox.dataset.tab = 'pose';
     const gripHead = Array.from(list.children).find((c) => (c as HTMLElement).classList.contains('grp') && c.textContent === 'GRIP SETTINGS');
@@ -911,6 +917,54 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     const ur = el('div', { className: 'row2' }, upBox);
     el('button', { textContent: 'RESET UPPER BODY', className: 'on', title: 'spine, neck, head and shoulders back to the clip pose', onclick: resetUpper }, ur);
     el('button', { textContent: 'RESET EVERYTHING', title: 'every joint edit, legs and hands back to the clip', onclick: () => { body!.resetBone(null); body!.resetLegs(); } }, ur);
+    // ================= EASY: two poses, one save, one watch =================
+    const E = (t: string, props: Record<string, unknown> = {}, parent?: HTMLElement) => { const e = el(t, props, parent); if (!parent) e.dataset.tab = 'easy'; return e; };
+    E('div', { className: 'hint', textContent: 'SET HER TWO POSES. Pick one, pose her, SAVE. The game blends between them for you.' });
+    const stepRow = E('div', { className: 'row2' });
+    type Step = 'tucked' | 'aim';
+    let step: Step = 'tucked';
+    const stepBtn: Record<Step, HTMLButtonElement> = {
+      tucked: el('button', { textContent: '① TUCKED IN BUNKER', onclick: () => goStep('tucked') }, stepRow),
+      aim: el('button', { textContent: '② PEEKING OUT', onclick: () => goStep('aim') }, stepRow),
+    };
+    const stepHint = E('div', { className: 'hint' });
+    const stepClip = (st: Step) => moves[st].clip;
+    function goStep(st: Step) {
+      step = st; testTok++; sb(false); letGo(); body!.raise = false;
+      body!.play(stepClip(st), 0, moves[st].speed); setPaused(true); body!.seek(body!.trimOf(stepClip(st))[0]);
+      showPoses = false; showBtn.textContent = 'SHOW POSES: OFF'; showBtn.classList.remove('on');
+      orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); orbit.update();
+      for (const k of ['tucked', 'aim'] as const) stepBtn[k].classList.toggle('on', k === st);
+      refreshStep();
+    }
+    function refreshStep() {
+      const c = stepClip(step).replace(/~M$/, ''), has = !!body!.poses.clips[c]?.hold;
+      stepHint.textContent = (step === 'tucked' ? 'TUCKED: hunkered behind the bunker, marker in. ' : 'PEEKING: leaned out, aiming. ') + 'Clip: ' + nice(c) + (has ? ' · YOUR POSE IS SAVED' : ' · no pose saved yet (plain clip)') + '\nMove her with the dots (click a dot; click again = move/rotate). Shift-click picks several. The helpers below do whole-body things.';
+      stepHint.style.whiteSpace = 'pre-line';
+    }
+    const saveRow = E('div', { className: 'row2' });
+    el('button', { textContent: 'SAVE THIS POSE', className: 'on', onclick: (e: MouseEvent) => {
+      const c = body!.holdCurrent(BOT_STATES[step].label.replace(/ \(.*/, '') + ' pose'); body!.gripSet.clips[body!.currentClip()] = body!.gripData(); // arms: marker and hands for this clip
+      savePoses(body!.poses); saveGripSet(body!.gripSet); saveEverything(); refreshStep(); flash(e.target as HTMLButtonElement, 'SAVED ' + nice(c).slice(0, 12));
+    } }, saveRow);
+    el('button', { textContent: 'CLEAR THIS POSE', title: 'go back to the plain animation clip', onclick: () => { body!.clearHold(stepClip(step)); body!.resetBone(null); body!.resetLegs(); savePoses(body!.poses); refreshStep(); markSaved(); } }, saveRow);
+    const watch = E('div', { className: 'row2' });
+    el('button', { textContent: '▶ WATCH TUCKED ⇄ PEEKING', className: 'on', title: 'she goes tucked → peeking → tucked using your two poses and the blends from TRANSITIONS', onclick: () => {
+      const tok = ++testTok; sb(false); letGo(); setPaused(false);
+      const run = (a: Step, b: Step) => {
+        if (tok !== testTok) return;
+        body!.raise = false; body!.play(moves[a].clip, 0.2, moves[a].speed);
+        setTimeout(() => { if (tok !== testTok) return; body!.play(moves[b].clip, fadeFor(a, b), moves[b].speed); setTimeout(() => run(b, a), 1700); }, 1500);
+      };
+      run('tucked', 'aim');
+    } }, watch);
+    el('button', { textContent: '■ STOP / EDIT', onclick: () => goStep(step) }, watch);
+    el('button', { textContent: '🧍 ATHLETIC STANCE', title: 'standing rifle pose facing front, a clean start', onclick: stance }, watch);
+    // the whole-body helpers live here too
+    for (const b of [stBox, upBox]) { b.dataset.tab = 'easy'; list.append(b); }
+    // edits mark the pose as unsaved
+    gizmo.addEventListener('objectChange', () => { if (showTab === 'easy') { saveSt.className = 'dirty'; saveSt.textContent = '● UNSAVED POSE — press SAVE THIS POSE'; } });
+    goStep('tucked');
     openTab(showTab);
   }
   body.play(moves.aim.clip, 0, moves.aim.speed);

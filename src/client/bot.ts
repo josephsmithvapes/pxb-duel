@@ -113,7 +113,7 @@ export const BOT_LEVEL_KEY = 'pxb.botlevel.v1';
  * A clip with a start pose begins exactly in it and blends into the clip; one with an end pose blends into it by its end point.
  */
 export type SavedPose = { name: string; bones: Record<string, number[]>; hips?: number[] };
-export type PoseSlots = { start?: string; end?: string; blend?: number };
+export type PoseSlots = { start?: string; end?: string; blend?: number; hold?: string };
 export type PoseBook = { lib: Record<string, SavedPose>; clips: Record<string, PoseSlots> };
 export const BOT_POSES_KEY = 'pxb.botposes.v1';
 export function loadPoses(): PoseBook {
@@ -862,6 +862,41 @@ export class BotBody {
     const sm = (x: number) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
     return [sl.start && this.poses.lib[sl.start] ? 1 - sm((t - a) / bl) : 0, sl.end && this.poses.lib[sl.end] ? sm((t - (b - bl)) / bl) : 0];
   }
+  /** posture for the whole time a clip plays (Easy mode): bones are eased toward it, and eased back to the clip when she moves on */
+  private easeQ = new Map<THREE.Bone, THREE.Quaternion>();
+  private easeHips: THREE.Vector3 | null = null;
+  private applyHold(dt: number) {
+    if (!this.cur) return;
+    const book = this.poses; let any = false; for (const sl of Object.values(book.clips)) if (sl.hold) { any = true; break; }
+    if (!any && !this.easeQ.size) return;
+    const c = this.currentClip(), sl = book.clips[this.base(c)], id = sl?.hold, P0 = id ? book.lib[id] : undefined;
+    const P = P0 ? (this.isMirror(c) ? this.mirroredPose(id!, P0) : P0) : null;
+    const blend = Math.max(0.05, sl?.blend ?? 0.3), a = dt > 0 ? 1 - Math.exp(-dt * (4 / blend)) : 1;
+    let moving = false;
+    for (const b of this.bonesList()) {
+      const tv = P?.bones[b.name], tq = tv ? new THREE.Quaternion().fromArray(tv) : b.quaternion;
+      let e = this.easeQ.get(b);
+      if (!e) { e = tq.clone(); this.easeQ.set(b, e); } else e.slerp(tq, a);
+      if (1 - Math.abs(e.dot(b.quaternion)) > 1e-6) { this.touch(b); b.quaternion.copy(e); moving = true; }
+    }
+    const hips = this.poseBones['Hips'];
+    if (hips) {
+      const tp = P?.hips ? new THREE.Vector3().fromArray(P.hips) : hips.position.clone();
+      if (!this.easeHips) this.easeHips = tp.clone(); else this.easeHips.lerp(tp, a);
+      if (this.easeHips.distanceToSquared(hips.position) > 1e-10) { if (!this.hipsPrev) this.hipsPrev = hips.position.clone(); hips.position.copy(this.easeHips); moving = true; }
+    }
+    if (moving) this.root.updateMatrixWorld(true);
+  }
+  /** Easy mode: store her current posture as the held pose of the clip she is playing (edits made on top are baked in) */
+  holdCurrent(name: string) {
+    const c = this.base(this.currentClip()), id = 'hold#' + c;
+    this.poses.lib[id] = this.capturePose(name);
+    this.poses.clips[c] = { ...(this.poses.clips[c] ?? {}), hold: id };
+    this.g.bones = {}; delete this.g.hips; delete this.g.feet; this.goal = null;
+    this.easeQ.clear(); this.easeHips = null;
+    return c;
+  }
+  clearHold(clip: string) { const sl = this.poses.clips[this.base(clip)]; if (sl) delete sl.hold; delete this.poses.lib['hold#' + this.base(clip)]; this.easeQ.clear(); this.easeHips = null; }
   private mirPoses = new Map<string, { src: SavedPose; out: SavedPose }>();
   /** a saved pose reflected to the other side (for the mirrored clips she plays when peeking to her left) */
   private mirroredPose(id: string, P: SavedPose): SavedPose {
@@ -908,6 +943,7 @@ export class BotBody {
         else { this.cur.time = t0 + ((this.cur.time - t1) % (t1 - t0)); this.mixer.update(0); }
       } else if (this.cur.time < t0) { this.cur.time = t0; this.mixer.update(0); }
     }
+    this.applyHold(dt);
     // where the clip puts the hips and feet, before any offsets
     this.root.updateMatrixWorld(true);
     const hipsB = this.poseBones['Hips'];
