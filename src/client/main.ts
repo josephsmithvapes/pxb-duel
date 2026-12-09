@@ -25,7 +25,7 @@ import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { LITE_KEY } from './armswap';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
-import { DIFFICULTY, saveDifficulty, type Difficulty } from './bot';
+import { DIFFICULTY, ROLES, saveDifficulty, type Difficulty } from './bot';
 import { FIELD } from '../shared/field';
 import { BUNKERS } from '../shared/field';
 import { mountSpot, FACE_GAP } from '../shared/cover';
@@ -211,11 +211,13 @@ paint.targets.push({
 // difficulty: start screen and settings
 const setDiff = (d: Difficulty) => {
   bot.difficulty = d; saveDifficulty(d);
-  $('diffLbl').textContent = DIFFICULTY[d].label;
+  $('diffLbl').textContent = `${DIFFICULTY[d].label} · ${ROLES[bot.role].label}`;
   document.querySelectorAll<HTMLButtonElement>('.diff').forEach((b) => b.classList.toggle('on', b.dataset.d === d));
 };
 document.querySelectorAll<HTMLButtonElement>('.diff').forEach((b) => b.addEventListener('click', () => setDiff(b.dataset.d as Difficulty)));
 queueMicrotask(() => setDiff(bot.difficulty)); // after the HUD helpers below are defined
+// her role changes each round: keep the label current
+setInterval(() => { const t = `${DIFFICULTY[bot.difficulty].label} · ${ROLES[bot.role].label}`; const el = $('diffLbl'); if (el.textContent !== t) el.textContent = t; }, 250);
 // Bot Setup saved something (in another tab): apply it to the bot now
 addEventListener('storage', (e) => { if (e.key && e.key.startsWith('pxb.bot')) bot.reloadSetup(); });
 const sfx = new Sfx();
