@@ -2,6 +2,7 @@ import { setVelocity, loadVelocity } from './paint';
 import { startZoneCentre, START_ZONE } from './world';
 import { VENUE } from '../shared/field';
 import { DepthOfField } from './dof';
+import { Music } from './music';
 import { WRAPS, MODELS, loadBotModel, BOT_MODEL_KEY, type WrapId, type ModelId } from './kits';
 import { Replay } from './replay';
 import { TuckAids, AIDS, saveAids, type AidId } from './tuckaids';
@@ -51,6 +52,7 @@ vm.load('models/viewmodel.glb').catch((e) => console.error('viewmodel', e));
 const input = new Input(canvas);
 const paint = new Paint(world.scene, [...world.solids, world.ground]);
 const dof = new DepthOfField(renderer);
+const music = new Music();
 /** focus effects: how strong, and when they come on (settings) */
 const FOCUS_KEY = 'pxb.focus.v1';
 type FocusSet = { dofAmt: number; dofBand: number; dofWhen: 'out' | 'peek' | 'cover' | 'off'; tunAmt: number; tunWhen: 'fight' | 'peek' | 'always-fight' | 'off'; fightWin: number };
@@ -241,12 +243,12 @@ addEventListener('resize', resize); resize();
 
 document.getElementById('go')!.addEventListener('click', () => {
   document.getElementById('start')!.style.display = 'none';
-  started = true; sfx.unlock();
+  started = true; sfx.unlock(); music.start();
   roam(true);
 });
 /** free roam: range, practice bunkers, walk into your start zone to play */
 function roam(toRange: boolean) {
-  round = 'idle'; roEl.style.display = 'none'; youOut = null;
+  round = 'idle'; roEl.style.display = 'none'; youOut = null; music.duck(false);
   if (toRange) { player = newPlayer(1); player.x = VENUE.range.x - 2.5; player.z = VENUE.range.lineZ + 1.4; }
   bot.resetRound(player.z); bot.frozen = true;
   hopper = HOPPER_CAP; showHopper();
@@ -276,7 +278,7 @@ function startRound() {
   player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
   roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null;
   hopper = HOPPER_CAP; showHopper();
-  round = 'countdown'; countT = 3.0; countEl.style.display = 'flex';
+  round = 'countdown'; countT = 3.0; countEl.style.display = 'flex'; music.duck(true);
   if (!input.touchActive) canvas.requestPointerLock?.();
 }
 function endRound(won: boolean) {
@@ -365,6 +367,28 @@ function buildTunePanel() {
   const showV = () => { vv.textContent = vr.value + ' fps'; vr.style.setProperty('--p', ((+vr.value - 250) / 100 * 100) + '%'); };
   vr.addEventListener('input', () => { setVelocity(+vr.value); showV(); }); showV();
   vl.append(vn, vv, vr); vl.style.marginTop = '14px'; panel.append(vl);
+  // music: the track, how loud, how quiet it gets during a round
+  {
+    const mh = document.createElement('h2'); mh.textContent = 'MUSIC'; mh.style.marginTop = '14px'; panel.append(mh);
+    const mi = document.createElement('div'); mi.className = 'hint';
+    const showName = () => { mi.textContent = music.trackName ? 'Track: ' + music.trackName : 'No track yet: load one from your device (kept in this browser).'; };
+    showName(); setTimeout(showName, 1500); panel.append(mi);
+    const row = document.createElement('div'); row.className = 'row';
+    const onB = document.createElement('button'); const showOn = () => { onB.textContent = music.set.on ? 'MUSIC ON' : 'MUSIC OFF'; onB.className = music.set.on ? 'primary' : ''; };
+    onB.addEventListener('click', () => { music.set.on = !music.set.on; music.save(); showOn(); }); showOn();
+    const fi = document.createElement('input'); fi.type = 'file'; fi.accept = 'audio/*'; fi.style.display = 'none';
+    fi.addEventListener('change', async () => { const f = fi.files?.[0]; if (f) { await music.load(f); showName(); } });
+    const ld = document.createElement('button'); ld.textContent = 'LOAD TRACK…'; ld.addEventListener('click', () => fi.click());
+    row.append(onB, ld, fi); panel.append(row);
+    for (const [label, key, max] of [['MUSIC VOLUME', 'vol', 1], ['IN-ROUND LEVEL', 'duck', 0.5]] as const) {
+      const l = document.createElement('label'); const n = document.createElement('span'); n.textContent = label;
+      const v = document.createElement('span'); v.className = 'val';
+      const r = document.createElement('input'); r.type = 'range'; r.min = '0'; r.max = String(max); r.step = '0.01'; r.value = String(music.set[key]);
+      const show = () => { v.textContent = Math.round(+r.value * 100) + '%'; r.style.setProperty('--p', (+r.value / max) * 100 + '%'); };
+      r.addEventListener('input', () => { music.set[key] = +r.value; music.save(); show(); }); show();
+      l.append(n, v, r); panel.append(l);
+    }
+  }
   // focus effects: strength sliders and when each one comes on
   const fh = document.createElement('h2'); fh.textContent = 'FOCUS'; fh.style.marginTop = '14px'; panel.append(fh);
   const fhint = document.createElement('div'); fhint.className = 'hint'; panel.append(fhint);
@@ -658,7 +682,7 @@ function frame(now: number) {
     if (round === 'over' && replay.readyToPlay) {
       document.body.classList.add('replaying'); document.exitPointerLock?.();
       dof.amount = 0; dof.tunnel = 0;
-      replay.start();
+      replay.start(); music.duck(false);
     }
   }
   vm.update(dt, lastLook.x, lastLook.y, player.speed, player.sprinting, player.lean, player.slide > 0, player.mode === 'cover' ? 1 - player.exposed : 0, !player.canFire, player.mode === 'cover' ? player.peekSide : 0);

@@ -79,13 +79,14 @@ class Spring {
 
 /** Bot setup saved from the clip viewer (same origin, so the game picks it up). */
 export const BOT_MOVES_KEY = 'pxb.botmoves.v1';
-export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'dive' | 'breakout' | 'breakRunL' | 'breakRunR' | 'out' | 'death';
+export type BotState = 'tucked' | 'aim' | 'strafeL' | 'strafeR' | 'run' | 'slide' | 'dive' | 'breakout' | 'breakRunL' | 'breakRunR' | 'out' | 'death';
 export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: number }> = {
   tucked: { label: 'TUCKED', clip: 'idle', speed: 1 },
   aim: { label: 'AIMING (PEEKED OUT)', clip: 'idle_aiming', speed: 1 },
   strafeL: { label: 'STEP OUT LEFT', clip: 'walk_left', speed: 1 },
   strafeR: { label: 'STEP OUT RIGHT', clip: 'walk_right', speed: 1 },
   run: { label: 'RUN TO NEXT BUNKER', clip: 'sprint_forward', speed: 1 },
+  slide: { label: 'SLIDE INTO A CLOSE BUNKER', clip: 'm_hip_slide', speed: 1 },
   dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
   breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1 },
   breakRunL: { label: 'BREAKOUT RUN LEFT (CROUCHED, SHOOTING)', clip: 'walk_crouching_left', speed: 1.6 },
@@ -861,10 +862,10 @@ export class BotBody {
 
 /** How the practice bot plays: how often and how long she peeks, how well she shoots, how hard she pushes up. */
 export type Difficulty = 'easy' | 'medium' | 'hard';
-export const DIFFICULTY: Record<Difficulty, { label: string; tucked: [number, number]; out: [number, number]; reaction: number; rof: number; spread: number; pushEvery: number; pushChance: number; runGun: boolean }> = {
-  easy: { label: 'EASY', tucked: [2.2, 3.8], out: [0.6, 1.0], reaction: 0.55, rof: 2.5, spread: 4.0, pushEvery: 6, pushChance: 0.25, runGun: false },
-  medium: { label: 'MEDIUM', tucked: [1.3, 2.6], out: [0.9, 1.5], reaction: 0.35, rof: 5, spread: 2.2, pushEvery: 4, pushChance: 0.5, runGun: false },
-  hard: { label: 'HARD', tucked: [0.6, 1.5], out: [1.2, 2.0], reaction: 0.18, rof: 9, spread: 1.1, pushEvery: 2, pushChance: 0.8, runGun: true },
+export const DIFFICULTY: Record<Difficulty, { label: string; tucked: [number, number]; out: [number, number]; reaction: number; rof: number; spread: number; pushEvery: number; pushChance: number; runGun: boolean; flank: number }> = {
+  easy: { label: 'EASY', tucked: [2.2, 3.8], out: [0.6, 1.0], reaction: 0.55, rof: 2.5, spread: 4.0, pushEvery: 6, pushChance: 0.25, runGun: false, flank: 0.1 },
+  medium: { label: 'MEDIUM', tucked: [1.3, 2.6], out: [0.9, 1.5], reaction: 0.35, rof: 5, spread: 2.2, pushEvery: 4, pushChance: 0.5, runGun: false, flank: 0.25 },
+  hard: { label: 'HARD', tucked: [0.6, 1.5], out: [1.2, 2.0], reaction: 0.18, rof: 9, spread: 1.1, pushEvery: 2, pushChance: 0.8, runGun: true, flank: 0.35 },
 };
 export const BOT_DIFF_KEY = 'pxb.botdiff.v1';
 export function loadDifficulty(): Difficulty { try { const d = localStorage.getItem(BOT_DIFF_KEY); if (d && d in DIFFICULTY) return d as Difficulty; } catch { /* storage unavailable */ } return 'medium'; }
@@ -888,7 +889,7 @@ export class PeekBot implements HitTarget {
   /** the bunker she's playing and where she tucks behind it */
   private cover!: Bunker; private home!: Bunker; private coverZ = 0; private peekDist = 0.35;
   /** advancing to the next bunker */
-  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'dive' | 'breakout'; side?: 'L' | 'R' } | null = null;
+  private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'slide' | 'dive' | 'breakout' | 'flank'; side?: 'L' | 'R'; path?: { to: THREE.Vector3; kind: 'flank' | 'dive' | 'slide' | 'run' }[] } | null = null;
   /** how long a move's clip lasts at its speed, start to end point */
   private moveLen(k: BotState) { if (!this.char) return 0.8; const m = this.moves[k], [a, b] = this.char.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); }
   /** round start: out in the open on the side of her brick facing you, until GO */
@@ -955,6 +956,8 @@ export class PeekBot implements HitTarget {
   get charRoot() { return this.char?.root ?? null; }
   /** clip playing now (for checks) */
   get clipNow() { return this.char?.currentClip() ?? ''; }
+  /** what she's doing (for checks) */
+  get runKind() { return this.run?.kind ?? (this.out ? 'peek' : 'tucked'); }
   /** which clip plays for each thing she does (set in Bot Setup) */
   moves = loadBotMoves();
   autoMirror = loadAutoMirror();
@@ -965,6 +968,29 @@ export class PeekBot implements HitTarget {
   private time = 0; private flinch = 0;
 
   /** the next bunker toward you, on her side of the field (or the centre) */
+  private static SPRINT = 6.5;
+  /** a sprint from `from` into cover at `nb`: slides in if it's close, dives in if it's far */
+  private legTo(from: THREE.Vector3, nb: Bunker, oppZ: number) {
+    const away = -(Math.sign(oppZ - nb.z) || 1);
+    const to = new THREE.Vector3(nb.x, 0, nb.z + away * (nb.hz + 0.45));
+    const dist = from.distanceTo(to), kind = dist > 6 ? 'dive' as const : 'slide' as const;
+    return { from, to, t: 0, dur: Math.max(dist / PeekBot.SPRINT, this.moveLen(kind) * 0.8), next: nb, kind };
+  }
+  /** flank: leave the bunkers, sprint down the nearer sideline shooting, then dive into a bunker level with her opponent */
+  private startFlank(faceX: number, faceZ: number): boolean {
+    const p = this.group.position, fwd = Math.sign(faceZ - p.z) || 1;
+    const side = Math.sign(p.x || (Math.random() - 0.5)) || 1, lane = side * (FIELD.halfWidth - 2.2);
+    const w1 = new THREE.Vector3(lane, 0, p.z + fwd * 2), w2 = new THREE.Vector3(lane, 0, faceZ - fwd * 6);
+    if ((w2.z - p.z) * fwd < 4) return false; // already up the field
+    // finish in the bunker nearest the end of the run on that side, if there is one
+    let best: Bunker | null = null, bd = 7;
+    for (const b of BUNKERS) { if (b.practice) continue; const d = Math.hypot(b.x - w2.x, b.z - w2.z); if (d < bd && Math.sign(b.x) === side) { bd = d; best = b; } }
+    const fin = best ?? this.cover;
+    const end = this.legTo(w2, fin, faceZ);
+    this.run = { from: p.clone(), to: w1, t: 0, dur: p.distanceTo(w1) / PeekBot.SPRINT, next: fin, kind: 'flank', path: [{ to: w2, kind: 'flank' }, { to: end.to, kind: end.kind }] };
+    void faceX;
+    return true;
+  }
   /** where she breaks to at GO: a bunker on her own half, not the start brick, a few to ~14 m off the line */
   private breakoutBunker(from: THREE.Vector3, oppZ: number): Bunker {
     const fwd = Math.sign(oppZ - from.z) || 1;
@@ -1051,8 +1077,14 @@ export class PeekBot implements HitTarget {
         this.group.lookAt(faceX, 0, faceZ);
         if (view) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.55); this.shoot(view); } }
       } else this.group.lookAt(r.to.x, 0, r.to.z);
-      if (!shootingRun && D.runGun && view && k > 0.15 && k < 0.85) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.6); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); } }
-      if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
+      if (r.kind === 'flank' && view) {
+        // flanking: sprinting down the side, snapping shots across at her opponent
+        this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.5); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); }
+      } else if (!shootingRun && D.runGun && view && k > 0.15 && k < 0.85) { this.fireT -= dt; if (this.fireT <= 0) { this.fireT = 1 / (D.rof * 0.6); this.group.lookAt(faceX, 0, faceZ); this.shoot(view); this.group.lookAt(r.to.x, 0, r.to.z); } }
+      if (k >= 1 && r.path && r.path.length) {
+        const nx = r.path.shift()!;
+        this.run = { from: r.to.clone(), to: nx.to, t: 0, dur: Math.max(r.to.distanceTo(nx.to) / PeekBot.SPRINT, nx.kind === 'dive' || nx.kind === 'slide' ? this.moveLen(nx.kind) * 0.8 : 0.05), next: r.next, kind: nx.kind, path: r.path };
+      } else if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
       else if (k >= 1) { this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6; }
     } else {
       this.timer -= dt;
@@ -1061,14 +1093,11 @@ export class PeekBot implements HitTarget {
           this.target = 0; this.out = false; this.timer = rnd(D.tucked); this.peeks++;
           // after a few peeks, maybe push up to a closer bunker
           if (this.peeks >= D.pushEvery && Math.random() < D.pushChance) {
-            const nb = this.nextBunker(faceZ);
+            const nb = Math.random() < D.flank ? null : this.nextBunker(faceZ);
             if (nb) {
-              const away = -(Math.sign(faceZ - nb.z) || 1);
-              const to = new THREE.Vector3(nb.x, 0, nb.z + away * (nb.hz + 0.45));
-              const from = this.group.position.clone();
-              const dist = from.distanceTo(to), far = dist > 6;
-              this.run = { from, to, t: 0, dur: far ? Math.max(dist / 5.5, this.moveLen('dive')) : dist / 5.5, next: nb, kind: far ? 'dive' : 'run' }; this.peeks = 0;
-            }
+              // speed matters: sprint and slide into a close bunker, dive into a far one
+              this.run = this.legTo(this.group.position.clone(), nb, faceZ); this.peeks = 0;
+            } else if (this.startFlank(faceX, faceZ)) this.peeks = 0;
           }
         } else { this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist; this.out = true; this.timer = rnd(D.out); this.outFor = 0; this.fireT = D.reaction; }
       }
@@ -1094,6 +1123,7 @@ export class PeekBot implements HitTarget {
           if (r.kind === 'breakout' && r.t < this.moveLen('breakout')) { mv = this.moves.breakout; once = true; }
           else if (r.kind === 'breakout') mv = this.moves[r.side === 'L' ? 'breakRunL' : 'breakRunR'];
           else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
+          else if (r.kind === 'slide' && r.dur - r.t <= this.moveLen('slide')) { mv = this.moves.slide; once = true; }
           else if (r.kind === 'dive' && r.dur - r.t <= this.moveLen('dive')) { mv = this.moves.dive; once = true; }
           else mv = this.moves.run;
         }

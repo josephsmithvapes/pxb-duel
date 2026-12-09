@@ -133,6 +133,7 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   const solids: THREE.Mesh[] = [];
   for (const b of BUNKERS) { const m = bunkerMesh(b); scene.add(m); solids.push(m); }
   addStartZones(scene);
+  addSpeakers(scene);
   const chrono = addRange(scene, solids);
   addPracticeArea(scene);
 
@@ -441,4 +442,30 @@ function addPracticeArea(scene: THREE.Scene) {
   const x = VENUE.practiceX;
   floorRect(scene, x, 2, 10, 34, 0x7b2bff, 0.06);
   floorText(scene, 'PRACTICE BUNKERS', x, 19.8, 4.2);
+}
+
+
+/** PA speakers round the hall: stacks on truss towers at the corners and halfway down each side */
+function addSpeakers(scene: THREE.Scene) {
+  const cab = new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.6, metalness: 0.2 });
+  const grille = new THREE.MeshStandardMaterial({ color: 0x0a0a0b, roughness: 0.9 });
+  const cone = new THREE.MeshStandardMaterial({ color: 0x26262a, roughness: 0.4, metalness: 0.3 });
+  const truss = new THREE.MeshStandardMaterial({ color: 0x8c8f95, roughness: 0.4, metalness: 0.8 });
+  const X = VENUE.netX + 2.2, Z = VENUE.netZ + 1.2;
+  for (const [x, z] of [[X, Z], [-X, Z], [X, -Z], [-X, -Z], [X, 0], [-X, 0]]) {
+    const g = new THREE.Group(); g.position.set(x, 0, z); g.lookAt(0, 0, z === 0 ? 0 : z * 0.3);
+    // truss tower
+    for (const [dx, dz] of [[-0.18, -0.18], [0.18, -0.18], [-0.18, 0.18], [0.18, 0.18]]) { const p = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 4.2, 6), truss); p.position.set(dx, 2.1, dz); g.add(p); }
+    for (let y = 0.4; y < 4.2; y += 0.5) { const r = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.02, 0.4), truss); r.position.y = y; g.add(r); }
+    // two cabinets, a sub at the bottom
+    const stack = (y: number, h: number, nCones: number, rr: number) => {
+      const c = new THREE.Mesh(new THREE.BoxGeometry(0.62, h, 0.5), cab); c.position.set(0, y, 0.3); c.castShadow = true; g.add(c);
+      const f = new THREE.Mesh(new THREE.BoxGeometry(0.56, h - 0.06, 0.01), grille); f.position.set(0, y, 0.556); g.add(f);
+      for (let i = 0; i < nCones; i++) { const k = new THREE.Mesh(new THREE.CylinderGeometry(rr, rr * 0.6, 0.04, 20), cone); k.rotation.x = Math.PI / 2; k.position.set(0, y + (nCones > 1 ? (i - (nCones - 1) / 2) * rr * 2.2 : 0), 0.57); g.add(k); }
+    };
+    stack(4.55, 0.7, 2, 0.13); stack(3.85, 0.62, 1, 0.21);
+    const sub = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.7, 0.7), cab); sub.position.set(0, 0.35, 0.3); g.add(sub);
+    const sc = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.16, 0.04, 24), cone); sc.rotation.x = Math.PI / 2; sc.position.set(0, 0.35, 0.66); g.add(sc);
+    scene.add(g);
+  }
 }
