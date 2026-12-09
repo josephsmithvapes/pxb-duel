@@ -1229,6 +1229,14 @@ export const DIFFICULTY: Record<Difficulty, { label: string; tucked: [number, nu
   medium: { label: 'MEDIUM', tucked: [1.3, 2.6], out: [0.9, 1.5], reaction: 0.35, rof: 5, spread: 2.2, pushEvery: 4, pushChance: 0.5, runGun: false, flank: 0.25, suppress: 0 },
   hard: { label: 'HARD', tucked: [0.6, 1.5], out: [1.2, 2.0], reaction: 0.18, rof: 9, spread: 1.1, pushEvery: 2, pushChance: 0.8, runGun: true, flank: 0.35, suppress: 0.45 },
 };
+/** Which player she plays like this round (random each round): the three jobs on a speedball team, squeezed into a 1v1 */
+export type Role = 'front' | 'mid' | 'back';
+export const ROLES: Record<Role, { label: string; blurb: string }> = {
+  front: { label: 'FRONT', blurb: 'wide bunkers, low profile, quick snap shots, pushes and wraps often' },
+  mid: { label: 'MID', blurb: 'centre bunkers, angles, baits and covers, connects the pushes' },
+  back: { label: 'BACK', blurb: 'holds the back, long ropes of paint, slow start, closes late' },
+};
+export const ROLE_LIST = Object.keys(ROLES) as Role[];
 export const BOT_DIFF_KEY = 'pxb.botdiff.v1';
 export function loadDifficulty(): Difficulty { try { const d = localStorage.getItem(BOT_DIFF_KEY); if (d && d in DIFFICULTY) return d as Difficulty; } catch { /* storage unavailable */ } return 'medium'; }
 export function saveDifficulty(d: Difficulty) { try { localStorage.setItem(BOT_DIFF_KEY, d); } catch { /* ignore */ } }
@@ -1264,7 +1272,7 @@ export class PeekBot implements HitTarget {
   /** new round: alive, tucked behind her starting bunker */
   resetRound(oppZ: number) {
     this.walkOff = null; if (this.char) { this.char.raise = false; this.char.clearPaint(); }
-    this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
+    this.newRole(); this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
     const toward = Math.sign(oppZ - this.home.z) || 1;
     this.takeCover(this.home, -toward);
     this.startPos = new THREE.Vector3(this.home.x, 0, this.home.z + toward * (this.home.hz + 0.55));
@@ -1337,7 +1345,8 @@ export class PeekBot implements HitTarget {
   headPeek = false;
   private legs = { L: 0, R: 0, drop: 0 };
   private pickStance(b: Bunker): PeekStance {
-    const o = stanceOptions(b.h); let r = Math.random() * o.reduce((a, x) => a + x[1], 0);
+    const k: Record<PeekStance, number> = this.role === 'front' ? { stand: 0.6, crouch: 1.8, prone: 1.8, tiptoe: 0.8 } : this.role === 'back' ? { stand: 1.4, crouch: 0.7, prone: 0.6, tiptoe: 1.3 } : { stand: 1, crouch: 1, prone: 1, tiptoe: 1 };
+    const o = stanceOptions(b.h).map(([st, w]) => [st, w * k[st]] as [PeekStance, number]); let r = Math.random() * o.reduce((a, x) => a + x[1], 0);
     for (const [st, w] of o) { r -= w; if (r <= 0) return st; }
     return o[0][0];
   }
@@ -1440,9 +1449,10 @@ export class PeekBot implements HitTarget {
     const fwd = Math.sign(oppZ - from.z) || 1;
     const opts = BUNKERS.filter((b) => !b.practice && b !== this.home && b.z * fwd < -1 && (b.z - from.z) * fwd > -1.5)
       .map((b) => ({ b, d: Math.hypot(b.x - from.x, b.z - from.z) })).filter((o) => o.d > 3 && o.d < 14);
-    if (!opts.length) return this.home;
-    // closer bunkers a bit more likely, but mix it up
-    const w = opts.map((o) => 1 / (1 + o.d * 0.15)), tot = w.reduce((a, b) => a + b, 0);
+    if (!opts.length || (this.role === 'back' && Math.random() < 0.4)) return this.home; // back players mostly hold the back
+    // closer bunkers a bit more likely, but mix it up; front players want the wide, forward ones, mid the centre, back the rear
+    const back = (b: Bunker) => -b.z * fwd, role = this.role;
+    const w = opts.map((o) => (1 / (1 + o.d * 0.15)) * (role === 'front' ? Math.pow(0.3 + Math.abs(o.b.x) / 4, 1.5) / (1 + 0.08 * back(o.b)) : role === 'mid' ? 1 / (0.4 + Math.abs(o.b.x) / 3) : 0.3 + back(o.b) / 6)), tot = w.reduce((a, b) => a + b, 0);
     let r = Math.random() * tot; for (let i = 0; i < opts.length; i++) { r -= w[i]; if (r <= 0) return opts[i].b; }
     return opts[0].b;
   }
@@ -1452,14 +1462,26 @@ export class PeekBot implements HitTarget {
     for (const b of BUNKERS) {
       const dz = (b.z - this.cover.z) * fwd;
       if (b.practice || dz < 1.5 || dz > 11 || b.z * fwd > 1.0) continue;
-      const d = Math.hypot(b.x - this.cover.x, dz);
+      const d = Math.hypot(b.x - this.cover.x, dz) + (this.role === 'front' ? -0.15 * Math.abs(b.x) : this.role === 'mid' ? 0.2 * Math.abs(b.x) : 0);
       if (d < bd) { bd = d; best = b; }
     }
     return best;
   }
 
+  /** her job this round, and seconds since GO (back players start slow and close late) */
+  role: Role = ROLE_LIST[Math.floor(Math.random() * 3)]; private roundT = 0;
+  newRole() { this.role = ROLE_LIST[Math.floor(Math.random() * 3)]; this.roundT = 0; }
+  /** the difficulty's numbers bent by her role */
+  private eff() {
+    const b = DIFFICULTY[this.difficulty], sc = (r: [number, number], lo: number, hi = lo): [number, number] => [r[0] * lo, r[1] * hi];
+    const push = (n: number) => Math.max(1, Math.round(n));
+    if (this.role === 'front') return { ...b, tucked: sc(b.tucked, 0.6, 1.5), out: sc(b.out, 0.5, 0.55), reaction: b.reaction * 0.6, pushEvery: push(b.pushEvery * 0.6), pushChance: Math.min(1, b.pushChance + 0.15), flank: Math.min(0.6, b.flank * 1.5 + 0.1), suppress: b.suppress * 0.3 };
+    if (this.role === 'mid') return { ...b, flank: b.flank * 0.6, suppress: Math.min(1, b.suppress * 1.4) };
+    if (this.roundT < 30) return { ...b, tucked: sc(b.tucked, 0.9), out: sc(b.out, 1.7), rof: b.rof * 1.15, spread: b.spread * 0.85, pushEvery: push(b.pushEvery * 3), pushChance: b.pushChance * 0.35, flank: b.flank * 0.3 };
+    return { ...b, out: sc(b.out, 0.9), rof: b.rof * 1.1, pushEvery: 2, pushChance: Math.min(1, b.pushChance + 0.15), flank: b.flank * 0.5, suppress: Math.min(1, b.suppress * 1.2) };
+  }
   /** hard only: shoot-and-move. She steps out and hoses your bunker (`sup`), then sprints to the next one still firing at it (`supRun`), to keep you pinned */
-  private sup: { t: number; nb: Bunker; side: number } | null = null; private supRun = false; private supAim: THREE.Vector3 | null = null;
+  private sup: { t: number; nb: Bunker | null; side: number } | null = null; private supRun = false; private supAim: THREE.Vector3 | null = null;
   get suppressing() { return !!(this.sup || this.supRun); }
   /** a point on the face of the bunker you're behind (the side toward her), swept across it so the paint walks along it */
   private suppressAim(v: BotView): THREE.Vector3 {
@@ -1480,7 +1502,7 @@ export class PeekBot implements HitTarget {
   /** fires only if she's facing the target and her barrel is on it (no shots over her shoulder) */
   private shoot(v: BotView, at?: THREE.Vector3 | null): boolean {
     if (!this.char) return false;
-    const D = DIFFICULTY[this.difficulty];
+    const D = this.eff();
     const aim = at ? at.clone() : v.eye.clone().add(new THREE.Vector3(0, -0.15, 0));
     this.char.aimAt = aim;
     const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(this.group.quaternion).setY(0).normalize();
@@ -1498,7 +1520,8 @@ export class PeekBot implements HitTarget {
   }
 
   update(dt: number, faceX: number, faceZ: number, view?: BotView) {
-    const D = DIFFICULTY[this.difficulty];
+    const D = this.eff();
+    if (!this.frozen && !this.startPos && this.dead <= 0) this.roundT += dt;
     this.flash = Math.max(0, this.flash - dt * 3);
     this.sinceShot += dt;
     this.time += dt; this.flinch = Math.max(0, this.flinch - dt * 4);
@@ -1525,7 +1548,7 @@ export class PeekBot implements HitTarget {
       } else if (this.dead <= 0 && this.roundMode) { this.dead = 1e-3; }
       else if (this.dead <= 0) {
         // back in at her starting bunker, in the next design
-        this.run = null; this.peeks = 0; this.takeCover(this.home, -(Math.sign(faceZ - this.home.z) || 1)); this.timer = 1;
+        this.newRole(); this.run = null; this.peeks = 0; this.takeCover(this.home, -(Math.sign(faceZ - this.home.z) || 1)); this.timer = 1;
         const ds = Object.keys(DESIGNS) as DesignId[], ps = Object.keys(PANTS_DESIGNS) as PantsDesignId[];
         this.setKit({ ...this.kit, design: ds[(ds.indexOf(this.kit.design) + 1) % ds.length], pants: ps[(ps.indexOf(this.kit.pants) + 1) % ps.length] });
       }
@@ -1586,7 +1609,11 @@ export class PeekBot implements HitTarget {
       if (this.sup) {
         const sp = this.sup; sp.t -= dt;
         this.target = sp.side * this.peekDist; this.out = true; this.headPeek = false; this.timer = 1;
-        if (sp.t <= 0) { this.sup = null; this.run = this.legTo(this.group.position.clone(), sp.nb, faceZ); this.supRun = true; this.fireT = 0; }
+        if (sp.t <= 0) {
+          this.sup = null;
+          if (sp.nb) { this.run = this.legTo(this.group.position.clone(), sp.nb, faceZ); this.supRun = true; this.fireT = 0; }
+          else { this.target = 0; this.out = false; this.timer = rnd(D.tucked); this.peeks++; this.stance = this.pickStance(this.cover); }
+        }
       } else this.timer -= dt;
       if (!this.sup && this.timer <= 0) {
         if (this.out) {
@@ -1604,9 +1631,13 @@ export class PeekBot implements HitTarget {
           }
         } else {
           // sometimes just the head: stays inside the bunker's footprint, leans out, doesn't shoot (scouting / baiting a shot)
-          this.headPeek = Math.random() < (this.difficulty === 'hard' ? 0.22 : 0.1);
+          // back players hold a lane with a long rope of paint at his bunker (hard)
+          if (this.role === 'back' && view && Math.random() < D.suppress * 0.6) this.sup = { t: 1.8 + Math.random() * 1.2, nb: null, side: Math.random() < 0.5 ? -1 : 1 };
+          else {
+          this.headPeek = Math.random() < (this.difficulty === 'hard' ? 0.22 : 0.1) * (this.role === 'front' ? 0.6 : this.role === 'mid' ? 1.6 : 0.8);
           this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist * (this.headPeek ? 0.45 : 1); this.out = true;
           this.timer = this.headPeek ? 0.5 + Math.random() * 0.5 : rnd(D.out); this.outFor = 0; this.fireT = D.reaction;
+          }
         }
       }
       const rate = this.out ? 1 / 0.15 : 1 / 0.1;
