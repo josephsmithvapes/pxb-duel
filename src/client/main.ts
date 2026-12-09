@@ -672,8 +672,10 @@ let leanIn = 0;
 const STEP = 1 / 60;
 let acc = 0, last = performance.now(), fpsT = 0, frames = 0;
 let lastLook = { x: 0, y: 0 };
+let dbgFrames = 0;
 function frame(now: number) {
   requestAnimationFrame(frame);
+  dbgFrames++;
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (duel) { duelFrame(dt); return; }
   if (menuStage) { menuFrame(dt); return; }
@@ -1093,7 +1095,7 @@ function goggleSpray(color?: THREE.Color) {
   setInterval(() => {
     if (!dbg && !errs.length) return;
     const d = input.dbg;
-    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} cancels ${d.cancels} stickHeldFrames ${d.stickFrames} readMax ${d.readMax.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nBUILD b5 | gl lost ${renderer.getContext().isContextLost()} tex ${renderer.info.memory.textures} geo ${renderer.info.memory.geometries} progs ${renderer.info.programs?.length ?? '?'} lite ${(() => { try { return localStorage.getItem(LITE_KEY) ? 'on' : 'off'; } catch { return '?'; } })()}\nBUILD b5 | game sees move max ${maxMv.toFixed(2)} (last ${lastMv}) | fireFrames ${fireSeen} blocked: canFire ${blockCan} cooldown ${blockCool} hopper ${blockHop}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
+    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\nclaimed stick ${d.stick} look ${d.look} fire ${d.fire} stale ${d.stale} maxStick ${d.maxStick.toFixed(2)} cancels ${d.cancels} stickHeldFrames ${d.stickFrames} readMax ${d.readMax.toFixed(2)} lookPx ${Math.round(d.maxLook)}\nBUILD b8 | frames ${dbgFrames} round ${round} mode ${player.mode} canFire ${player.canFire} vis ${document.visibilityState} inner ${innerWidth}x${innerHeight} dpr ${devicePixelRatio} vv ${(window.visualViewport?.scale ?? 1).toFixed(2)}\nBUILD b8 | gl lost ${renderer.getContext().isContextLost()} tex ${renderer.info.memory.textures} geo ${renderer.info.memory.geometries} progs ${renderer.info.programs?.length ?? '?'} lite ${(() => { try { return localStorage.getItem(LITE_KEY) ? 'on' : 'off'; } catch { return '?'; } })()}\nBUILD b8 | game sees move max ${maxMv.toFixed(2)} (last ${lastMv}) | fireFrames ${fireSeen} blocked: canFire ${blockCan} cooldown ${blockCool} hopper ${blockHop}\nSHOTS ${shotsFired} WALKED ${walked.toFixed(1)}m\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
   }, 250);
 }
 (window as unknown as { __pxbBoot?: number }).__pxbBoot = 1;
