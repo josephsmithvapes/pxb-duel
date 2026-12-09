@@ -862,7 +862,54 @@ if (duel) {
   reset();
   const camPos = new THREE.Vector3(18, 10, 0), camLook = new THREE.Vector3();
   let orbitA = 0, lastShot = -1, cut = true;
-  duelFrame = (dt: number) => {
+  // ---- observer tools: free camera, photo, record, slow-mo, hide the UI ----
+  type CamMode = 'free' | 'cuts' | 'red' | 'blue';
+  let camMode: CamMode = duelParams.has('observe') ? 'free' : 'cuts', speedMul = 1, scaleIdx = 0, frozen = false, hideUi = false, photoReq = false, fov = camera.fov;
+  const SCALES = [1, 0.5, 0.25, 0.1];
+  const fp = { pos: new THREE.Vector3(12, 5, -8), yaw: 0, pitch: -0.2 }; // yaw: 0 looks down +z
+  fp.yaw = Math.atan2(-fp.pos.x, -fp.pos.z);
+  const ok = new Set<string>();
+  const help = document.createElement('div'); help.id = 'obsHelp';
+  help.style.cssText = 'position:fixed;left:12px;bottom:12px;z-index:7;font:600 12px/1.5 var(--font,system-ui);letter-spacing:.08em;color:#fff;background:#000a;padding:8px 10px;white-space:pre;pointer-events:none';
+  const rec = document.createElement('div'); rec.style.cssText = 'position:fixed;right:14px;top:14px;z-index:8;font:800 14px var(--font,system-ui);letter-spacing:.12em;color:#ff4655;display:none'; rec.textContent = '● REC';
+  const toast = document.createElement('div'); toast.style.cssText = 'position:fixed;left:50%;bottom:18%;transform:translateX(-50%);z-index:8;font:700 16px var(--font,system-ui);letter-spacing:.1em;color:#fff;background:#000b;padding:6px 14px;opacity:0;transition:opacity .3s;pointer-events:none';
+  document.body.append(help, rec, toast);
+  const say2 = (t: string) => { toast.textContent = t; toast.style.opacity = '1'; setTimeout(() => (toast.style.opacity = '0'), 1500); };
+  const showHelp = () => { help.textContent = 'OBSERVER · click view to look around\nWASD fly · E / Q up / down · SHIFT fast · WHEEL speed\nC camera: ' + camMode.toUpperCase() + ' (free / auto cuts / follow red / follow blue)\nP photo · V record · T slow-mo ' + SCALES[scaleIdx] + '× · F freeze' + (frozen ? ' (ON)' : '') + '\nZ / X zoom (fov ' + Math.round(fov) + ') · H hide UI · ESC leave'; };
+  showHelp();
+  let mr: MediaRecorder | null = null; const chunks: Blob[] = [];
+  const save = (blob: Blob, name: string) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
+  const stamp2 = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  addEventListener('keydown', (e) => {
+    if (e.repeat) return; const k = e.key.toLowerCase(); ok.add(k === ' ' ? 'space' : k);
+    if (k === 'c') { const m: CamMode[] = ['free', 'cuts', 'red', 'blue']; camMode = m[(m.indexOf(camMode) + 1) % 4]; cut = true; if (camMode === 'free') { fp.pos.copy(camera.position); const d = new THREE.Vector3(); camera.getWorldDirection(d); fp.yaw = Math.atan2(d.x, d.z); fp.pitch = Math.asin(d.y); } say2('CAMERA: ' + camMode.toUpperCase()); }
+    else if (k === 't') { scaleIdx = (scaleIdx + 1) % SCALES.length; say2('SPEED ' + SCALES[scaleIdx] + '×'); }
+    else if (k === 'f') { frozen = !frozen; say2(frozen ? 'FROZEN' : 'RUNNING'); }
+    else if (k === 'h') { hideUi = !hideUi; for (const n of [help, document.getElementById('duelBar')!, msg]) n.style.visibility = hideUi ? 'hidden' : 'visible'; }
+    else if (k === 'p') photoReq = true;
+    else if (k === 'z') fov = Math.max(10, fov - 5); else if (k === 'x') fov = Math.min(100, fov + 5);
+    else if (k === 'v') {
+      if (mr) { mr.stop(); mr = null; rec.style.display = 'none'; }
+      else {
+        const st2 = canvas.captureStream(60), mime = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
+        mr = new MediaRecorder(st2, mime ? { mimeType: mime, videoBitsPerSecond: 16_000_000 } : undefined); chunks.length = 0;
+        const r = mr; r.ondataavailable = (ev) => { if (ev.data.size) chunks.push(ev.data); };
+        r.onstop = () => save(new Blob(chunks, { type: r.mimeType || 'video/webm' }), 'pxb-observer-' + stamp2() + (r.mimeType.includes('mp4') ? '.mp4' : '.webm'));
+        r.start(250); rec.style.display = 'block';
+      }
+    }
+    else if (k === 'escape' && document.pointerLockElement !== canvas) location.href = location.pathname;
+    showHelp();
+  });
+  addEventListener('keyup', (e) => ok.delete(e.key.toLowerCase() === ' ' ? 'space' : e.key.toLowerCase()));
+  addEventListener('mousemove', (e) => {
+    const drag = (e.buttons & 1) && document.pointerLockElement !== canvas;
+    if (document.pointerLockElement !== canvas && !drag) return;
+    fp.yaw -= e.movementX * 0.0022; fp.pitch = Math.max(-1.5, Math.min(1.5, fp.pitch - e.movementY * 0.0022));
+  });
+  addEventListener('wheel', (e) => { speedMul = Math.max(0.1, Math.min(8, speedMul * (e.deltaY < 0 ? 1.15 : 1 / 1.15))); say2('FLY SPEED ' + speedMul.toFixed(1) + '×'); });
+  duelFrame = (dt0: number) => {
+    const dt = frozen ? 0 : dt0 * SCALES[scaleIdx];
     t -= dt;
     if (phase === 'count') {
       msg.textContent = t > 0 ? String(Math.ceil(t)) : 'GO';
@@ -885,7 +932,20 @@ if (duel) {
     paint.update(dt); world.tick(dt); puffs.update(dt);
     // camera: a slow orbit high over the field watching both; after a hit, in close on the one who's out
     let wantPos: THREE.Vector3, wantLook: THREE.Vector3;
-    if (phase === 'over' && loser) {
+    if (camMode === 'free') {
+      const sp = (ok.has('shift') ? 9 : 3.2) * speedMul * dt0;
+      const fwd = new THREE.Vector3(Math.sin(fp.yaw) * Math.cos(fp.pitch), Math.sin(fp.pitch), Math.cos(fp.yaw) * Math.cos(fp.pitch)), right = new THREE.Vector3(fwd.z, 0, -fwd.x).normalize().multiplyScalar(-1);
+      right.set(-Math.cos(fp.yaw), 0, Math.sin(fp.yaw)).multiplyScalar(-1);
+      if (ok.has('w')) fp.pos.addScaledVector(fwd, sp); if (ok.has('s')) fp.pos.addScaledVector(fwd, -sp);
+      if (ok.has('d')) fp.pos.addScaledVector(right, sp); if (ok.has('a')) fp.pos.addScaledVector(right, -sp);
+      if (ok.has('e') || ok.has('space')) fp.pos.y += sp; if (ok.has('q')) fp.pos.y -= sp;
+      fp.pos.y = Math.max(0.15, fp.pos.y);
+      wantPos = fp.pos.clone(); wantLook = fp.pos.clone().add(fwd);
+      camPos.copy(wantPos); camLook.copy(wantLook);
+    } else if (camMode === 'red' || camMode === 'blue') {
+      const me = camMode === 'red' ? pa : pb, them = camMode === 'red' ? pb : pa, to = them.clone().sub(me).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x);
+      wantPos = me.clone().addScaledVector(to, -2.6).addScaledVector(side, 0.9).setY(2.0); wantLook = me.clone().addScaledVector(to, 9).setY(1.0);
+    } else if (phase === 'over' && loser) {
       const L = loser.group.position, W = winner!.group.position, away = L.clone().sub(W).setY(0).normalize();
       wantLook = L.clone().setY(1.1);
       wantPos = L.clone().addScaledVector(away, -3.2).add(new THREE.Vector3(1.4, 1.6, 0));
@@ -905,11 +965,13 @@ if (duel) {
         wantLook = me.clone().addScaledVector(to, 9).setY(1.0);
       }
     }
-    const k = cut ? 1 : Math.min(1, dt * (phase === 'over' ? 2.2 : 3));
+    const k = cut ? 1 : Math.min(1, dt0 * (phase === 'over' ? 2.2 : 3));
     cut = false;
-    camPos.lerp(wantPos, k); camLook.lerp(wantLook, k);
+    if (camMode !== 'free') { camPos.lerp(wantPos, k); camLook.lerp(wantLook, k); }
+    if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
     camera.position.copy(camPos); camera.up.set(0, 1, 0); camera.lookAt(camLook); camera.updateMatrixWorld();
     renderer.clear(); renderer.render(world.scene, camera);
+    if (photoReq) { photoReq = false; canvas.toBlob((b) => { if (b) save(b, 'pxb-photo-' + stamp2() + '.png'); }, 'image/png'); say2('PHOTO SAVED'); }
   };
 }
 
@@ -968,6 +1030,7 @@ function closeMenuStage() {
   };
   $('mnuGear').addEventListener('click', () => openPanel('MODEL'));
   $('mnuSet').addEventListener('click', () => openPanel());
+  $('mnuObs').addEventListener('click', () => { location.href = location.pathname + '?botduel&diff=hard&observe'; });
   $('mnuExit').addEventListener('click', () => { window.close(); setTimeout(() => say('CLOSE THE TAB / APP TO EXIT'), 150); });
   $('mnuHow').addEventListener('click', () => $('howTo').classList.add('on'));
   $('howClose').addEventListener('click', () => $('howTo').classList.remove('on'));
@@ -984,6 +1047,7 @@ function closeMenuStage() {
     else if (e.key === 'Enter') { (items[at] ?? items[0]).click(); e.preventDefault(); }
     else if (e.key === 'g' || e.key === 'G') items[1].click();
     else if (e.key === 's' || e.key === 'S') items[2].click();
+    else if (e.key === 'o' || e.key === 'O') $('mnuObs').click();
   });
 }
 

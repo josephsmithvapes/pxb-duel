@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { applyKit, loadKit, MODELS, loadBotModel, BOT_MODEL_KEY, WRAPS, type WrapId, type ModelId, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker } from '../shared/field';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -368,7 +368,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   const savePose = (which: 'start' | 'end') => (e: MouseEvent) => {
     const c = body!.currentClip(), id = c + '#' + which;
     book.lib[id] = body!.capturePose(nice(c) + (which === 'start' ? ' · START' : ' · END'));
-    slotsOf(c)[which] = id; savePoses(book); fillPoseSels(); flash(e.target as HTMLButtonElement, 'SAVED');
+    slotsOf(c)[which] = id; savePoses(book); fillPoseSels(); flash(e.target as HTMLButtonElement, 'SAVED'); letGo(); showPoses = true; showBtn.textContent = 'SHOW POSES: ON'; showBtn.classList.add('on'); markSaved();
   };
   el('button', { textContent: '⬤ SAVE AS START POSE', className: 'on', title: 'her pose on screen now (your edits included) becomes where this clip starts', onclick: savePose('start') }, tlPoses);
   const startSel = poseSel('start');
@@ -517,7 +517,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(); let downAt: [number, number] | null = null;
   renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
   renderer.domElement.addEventListener('pointerup', (e) => {
-    if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5 || gizmo.dragging) { downAt = null; return; }
+    if ((window as unknown as { __sbOn?: boolean }).__sbOn || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 5 || gizmo.dragging) { downAt = null; return; }
     downAt = null;
     const r = renderer.domElement.getBoundingClientRect(); ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     ray.setFromCamera(ndc, camera);
@@ -535,7 +535,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     prevAfter();
     dots.forEach((d, i) => {
       const j = joints[i], o = j.obj();
-      d.visible = !!o; if (!o) return;
+      d.visible = !!o && !(window as unknown as { __sbOn?: boolean }).__sbOn; if (!o) return;
       if (j.key === 'pack') body!.packRestWorld(d.position, new THREE.Quaternion()); else o.getWorldPosition(d.position);
       if (j.key === 'gun') d.position.add(new THREE.Vector3(0, 0.07, 0).applyQuaternion(o.getWorldQuaternion(new THREE.Quaternion())));
       const on = sel.key === j.key; d.scale.setScalar(on ? 1.6 : 1); (d.material as THREE.MeshBasicMaterial).color.set(on ? 0xffffff : j.col);
@@ -581,13 +581,190 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     for (const [c, b] of clipBtns) b.textContent = (body!.hasOwnGrip(c) ? '● ' : '') + (c.endsWith('~M') ? '⇋' : nice(c));
     for (const [c, b] of handBtns) { const two = body!.gripFor(c).other.on; b.textContent = two ? '2H' : '1H'; b.classList.toggle('on', two); }
   }, 400);
-  body.play(moves.aim.clip, 0, moves.aim.speed);
 
-  (window as unknown as { __trav: (d: number) => void }).__trav = stepTravel;
+  // ================= WORKSPACE: tabs, saved / unsaved, transitions, free-walk sandbox =================
+  const saveSt = document.getElementById('saveSt')!;
+  const stamp = () => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  function markDirty() { saveSt.className = 'dirty'; saveSt.textContent = '● UNSAVED CHANGES (moves / transitions)'; }
+  function markSaved() { saveSt.className = 'ok'; saveSt.textContent = '✓ SAVED ' + stamp() + ' · game picks it up on refresh'; }
+  const trans = loadTrans();
+  const saveEverything = () => {
+    try { localStorage.setItem(BOT_MOVES_KEY, JSON.stringify(moves)); } catch { /* ignore */ }
+    saveTrans(trans); saveTrims(body!.trims); savePoses(body!.poses); saveGripSet(body!.gripSet); markSaved();
+  };
+  const fadeFor = (from: string, to: BotState) => trans[from + '>' + to]?.fade ?? moves[to].fade ?? 0.12;
+
+  function setupWorkspace() {
+    // ---- group the long panel into tabs by its headings ----
+    const tabOf: Record<string, string> = { 'BOT MOVES': 'moves', 'GRIP SETTINGS': 'pose', 'SCENE BUNKERS': 'scene', MODEL: 'scene', KIT: 'scene', 'ALL CLIPS': 'clips' };
+    let cur = 'moves';
+    for (const c of Array.from(list.children) as HTMLElement[]) {
+      if (c.classList.contains('grp') && tabOf[c.textContent ?? '']) cur = tabOf[c.textContent ?? ''];
+      c.dataset.tab = cur;
+    }
+    const tabs: [string, string][] = [['moves', 'MOVES'], ['trans', 'TRANSITIONS'], ['sand', 'SANDBOX'], ['pose', 'POSE / GRIP'], ['clips', 'ALL CLIPS'], ['scene', 'SCENE / KIT']];
+    const tabBar = document.getElementById('tabs')!, tabBtns: Record<string, HTMLButtonElement> = {};
+    let showTab = 'moves';
+    const openTab = (t: string) => { showTab = t; for (const c of Array.from(list.children) as HTMLElement[]) c.hidden = c.dataset.tab !== t; for (const [k, b] of Object.entries(tabBtns)) b.classList.toggle('on', k === t); };
+    for (const [k, t] of tabs) tabBtns[k] = el('button', { textContent: t, onclick: () => openTab(k) }, tabBar);
+
+    // ---- MOVES: quick jump chips ----
+    const movesTop = el('div', { className: 'chips' }); movesTop.dataset.tab = 'moves'; list.prepend(movesTop);
+    const hd = el('div', { className: 'hint', textContent: 'ONE ANIMATION PER MOVEMENT TYPE. Click a chip to jump to it and see it play. Change the clip, speed and blend-in, then SAVE ALL.' }); hd.dataset.tab = 'moves'; movesTop.after(hd);
+    const boxes = Array.from(list.querySelectorAll<HTMLElement>('.move')).filter((b) => b.dataset.tab === 'moves');
+    (Object.keys(BOT_STATES) as BotState[]).forEach((k) => {
+      const box = boxes.find((b) => b.querySelector('.lbl')?.textContent === BOT_STATES[k].label);
+      el('button', { textContent: BOT_STATES[k].label.replace(/ \(.*/, '').split(' ').slice(0, 3).join(' '), title: BOT_STATES[k].label, onclick: () => {
+        box?.scrollIntoView({ block: 'start', behavior: 'smooth' }); box?.querySelector<HTMLButtonElement>('button')?.click();
+        for (const b of boxes) b.style.borderColor = b === box ? '#ff4655' : '';
+      } }, movesTop);
+    });
+
+    // ---- TRANSITIONS ----
+    const T = (t: string, props: Record<string, unknown> = {}, parent?: HTMLElement) => { const e = el(t, props, parent); if (!parent) e.dataset.tab = 'trans'; return e; };
+    const keys = Object.keys(BOT_STATES) as BotState[];
+    T('div', { className: 'hint', textContent: 'HOW ONE MOVEMENT BLENDS INTO ANOTHER. Pick FROM and TO, set the blend time, press TEST to watch her go A → B. The clip each move uses is chosen in MOVES.' });
+    const trBox = T('div', { className: 'move' });
+    const mkSel = (label: string, def: BotState) => { el('div', { className: 'lbl', textContent: label }, trBox); const s = el('select', {}, trBox); for (const k of keys) el('option', { value: k, textContent: BOT_STATES[k].label, selected: k === def }, s); return s as HTMLSelectElement; };
+    const fromS = mkSel('FROM', 'tucked'), toS = mkSel('INTO', 'aim');
+    const fadeR = el('input', { type: 'range', min: '0', max: '1', step: '0.02', value: '0.12' }, trBox), fadeV = el('span', { className: 'val' }, trBox);
+    const infoT = el('div', { className: 'hint' }, trBox);
+    const clipLine = () => `${nice(moves[fromS.value as BotState].clip)}  →  ${nice(moves[toS.value as BotState].clip)}`;
+    const refresh = () => {
+      const f = fromS.value as BotState, t = toS.value as BotState, custom = !!trans[f + '>' + t];
+      fadeR.value = String(fadeFor(f, t)); fadeV.textContent = (+fadeR.value).toFixed(2) + ' s blend';
+      infoT.textContent = clipLine() + (custom ? '\nCUSTOM BLEND FOR THIS PAIR' : '\nusing ' + BOT_STATES[t].label + "'s default blend-in");
+      const sl = (c: string) => body!.poses.clips[c.replace(/~M$/, '')] ?? {};
+      infoT.textContent += '\nleaving: ' + (sl(moves[f].clip).end ? 'ends in a saved pose' : 'no end pose') + ' · arriving: ' + (sl(moves[t].clip).start ? 'starts from a saved pose' : 'no start pose');
+      infoT.style.whiteSpace = 'pre-line'; drawList();
+    };
+    fadeR.oninput = () => { trans[fromS.value + '>' + toS.value] = { fade: +fadeR.value }; markDirty(); refresh(); };
+    fromS.onchange = toS.onchange = refresh;
+    let testTok = 0;
+    const testRun = (loop: boolean) => {
+      const tok = ++testTok, f = fromS.value as BotState, t = toS.value as BotState; setPaused(false);
+      const go = (a: BotState, b: BotState) => {
+        if (tok !== testTok) return;
+        body!.raise = a === 'out'; body!.play(moves[a].clip, 0, moves[a].speed, false);
+        setTimeout(() => { if (tok !== testTok) return; body!.raise = b === 'out'; body!.play(moves[b].clip, fadeFor(a, b), moves[b].speed, false); if (loop) setTimeout(() => go(b, a), 1500); }, 1300);
+      };
+      go(f, t);
+    };
+    const row = T('div', { className: 'row2' });
+    el('button', { textContent: '▶ TEST A → B', className: 'on', onclick: () => testRun(false) }, row);
+    el('button', { textContent: '⟲ LOOP A ⇄ B', onclick: () => testRun(true) }, row);
+    el('button', { textContent: '■ STOP', onclick: () => { testTok++; } }, row);
+    const row2 = T('div', { className: 'row2' });
+    el('button', { textContent: '⇄ SWAP', onclick: () => { const a = fromS.value; fromS.value = toS.value; toS.value = a; refresh(); } }, row2);
+    el('button', { textContent: 'ALL INTO THIS MOVE', title: 'give every move the blend shown, going into the INTO move', onclick: () => { for (const k of keys) if (k !== toS.value) trans[k + '>' + toS.value] = { fade: +fadeR.value }; markDirty(); refresh(); } }, row2);
+    el('button', { textContent: 'USE DEFAULT', onclick: () => { delete trans[fromS.value + '>' + toS.value]; markDirty(); refresh(); } }, row2);
+    // jump to the pose editor on the exact frame that matters for this pair
+    const row3 = T('div', { className: 'row2' });
+    const toPose = (k: BotState, end: boolean) => { body!.raise = k === 'out'; body!.play(moves[k].clip, 0.1, moves[k].speed); setPaused(true); letGo(); showPoses = true; setTimeout(() => body!.seek(end ? body!.trimOf(moves[k].clip)[1] - 1e-3 : body!.trimOf(moves[k].clip)[0]), 150); openTab('pose'); };
+    el('button', { textContent: 'EDIT FROM-MOVE END POSE →', title: 'opens the pose editor on the last frame of the FROM clip', onclick: () => toPose(fromS.value as BotState, true) }, row3);
+    el('button', { textContent: 'EDIT INTO-MOVE START POSE →', title: 'opens the pose editor on the first frame of the INTO clip', onclick: () => toPose(toS.value as BotState, false) }, row3);
+    T('div', { className: 'grp', textContent: 'CUSTOM BLENDS YOU HAVE SET' });
+    const listBox = T('div', {});
+    function drawList() {
+      listBox.innerHTML = '';
+      const ks = Object.keys(trans);
+      if (!ks.length) el('div', { className: 'hint', textContent: 'None yet — every move uses its own blend-in.' }, listBox);
+      for (const k of ks) {
+        const [a, b] = k.split('>') as [BotState, BotState]; if (!BOT_STATES[a] || !BOT_STATES[b]) continue;
+        const r = el('div', { className: 'tr' }, listBox);
+        el('b', { textContent: BOT_STATES[a].label.replace(/ \(.*/, '') + ' → ' + BOT_STATES[b].label.replace(/ \(.*/, '') + ' · ' + trans[k].fade.toFixed(2) + 's' }, r);
+        el('button', { textContent: 'EDIT', onclick: () => { fromS.value = a; toS.value = b; refresh(); } }, r);
+        el('button', { textContent: '✕', onclick: () => { delete trans[k]; markDirty(); refresh(); } }, r);
+      }
+    }
+    refresh();
+
+    // ---- SANDBOX: walk her around with the real move table and blends ----
+    const S = (t: string, props: Record<string, unknown> = {}) => { const e = el(t, props); e.dataset.tab = 'sand'; return e; };
+    S('div', { className: 'hint', textContent: 'FREE WALK. She plays your moves and your transitions exactly as the game would. Click the 3D view first, then use the keys.' });
+    const sbBtn = S('button', { textContent: 'START SANDBOX', className: '', onclick: () => sb(!sbOn) });
+    const keysHelp = S('div', { className: 'hint', textContent: 'WASD: walk (camera-relative)\nQ: peek out / tuck back (aim ↔ tucked)\nWhile peeked, A/D step out left/right\nSPACE: slide · F: dive · G: breakout\nH: hit (hand up) · K: death · R: reset\nSHIFT: walk instead of run' });
+    keysHelp.style.whiteSpace = 'pre-line';
+    const hud = document.getElementById('sbHud')!;
+    let sbOn = false, aimMode = false, lastKey = '', yaw = 0, act: { k: BotState; t: number; dur: number; dir: THREE.Vector3 } | null = null, deadOrOut: BotState | null = null, bsd = 1;
+    const kd = new Set<string>();
+    const sb = (on: boolean) => {
+      sbOn = on; (window as unknown as { __sbOn?: boolean }).__sbOn = on; if (on) letGo(); sbBtn.textContent = on ? 'STOP SANDBOX' : 'START SANDBOX'; sbBtn.classList.toggle('on', on); hud.style.display = on ? 'block' : 'none';
+      trav = null; testTok++; setPaused(false);
+      if (!on) { body!.root.position.set(0, 0, 0); body!.root.rotation.y = 0; body!.raise = false; body!.play(moves.aim.clip, 0.2, moves.aim.speed); orbit.target.set(0, 0.95, 0); camera.position.set(1.6, 1.4, 3.2); orbit.update(); }
+      else { aimMode = false; act = null; deadOrOut = null; lastKey = ''; yaw = 0; body!.root.position.set(0, 0, 0); orbit.target.set(0, 0.95, 0); camera.position.set(0, 2.2, -4.5); orbit.update(); }
+    };
+    const playMove = (k: BotState, once = false) => {
+      const f = lastKey ? fadeFor(lastKey, k) : (moves[k].fade ?? 0.12);
+      body!.raise = k === 'out'; body!.play(moves[k].clip, f, moves[k].speed, once || k === 'death'); lastKey = k;
+    };
+    addEventListener('keydown', (e) => {
+      if (!sbOn || (e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return;
+      const k = e.key.toLowerCase(); kd.add(k);
+      if (k === 'q') aimMode = !aimMode;
+      if (k === 'r') { deadOrOut = null; act = null; body!.root.position.set(0, 0, 0); aimMode = false; lastKey = ''; }
+      if (deadOrOut) return;
+      if (k === 'h') { deadOrOut = 'out'; act = null; playMove('out'); }
+      if (k === 'k') { deadOrOut = 'death'; act = null; playMove('death', true); }
+      if (!act && (k === ' ' || k === 'f' || k === 'g')) {
+        e.preventDefault();
+        const st: BotState = k === ' ' ? 'slide' : k === 'f' ? 'dive' : 'breakout';
+        const dir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw)); const [a, b] = body!.trimOf(moves[st].clip);
+        if (st === 'breakout') { bsd = -bsd; dir.set(bsd * 0.8, 0, 0.6).normalize(); yaw = Math.atan2(dir.x, dir.z); }
+        act = { k: st, t: 0, dur: Math.max(0.3, (b - a) / Math.max(0.05, moves[st].speed)), dir }; playMove(st, true);
+      }
+    });
+    addEventListener('keyup', (e) => kd.delete(e.key.toLowerCase()));
+    const camF = new THREE.Vector3(), camR = new THREE.Vector3();
+    function stepSandbox(dt: number) {
+      if (!sbOn || !body) return;
+      const pos = body.root.position, before = pos.clone();
+      camera.getWorldDirection(camF); camF.y = 0; camF.normalize(); camR.set(-camF.z, 0, camF.x).multiplyScalar(-1);
+      const ix = (kd.has('d') ? 1 : 0) - (kd.has('a') ? 1 : 0), iz = (kd.has('w') ? 1 : 0) - (kd.has('s') ? 1 : 0);
+      const want = new THREE.Vector3().addScaledVector(camF, iz).addScaledVector(camR, -ix); const moving = want.lengthSq() > 0.01; want.normalize();
+      let label = '';
+      if (deadOrOut) label = BOT_STATES[deadOrOut].label;
+      else if (act) {
+        act.t += dt; pos.addScaledVector(act.dir, (act.k === 'breakout' ? 4.2 : 5.5) * dt);
+        yaw = Math.atan2(act.dir.x, act.dir.z); label = BOT_STATES[act.k].label;
+        if (act.t >= act.dur) { const then = moves[act.k].then ?? 'tucked'; aimMode = then === 'aim'; act = null; playMove(aimMode ? 'aim' : 'tucked'); }
+      } else if (aimMode) {
+        // peeked: faces her opponent (+z), steps out sideways
+        yaw += (0 - yaw) * Math.min(1, dt * 10);
+        if (moving) {
+          const left = want.x >= 0 ? 'strafeL' : 'strafeR'; pos.addScaledVector(want, 1.8 * dt); playMove(left);
+        } else playMove('aim');
+        label = moving ? 'STEP OUT' : 'PEEKED OUT (AIMING)';
+      } else if (moving) {
+        const tgt = Math.atan2(want.x, want.z); let d = tgt - yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); yaw += d * Math.min(1, dt * 12);
+        pos.addScaledVector(want, (kd.has('shift') ? 2.2 : 5.5) * dt); playMove('run'); label = 'RUN';
+      } else { playMove('tucked'); label = 'TUCKED'; }
+      body.root.rotation.y = yaw;
+      const d = pos.clone().sub(before); camera.position.add(d); orbit.target.add(d);
+      hud.textContent = 'NOW: ' + label + '\nCLIP: ' + nice(body.currentClip()) + (lastKey ? '\nLAST MOVE KEY: ' + lastKey : '') + '\nQ peek · SPACE slide · F dive · G breakout · H hit · K death · R reset';
+    }
+    const stepTrav = stepTravel;
+    (window as unknown as { __trav: (d: number) => void }).__trav = (d: number) => { stepTrav(d); stepSandbox(sbOn ? Math.min(0.05, realDt) : 0); };
+
+    // ---- mark edits ----
+    list.addEventListener('input', (e) => { const t = (e.target as HTMLElement).closest<HTMLElement>('[data-tab]'); if (t && (t.dataset.tab === 'moves')) markDirty(); });
+    list.addEventListener('change', (e) => { const t = (e.target as HTMLElement).closest<HTMLElement>('[data-tab]'); if (t && (t.dataset.tab === 'moves') && (e.target as HTMLElement).tagName === 'SELECT') markDirty(); });
+    document.getElementById('saveAll')!.onclick = saveEverything;
+    addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveEverything(); } });
+    // existing explicit save buttons count as saved too
+    list.addEventListener('click', (e) => { const b = (e.target as HTMLElement).closest('button'); if (b && /^(SAVE MOVES|SAVED)$/.test(b.textContent ?? '')) markSaved(); });
+    // the pose-editing state, visible beside the timeline
+    const tp = document.getElementById('tlPoses')!; const ps = el('span', { style: 'font-size:12px;letter-spacing:.06em;margin-left:8px' }, tp);
+    setInterval(() => { const live = body!.posesLive; ps.textContent = showPoses ? (live ? '✓ POSES ARE SHOWING' : '⚠ POSES HIDDEN: you are holding a joint (ESC)') : '⚠ POSES TURNED OFF'; ps.style.color = showPoses && live ? '#3cff96' : '#ffd23a'; }, 250);
+    openTab(showTab);
+  }
+  body.play(moves.aim.clip, 0, moves.aim.speed);
+  setupWorkspace();
+
   (window as unknown as { __an: unknown }).__an = { play: (n: string) => body!.play(n), clips, camera, orbit, body, gizmo, kit: (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); } };
   (window as unknown as { __kit: unknown }).__kit = (k: Partial<Kit>) => { kit = { ...kit, ...k }; applyKit(g.scene, kit); };
 });
 
 function flash(b: HTMLButtonElement, t: string) { const o = b.textContent; b.textContent = t; setTimeout(() => (b.textContent = o), 1100); }
-const clock = new THREE.Clock();
-renderer.setAnimationLoop(() => { const dt = clock.getDelta(); (window as unknown as { __trav?: (d: number) => void }).__trav?.(paused ? 0 : dt); if (body) body.trimHold = !paused; body?.update(paused ? 0 : dt, 0, 0); (window as unknown as { __afterUpdate?: () => void }).__afterUpdate?.(); renderer.render(scene, camera); });
+const clock = new THREE.Clock(); let realDt = 0;
+renderer.setAnimationLoop(() => { const dt = clock.getDelta(); realDt = dt; (window as unknown as { __trav?: (d: number) => void }).__trav?.(paused ? 0 : dt); if (body) body.trimHold = !paused; body?.update(paused ? 0 : dt, 0, 0); (window as unknown as { __afterUpdate?: () => void }).__afterUpdate?.(); renderer.render(scene, camera); });

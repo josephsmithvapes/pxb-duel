@@ -121,6 +121,11 @@ export function loadPoses(): PoseBook {
   return { lib: {}, clips: {} };
 }
 export function savePoses(b: PoseBook) { try { localStorage.setItem(BOT_POSES_KEY, JSON.stringify(b)); } catch { /* ignore */ } }
+/** how long (s) each move takes to blend into another, per pair 'from>to' (Bot Setup, TRANSITIONS); falls back to the move's own blend */
+export const BOT_TRANS_KEY = 'pxb.bottrans.v1';
+export type Trans = Record<string, { fade: number }>;
+export function loadTrans(): Trans { try { return JSON.parse(localStorage.getItem(BOT_TRANS_KEY) || '{}'); } catch { return {}; } }
+export function saveTrans(t: Trans) { try { localStorage.setItem(BOT_TRANS_KEY, JSON.stringify(t)); } catch { /* ignore */ } }
 export function loadLevel(): boolean { try { return localStorage.getItem(BOT_LEVEL_KEY) !== 'off'; } catch { return true; } }
 export function loadAutoMirror(): boolean { try { return localStorage.getItem(BOT_MIRROR_KEY) !== 'off'; } catch { return true; } }
 export function saveAutoMirror(on: boolean) { try { localStorage.setItem(BOT_MIRROR_KEY, on ? 'on' : 'off'); } catch { /* ignore */ } }
@@ -852,19 +857,34 @@ export class BotBody {
   }
   /** how much of the start / end pose shows at a clip time */
   poseWeights(clip: string, t: number): [number, number] {
-    const sl = this.poses.clips[clip]; if (!sl || (!sl.start && !sl.end)) return [0, 0];
+    const sl = this.poses.clips[this.base(clip)]; if (!sl || (!sl.start && !sl.end)) return [0, 0];
     const [a, b] = this.trimOf(clip), bl = Math.max(0.02, Math.min(sl.blend ?? 0.3, (b - a) / 2));
     const sm = (x: number) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
     return [sl.start && this.poses.lib[sl.start] ? 1 - sm((t - a) / bl) : 0, sl.end && this.poses.lib[sl.end] ? sm((t - (b - bl)) / bl) : 0];
   }
+  private mirPoses = new Map<string, { src: SavedPose; out: SavedPose }>();
+  /** a saved pose reflected to the other side (for the mirrored clips she plays when peeking to her left) */
+  private mirroredPose(id: string, P: SavedPose): SavedPose {
+    const hit = this.mirPoses.get(id); if (hit && hit.src === P) return hit.out;
+    const I = new THREE.Matrix4(), bones: Record<string, number[]> = {}, q = new THREE.Quaternion();
+    for (const [n, v] of Object.entries(P.bones)) {
+      const dst = counterpart(n), Sc = this.S[dst] ?? I, Spi = (this.S[this.boneParent[dst]] ?? I).clone().invert();
+      q.fromArray(v); bones[dst] = toQ(Spi.clone().multiply(RM(q)).multiply(Sc)).toArray();
+    }
+    let hips = P.hips;
+    if (hips) { const Spi = (this.S[this.boneParent[this.poseBones['Hips']?.name ?? ''] ?? ''] ?? I).clone().invert(); hips = new THREE.Vector3().fromArray(hips).applyMatrix4(Spi).toArray(); }
+    const out = { name: P.name, bones, hips }; this.mirPoses.set(id, { src: P, out }); return out;
+  }
   private applyPoses() {
     const c = this.currentClip(); if (!this.cur) return;
-    const sl = this.poses.clips[c]; if (!sl) return;
+    const sl = this.poses.clips[this.base(c)]; if (!sl) return;
     const [ws, we] = this.poseWeights(c, this.cur.time);
+    const mir = this.isMirror(c);
     const q = new THREE.Quaternion(), hips = this.poseBones['Hips'];
     for (const [id, w] of [[sl.start, ws], [sl.end, we]] as const) {
       if (!id || w < 1e-3) continue;
-      const P = this.poses.lib[id]; if (!P) continue;
+      const P0 = this.poses.lib[id]; if (!P0) continue;
+      const P = mir ? this.mirroredPose(id, P0) : P0;
       for (const b of this.bonesList()) { const v = P.bones[b.name]; if (!v) continue; this.touch(b); b.quaternion.slerp(q.fromArray(v), w); }
       if (hips && P.hips) { if (!this.hipsPrev) this.hipsPrev = hips.position.clone(); hips.position.lerp(new THREE.Vector3().fromArray(P.hips), w); }
     }
@@ -1150,9 +1170,11 @@ export class PeekBot implements HitTarget {
   get runKind() { return this.run?.kind ?? (this.out ? 'peek' : 'tucked'); }
   /** which clip plays for each thing she does (set in Bot Setup) */
   moves = loadBotMoves();
+  trans = loadTrans();
+  private mvKey = '';
   autoMirror = loadAutoMirror();
   /** Bot Setup saved something (maybe in another tab): pick it up now */
-  reloadSetup() { this.moves = loadBotMoves(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
+  reloadSetup() { this.moves = loadBotMoves(); this.trans = loadTrans(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
@@ -1333,7 +1355,7 @@ export class PeekBot implements HitTarget {
       const aiming = this.dead <= 0 && !this.frozen && view && ((this.out && !r0) || (r0 && (r0.kind === 'flank' || (r0.kind === 'breakout' && r0.t >= this.moveLen('breakout')))));
       this.char.aimAt = aiming && view ? view.eye.clone().add(new THREE.Vector3(0, -0.15, 0)) : null;
       if (this.dead <= 0) {
-        let mv: { clip: string; speed: number; fade?: number }, once = false;
+        let mv: { clip: string; speed: number; fade?: number; key?: string }, once = false;
         if (this.run) {
           // breakout at GO plays its clip over the whole leg; a dive into a far bunker runs first and
           // blends into the dive so it lands as she arrives
@@ -1357,10 +1379,13 @@ export class PeekBot implements HitTarget {
           const herLeft = Math.sign(this.target || this.offset) * facingSign > 0;
           if (this.autoMirror && (this.out || moving) && herLeft) {
             const base = this.moves[this.out ? 'aim' : 'strafeR'];
-            mv = { clip: base.clip.endsWith('~M') ? base.clip.slice(0, -2) : base.clip + '~M', speed: base.speed };
+            mv = { clip: base.clip.endsWith('~M') ? base.clip.slice(0, -2) : base.clip + '~M', speed: base.speed, key: this.out ? 'aim' : 'strafeR' };
           } else mv = this.moves[this.out ? 'aim' : moving ? (dirX > 0 ? 'strafeL' : 'strafeR') : 'tucked'];
         }
-        this.char.play(mv.clip, mv.fade ?? 0.12, mv.speed, once);
+        const key = mv.key ?? ((Object.keys(this.moves) as BotState[]).find((k) => this.moves[k] === mv) ?? '');
+        const tf = this.trans[this.mvKey + '>' + key]?.fade;
+        this.mvKey = key;
+        this.char.play(mv.clip, tf ?? mv.fade ?? 0.12, mv.speed, once);
       }
       this.lean += ((this.out && this.dead <= 0 && !this.run ? Math.sign(this.target) : 0) - this.lean) * Math.min(1, dt * 12);
       this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));

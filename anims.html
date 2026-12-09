@@ -36,11 +36,26 @@
     #timeline .poses select { background: #1c2530; color: #ece8e1; border: 1px solid #2a3440; font: inherit; font-size: 12px; padding: 4px; max-width: 220px; }
     #timeline .poses button { flex: 0 1 auto; }
     #timeline .poses label { font-size: 12px; opacity: .8; letter-spacing: .08em; }
+    [hidden] { display: none !important; }
+    #panel { padding-top: 0; }
+    #top { position: sticky; top: 0; background: #0f1419; padding: 10px 0 6px; z-index: 5; border-bottom: 1px solid #2a3440; margin-bottom: 6px; }
+    #saveBar { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; }
+    #saveBar button { width: auto; margin: 0; padding: 5px 10px; }
+    #saveSt { flex: 1; font-size: 13px; letter-spacing: .06em; padding: 4px 6px; border: 1px solid #2a3440; }
+    #saveSt.ok { color: #3cff96; } #saveSt.dirty { color: #ffd23a; border-color: #ffd23a; }
+    #tabs { display: flex; flex-wrap: wrap; gap: 3px; }
+    #tabs button { width: auto; flex: 1 1 30%; margin: 0; text-align: center; padding: 6px 4px; font-size: 13px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 6px; }
+    .chips button { width: auto; margin: 0; padding: 3px 6px; font-size: 12px; }
+    .tr { display: flex; gap: 4px; align-items: center; font-size: 13px; margin: 3px 0; }
+    .tr b { flex: 1; font-weight: 500; } .tr button { width: auto; margin: 0; padding: 2px 8px; }
+    #sbHud { position: fixed; left: 330px; top: 130px; background: rgba(15,20,25,.9); border-left: 3px solid #3cff96; padding: 8px 12px; font-size: 14px; letter-spacing: .06em; line-height: 1.4; display: none; white-space: pre; }
     #info { position: fixed; right: 14px; bottom: 12px; font-size: 14px; opacity: .8; }
   </style>
 </head>
 <body>
-  <div id="panel"><h1>BOT SETUP</h1><div id="list"></div></div>
+  <div id="panel"><div id="top"><h1>BOT SETUP</h1><div id="saveBar"><span id="saveSt" class="ok">✓ NOTHING CHANGED</span><button id="saveAll" class="on">SAVE ALL</button></div><div id="tabs"></div></div><div id="list"></div></div>
+  <div id="sbHud"></div>
   <div id="info"></div>
   <div id="clipHdr"><div id="nav"><button id="navPrev" title="previous ( [ )">◀</button><select id="navSel"></select><button id="navNext" title="next ( ] )">▶</button></div><b id="hdrClip">—</b><span id="hdrUse"></span><em id="hdrSel">CLICK A DOT ON HER TO GRAB A JOINT · CLICK AGAIN: MOVE ↔ ROTATE · ESC LETS GO</em></div>
   <div id="timeline"><div class="tl"><span id="tlTime">0.00 s</span><span id="tlTrim"></span></div><canvas id="tlc" width="1200" height="108"></canvas><div class="row2" id="tlBtns"></div><div class="row2 poses" id="tlPoses"></div></div>
