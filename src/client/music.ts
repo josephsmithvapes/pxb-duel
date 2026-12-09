@@ -69,6 +69,13 @@ export class Music {
     const go = () => { const d = this.el.duration; if (isFinite(d) && d > 30) this.el.currentTime = Math.random() * (d - 20); this.el.play().catch(() => {}); this.apply(2.5); };
     if (this.el.readyState >= 1) go(); else this.el.addEventListener('loadedmetadata', go, { once: true });
   }
+  /** the music as a track to record along with a video (null if there's no music running) */
+  private dest?: MediaStreamAudioDestinationNode;
+  captureTrack(): MediaStreamTrack | null {
+    if (!this.ctx || !this.gain || !this.url || !this.set.on) return null;
+    if (!this.dest) { this.dest = this.ctx.createMediaStreamDestination(); this.gain.connect(this.dest); }
+    return this.dest.stream.getAudioTracks()[0] ?? null;
+  }
   /** round starting: fade right down; round over / replay / roaming: back up */
   duck(on: boolean, secs = on ? 0.7 : 1.8) { this.level = on ? this.set.duck : 1; this.apply(secs); }
   private apply(secs: number) {

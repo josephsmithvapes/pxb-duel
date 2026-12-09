@@ -62,8 +62,43 @@ const aids = new TuckAids(world.scene, world.solids);
 const threat: THREE.Vector3[] = [];
 let settleU: number | undefined, sinceFire = 99;
 const replay = new Replay(world.scene, kit);
-replay.onDone = () => { document.body.classList.remove('replaying'); showRoundOver(); };
-const skipReplay = () => { if (replay.playing) replay.stop(); };
+replay.onDone = () => {
+  document.body.classList.remove('replaying');
+  if (rec) { const r = rec; rec = null; r.stop(); setTag('REPLAY', 'TAP TO SKIP'); }
+  showRoundOver();
+};
+const skipReplay = () => { if (replay.playing) { if (rec) recCancel = true; replay.stop(); } };
+// ---- save a replay: play it again while recording the view (and the music), then download it ----
+let rec: MediaRecorder | null = null, recChunks: Blob[] = [], recCancel = false;
+const saveBtn = document.getElementById('roSave') as HTMLButtonElement;
+const setTag = (a: string, b: string) => { const t = document.getElementById('replayTag'); if (t) t.innerHTML = a + '<small>' + b + '</small>'; };
+function saveReplay() {
+  if (replay.playing || !replay.canPlay || typeof MediaRecorder === 'undefined') { saveBtn.textContent = 'CAN\'T SAVE HERE'; return; }
+  const stream = canvas.captureStream(30);
+  const track = music.captureTrack(); if (track) stream.addTrack(track);
+  const types = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  const mime = types.find((t) => MediaRecorder.isTypeSupported(t)) ?? '';
+  const r = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 8_000_000 } : undefined);
+  recChunks = []; recCancel = false;
+  r.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
+  r.onstop = () => {
+    stream.getVideoTracks().forEach((t) => t.stop());
+    if (recCancel) { saveBtn.textContent = 'SAVE REPLAY'; return; }
+    const type = r.mimeType || mime || 'video/webm', ext = /mp4/.test(type) ? 'mp4' : 'webm';
+    const d = new Date(), pad = (n: number) => String(n).padStart(2, '0');
+    const name = `PXB Duel replay ${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.${ext}`;
+    const file = new File(recChunks, name, { type });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = name; document.body.append(a); a.click();
+    setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000);
+    saveBtn.textContent = 'SAVED ✓';
+  };
+  roEl.style.display = 'none';
+  document.body.classList.add('replaying'); setTag('SAVING REPLAY', 'TAP TO CANCEL');
+  dof.amount = 0; dof.tunnel = 0; music.duck(false);
+  rec = r; r.start(250); replay.start();
+}
+saveBtn.addEventListener('click', (e) => { e.stopPropagation(); saveReplay(); });
+saveBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
 addEventListener('pointerdown', skipReplay); addEventListener('keydown', skipReplay);
 /** balls in the hopper: a full 200 each round */
 const HOPPER_CAP = 200;
@@ -286,7 +321,7 @@ let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
 const countEl = $('count'), roEl = $('roundOver');
 function startRound() {
   player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
-  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null; pendingEnd = null;
+  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null; pendingEnd = null; saveBtn.textContent = 'SAVE REPLAY';
   hopper = HOPPER_CAP; showHopper();
   round = 'countdown'; countT = 3.0; countEl.style.display = 'flex'; music.duck(true);
   if (!input.touchActive) canvas.requestPointerLock?.();

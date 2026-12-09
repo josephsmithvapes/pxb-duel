@@ -65,7 +65,7 @@ export class Replay {
     if (this.youHits.length > 8) this.youHits.shift();
   }
   reset() {
-    this.youHits = []; this.snaps.length = 0; this.time = 0; this.recordUntil = Infinity; this.playing = false; }
+    this.youHits = []; this.played = false; this.snaps.length = 0; this.time = 0; this.recordUntil = Infinity; this.playing = false; }
 
   /** her bones, found once */
   private bones(root: THREE.Object3D) {
@@ -137,7 +137,10 @@ export class Replay {
     const a = P[i], b = P[i + 1], k = Math.min(1, Math.max(0, (t - a.t) / Math.max(1e-4, b.t - a.t)));
     out.copy(a.p).lerp(b.p, k); return true;
   }
-  get readyToPlay() { return this.time >= this.recordUntil && this.snaps.length > 3; }
+  /** a finished round that can be played again (e.g. to save it) */
+  get canPlay() { return this.snaps.length > 3 && this.killT > 0 && this.time >= this.recordUntil; }
+  private played = false;
+  get readyToPlay() { return !this.played && this.time >= this.recordUntil && this.snaps.length > 3; }
 
   start() {
     this.playing = true;
@@ -159,7 +162,8 @@ export class Replay {
     for (const m of this.lastMarks) m.visible = true;
     if (this.avatar) this.avatar.root.visible = false;
     this.ballMesh.visible = false; this.ballMesh.count = 0;
-    this.recordUntil = Infinity;
+    // keep this round as it is (so it can be played again / saved); the next round resets it
+    this.recordUntil = this.time; this.played = true;
     this.onDone?.();
   }
 
