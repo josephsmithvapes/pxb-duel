@@ -2,6 +2,7 @@
 // One manager moves every ball and draws them with a single InstancedMesh.
 import * as THREE from 'three';
 import { splatTextures, dripTexture } from './textures';
+import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 
 export const BALL = {
   speed: 86, // m/s at the muzzle (~280 fps); set from the velocity setting (250-350 fps)
@@ -30,6 +31,8 @@ const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 export class Paint {
   private balls: Ball[] = [];
+  private planeGeo!: THREE.PlaneGeometry;
+  private fitRay = new THREE.Raycaster();
   /** things that watch every ball step (a -> b, velocity), e.g. the range chronograph */
   sensors: ((a: THREE.Vector3, b: THREE.Vector3, v: THREE.Vector3, speedA: number, speedB: number) => void)[] = [];
   /** balls in the air right now: x, y, z, r, g, b each (for the replay) */
@@ -65,7 +68,7 @@ export class Paint {
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
     for (let i = 0; i < MAX_BALLS; i++) this.balls.push({ p: new THREE.Vector3(), v: new THREE.Vector3(), t: 0, alive: false, color: new THREE.Color(), owner: 0, off: new THREE.Vector3() });
-    const splatGeo = new THREE.PlaneGeometry(1, 1);
+    const splatGeo = new THREE.PlaneGeometry(1, 1); this.planeGeo = splatGeo;
     for (let i = 0; i < MAX_SPLATS; i++) {
       // glossy wet paint, lit like the vinyl it sits on
       const s = new THREE.Mesh(splatGeo, new THREE.MeshStandardMaterial({ color: 0xff4fa3, roughness: 0.28, metalness: 0, transparent: true, alphaTest: 0.04, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
@@ -98,9 +101,29 @@ export class Paint {
   }
 
   /** Place a decal on a surface. Returns the mesh. opacity < 1 for old dried paint. */
-  private splat(point: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, size: number, opacity = 0.95, tex?: THREE.Texture, stretch = 1, along?: THREE.Vector3) {
+  /** the bunker surface under a point (short ray back along the normal), for wrapping paint onto it */
+  private surfaceAt(p: THREE.Vector3, n: THREE.Vector3, reach = 0.08) {
+    this.fitRay.set(p.clone().addScaledVector(n, reach), n.clone().negate()); this.fitRay.far = reach * 2.2;
+    (this.fitRay as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
+    const h = this.fitRay.intersectObjects(this.solids, false)[0];
+    return h && h.face ? { point: h.point, normal: h.face.normal.clone().transformDirection(h.object.matrixWorld), mesh: h.object as THREE.Mesh } : null;
+  }
+  private splat(point: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, size: number, opacity = 0.95, tex?: THREE.Texture, stretch = 1, along?: THREE.Vector3, decal = true): THREE.Mesh {
+    const onFloor = normal.y > 0.95 && point.y < 0.02;
+    const surf = onFloor ? null : this.surfaceAt(point, normal);
+    // small dots on a bunker: only if they sit on the surface all round (no edges hanging in the air)
+    if (!onFloor && size < 0.05) {
+      if (!surf) return this.splats[0];
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2, t = new THREE.Vector3(Math.cos(a), Math.sin(a), 0);
+        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), normal.clone().normalize());
+        const e = point.clone().addScaledVector(t.applyQuaternion(q), size * 0.45);
+        const hs = this.surfaceAt(e, normal, 0.03); if (!hs || hs.normal.dot(normal) < 0.8) return this.splats[0];
+      }
+    }
     const s = this.splats[this.splatIdx++ % MAX_SPLATS];
     this.running = this.running.filter((r) => r.m !== s);
+    if (s.geometry !== this.planeGeo) { s.geometry.dispose(); s.geometry = this.planeGeo; }
     s.visible = true;
     s.position.copy(point).addScaledVector(normal, 0.004);
     if (along && along.lengthSq() > 1e-6) {
@@ -112,6 +135,12 @@ export class Paint {
       s.rotateZ(Math.random() * Math.PI * 2);
     }
     s.scale.set(size * (0.85 + Math.random() * 0.3), size * (0.85 + Math.random() * 0.3) * stretch, 1);
+    // bigger paint on a bunker: projected onto its real shape, so it wraps round curves and stops at edges
+    if (decal && surf && size >= 0.05) {
+      s.updateMatrix();
+      const geo = new DecalGeometry(surf.mesh, point, new THREE.Euler().setFromQuaternion(s.quaternion), new THREE.Vector3(s.scale.x, s.scale.y, Math.max(0.12, s.scale.y * 0.8)));
+      s.geometry = geo; s.position.set(0, 0, 0); s.quaternion.identity(); s.scale.set(1, 1, 1);
+    }
     const m = s.material as THREE.MeshStandardMaterial;
     m.map = tex ?? this.splatTex[Math.floor(Math.random() * this.splatTex.length)]; m.needsUpdate = true;
     m.color.copy(color); m.opacity = opacity; m.roughness = opacity < 0.8 ? 0.8 : 0.28; // dried paint goes matte
@@ -126,7 +155,15 @@ export class Paint {
     if (y.lengthSq() < 0.05) return; // floor or ceiling: no run
     y.normalize();
     const x = new THREE.Vector3().crossVectors(y, z);
-    const s = this.splat(point, normal, color, 1, instant ? 0.6 : 0.95, this.dripTex[Math.floor(Math.random() * 3)]);
+    // only as far down as the face goes: stop where the surface below bends away or ends
+    let ok = 0;
+    for (let d = 0.03; d <= len; d += 0.03) {
+      const q = point.clone().addScaledVector(y, -d), hs = this.surfaceAt(q, z, 0.03);
+      if (!hs || hs.normal.dot(z) < 0.85) break; ok = d;
+    }
+    if (ok < 0.05) return;
+    len = ok;
+    const s = this.splat(point, normal, color, 1, instant ? 0.6 : 0.95, this.dripTex[Math.floor(Math.random() * 3)], 1, undefined, false);
     s.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z));
     s.userData.top = point.clone().addScaledVector(normal, 0.0045);
     s.userData.down = y.clone().negate();
@@ -157,7 +194,11 @@ export class Paint {
     // the splat: round when square, a long smear when glancing, with its fan of droplets thrown forward
     const size = 0.12 + Math.random() * 0.1 * (0.5 + k);
     this.splat(point, normal, color, size * (1 - 0.25 * glance), 0.95, undefined, 1 + 2.2 * glance, glance > 0.2 ? alongN : undefined);
-    if (glance > 0.35) for (let i = 1; i <= 3; i++) this.splat(point.clone().addScaledVector(alongN, size * (0.5 + i * 0.45) * (0.6 + glance)), normal, color, size * (0.5 - i * 0.1), 0.9, undefined, 1.6, alongN);
+    if (glance > 0.35) for (let i = 1; i <= 3; i++) {
+      const hs = this.surfaceAt(point.clone().addScaledVector(alongN, size * (0.5 + i * 0.45) * (0.6 + glance)), normal, 0.06);
+      if (!hs || hs.normal.dot(normal) < 0.7) break; // ran off the edge: the rest went into the air as spray
+      this.splat(hs.point, hs.normal, color, size * (0.5 - i * 0.1), 0.9, undefined, 1.6, alongN, false);
+    }
     // steep face: paint runs
     if (Math.abs(normal.y) < 0.7 && Math.random() < 0.75 * (0.3 + headOn)) this.drip(point, normal, color, 0.035 + Math.random() * 0.03, 0.12 + Math.random() * 0.28);
     // droplets: a ring off the surface on square hits, a forward stream off the surface on glancing ones
