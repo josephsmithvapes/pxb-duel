@@ -1,3 +1,8 @@
+import '@fontsource/barlow-condensed/600.css';
+import '@fontsource/barlow-condensed/700.css';
+import '@fontsource/barlow-condensed/800.css';
+import '@fontsource/barlow-condensed/900-italic.css';
+import '@fontsource/barlow/400.css';
 import { setVelocity, loadVelocity } from './paint';
 import { startZoneCentre, START_ZONE } from './world';
 import { VENUE, planPath, exitGate } from '../shared/field';
@@ -293,6 +298,7 @@ addEventListener('resize', resize); resize();
 
 document.getElementById('go')!.addEventListener('click', () => {
   document.getElementById('start')!.style.display = 'none';
+  closeMenuStage(); document.body.classList.remove('menu'); $('tune').style.display = 'none';
   started = true; sfx.unlock(); music.start();
   roam(true);
 });
@@ -375,7 +381,8 @@ buildTunePanel();
 function buildTunePanel() {
   const panel = $('tune');
   $('tuneBtn').addEventListener('click', () => { panel.style.display = panel.style.display === 'block' ? 'none' : 'block'; });
-  panel.innerHTML = '<h2>VIEWMODEL</h2><div class="hint">Saved on this device. Copy the values and send them over to bake them in.</div>';
+  panel.innerHTML = '<button id="toMenu" class="diff" style="width:100%;margin-bottom:10px;padding:8px">◀ MAIN MENU</button><h2>VIEWMODEL</h2><div class="hint">Saved on this device. Copy the values and send them over to bake them in.</div>';
+  panel.querySelector('#toMenu')!.addEventListener('click', () => location.reload());
   const rows: [keyof VMTune, string, number, number, number][] = [
     ['x', 'Left / right', -0.3, 0.3, 0.005], ['y', 'Down / up', -0.3, 0.3, 0.005], ['z', 'Further / closer', -0.4, 0.3, 0.005],
     ['rx', 'Barrel down / up', -20, 20, 0.5], ['ry', 'Angle out / in', -25, 25, 0.5], ['rz', 'Cant', -30, 30, 0.5],
@@ -645,6 +652,7 @@ function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
   if (duel) { duelFrame(dt); return; }
+  if (menuStage) { menuFrame(dt); return; }
   const i = input.read(dt);
   lastLook = { x: i.lookX, y: i.lookY };
   tickRound(dt);
@@ -876,4 +884,78 @@ if (duel) {
     camera.position.copy(camPos); camera.up.set(0, 1, 0); camera.lookAt(camLook); camera.updateMatrixWorld();
     renderer.clear(); renderer.render(world.scene, camera);
   };
+}
+
+// ---- main menu: your character on a stage to the right of the menu ----
+let menuStage: { scene: THREE.Scene; cam: THREE.PerspectiveCamera; t: number; idle: string } | null = null;
+{
+  const sc = new THREE.Scene(); sc.background = new THREE.Color(0x0e0f11);
+  const cam = new THREE.PerspectiveCamera(26, innerWidth / innerHeight, 0.05, 40);
+  // back wall: big dark shards
+  const c = document.createElement('canvas'); c.width = c.height = 1024; const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(560, 420, 60, 560, 520, 760); gr.addColorStop(0, '#26282b'); gr.addColorStop(1, '#09090a'); g.fillStyle = gr; g.fillRect(0, 0, 1024, 1024);
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 26; i++) {
+    const x = rnd() * 1024, y = rnd() * 1024, r = 120 + rnd() * 360, a0 = rnd() * 6.3, sh = 0.025 + rnd() * 0.06;
+    g.fillStyle = `rgba(${rnd() < 0.5 ? '255,255,255' : '0,0,0'},${sh})`; g.beginPath();
+    for (let k = 0; k < 3; k++) { const a = a0 + k * (1.6 + rnd() * 0.9); g.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r); } g.fill();
+    if (rnd() < 0.35) { g.strokeStyle = 'rgba(255,255,255,.12)'; g.lineWidth = 2; g.stroke(); }
+  }
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const wall = new THREE.Mesh(new THREE.PlaneGeometry(9, 9), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, color: 0x8a8a8a })); wall.position.set(0.3, 1.2, -2.6); sc.add(wall);
+  sc.add(new THREE.HemisphereLight(0xdfe6ee, 0x1a1b1e, 1.1));
+  const key = new THREE.DirectionalLight(0xffffff, 2.4); key.position.set(-1.6, 2.4, 2.2); sc.add(key);
+  const rim = new THREE.DirectionalLight(0xffffff, 2.2); rim.position.set(1.8, 2.0, -2.2); sc.add(rim);
+  sc.environment = world.scene.environment;
+  menuStage = { scene: sc, cam, t: 0, idle: '' };
+}
+const menuDiag = () => (innerWidth < innerHeight ? 0 : Math.min(innerWidth * 0.56, 760) * 0.89 / innerWidth);
+function menuFrame(dt: number) {
+  const st = menuStage!; st.t += dt;
+  const av = replay.avatarBody;
+  if (av) {
+    if (av.root.parent !== st.scene) { st.scene.add(av.root); av.root.position.set(0, 0, 0); av.root.visible = true; replay.setKit(kit); }
+    const idle = av.clipNames().includes('idle') ? 'idle' : av.clipNames()[0]; if (st.idle !== idle) { st.idle = idle; av.play(idle, 0.2, 1); }
+    av.root.rotation.y = 0.12 + Math.sin(st.t * 0.4) * 0.05;
+    av.update(dt, 0, 0);
+  }
+  // frame her in the space right of the menu panel
+  const w = innerWidth, h = innerHeight, cam = st.cam;
+  cam.aspect = w / h; cam.position.set(0.15, 1.32, 3.2); cam.lookAt(0.15, 1.05, 0);
+  const shift = (menuDiag() + (1 - menuDiag()) / 2 - 0.5) * w;
+  cam.setViewOffset(w, h, -shift, 0, w, h); cam.updateProjectionMatrix();
+  renderer.setScissorTest(false); renderer.setViewport(0, 0, w, h);
+  renderer.render(st.scene, cam);
+}
+function closeMenuStage() {
+  const av = replay.avatarBody;
+  if (av) { world.scene.add(av.root); av.root.visible = false; }
+  menuStage = null;
+}
+{
+  const tune = $('tune'), msg = $('mnuMsg');
+  const say = (t: string) => { msg.textContent = t; msg.style.opacity = '1'; setTimeout(() => (msg.style.opacity = '0'), 2200); };
+  const openPanel = (to?: string) => {
+    tune.style.display = 'block';
+    if (to) { const h = [...tune.querySelectorAll('h2')].find((x) => x.textContent === to); if (h) tune.scrollTop = (h as HTMLElement).offsetTop - 8; } else tune.scrollTop = 0;
+  };
+  $('mnuGear').addEventListener('click', () => openPanel('MODEL'));
+  $('mnuSet').addEventListener('click', () => openPanel());
+  $('mnuExit').addEventListener('click', () => { window.close(); setTimeout(() => say('CLOSE THE TAB / APP TO EXIT'), 150); });
+  $('mnuHow').addEventListener('click', () => $('howTo').classList.add('on'));
+  $('howClose').addEventListener('click', () => $('howTo').classList.remove('on'));
+  // key hints on the web version, and keyboard: ↑ ↓ to pick, Enter to go, G / S shortcuts
+  const items = [...document.querySelectorAll<HTMLButtonElement>('.mnu')];
+  for (const b of items) { const k = document.createElement('i'); k.className = 'kh'; k.textContent = b.dataset.key ?? ''; b.append(k); }
+  let at = -1;
+  const mark = () => items.forEach((b, i) => b.classList.toggle('sel', i === at));
+  items.forEach((b, i) => b.addEventListener('mouseenter', () => { at = i; mark(); }));
+  addEventListener('keydown', (e) => {
+    if (!document.body.classList.contains('menu') || tune.style.display === 'block') return;
+    if (e.key === 'ArrowDown') { at = (at + 1) % items.length; mark(); e.preventDefault(); }
+    else if (e.key === 'ArrowUp') { at = (at - 1 + items.length) % items.length; mark(); e.preventDefault(); }
+    else if (e.key === 'Enter') { (items[at] ?? items[0]).click(); e.preventDefault(); }
+    else if (e.key === 'g' || e.key === 'G') items[1].click();
+    else if (e.key === 's' || e.key === 'S') items[2].click();
+  });
 }

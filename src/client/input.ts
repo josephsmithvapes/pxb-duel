@@ -63,7 +63,7 @@ export class Input {
 
     const isUI = (e: TouchEvent) => {
       const t = e.target as HTMLElement | null;
-      return !!t?.closest?.('#start, #tune, #tuneBtn');
+      return !!t?.closest?.('button, input, select, label, a, #start, #tune, #tuneBtn, #roundOver, #howTo');
     };
     if (matchMedia('(pointer: coarse)').matches) { this.touchActive = true; document.body.classList.add('touch'); }
     const onStart = (e: TouchEvent) => {

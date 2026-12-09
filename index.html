@@ -118,22 +118,68 @@
   .icon-btn svg { width: 20px; height: 20px; }
   #tuneBtn { top: max(10px, env(safe-area-inset-top)); right: max(10px, env(safe-area-inset-right)); }
 
-  /* ---------- start screen ---------- */
-  #start { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; justify-content: center; padding: 0 max(28px, env(safe-area-inset-left)); background:
-      linear-gradient(115deg, transparent 0 58%, #ff465514 58% 63%, transparent 63%),
-      linear-gradient(115deg, transparent 0 66%, #ff465526 66% 67.5%, transparent 67.5%),
-      radial-gradient(ellipse at 80% 40%, #1f2e3d 0, var(--ink) 70%); overflow: auto; }
-  #start .tag { font-size: 13px; font-weight: 700; letter-spacing: .34em; color: var(--red); }
-  #start h1 { margin: 2px 0 0; font-size: clamp(52px, 11vw, 110px); line-height: .86; font-weight: 800; letter-spacing: .01em; }
-  #start h1 em { font-style: normal; color: var(--red); }
-  #start .sub { margin: 10px 0 18px; font-family: var(--font-body); font-size: 13px; color: var(--bone-dim); letter-spacing: .02em; }
-  #cards { display: flex; gap: 10px; margin-bottom: 22px; flex-wrap: wrap; }
+  /* ---------- main menu ---------- */
+  #start { position: fixed; inset: 0; z-index: 5; pointer-events: none; }
+  #start > * { pointer-events: auto; }
+  .mnu-left { position: absolute; left: 0; top: 0; bottom: 0; width: min(56vw, 760px); display: flex; flex-direction: column; justify-content: center;
+    padding: 0 0 0 max(4.5vw, env(safe-area-inset-left)); box-sizing: border-box;
+    background: linear-gradient(115deg, #ffffff06 0 30%, transparent 30% 52%, #ffffff05 52% 60%, transparent 60%), radial-gradient(ellipse at 20% 30%, #26282b 0, #121314 75%);
+    clip-path: polygon(0 0, 100% 0, 78% 100%, 0 100%); }
+  .logo { margin: 0; font: italic 900 clamp(44px, 16vh, 128px)/.9 var(--font); letter-spacing: -.01em; color: #fff; text-transform: none; white-space: nowrap; }
+  .logo span { letter-spacing: -.02em; }
+  .mnu-mark { display: flex; gap: 3px; align-items: center; height: clamp(12px, 3.4vh, 26px); margin: clamp(4px, 1.4vh, 12px) 0 clamp(8px, 3vh, 26px) 2px; }
+  .mnu-mark i { width: clamp(3px, .8vh, 6px); height: 70%; background: #ffffff66; transform: skewX(-12deg); }
+  .mnu-mark b { width: 0; height: 0; border-left: clamp(10px, 2.6vh, 20px) solid #ffffffb0; border-top: clamp(7px, 1.7vh, 13px) solid transparent; border-bottom: clamp(7px, 1.7vh, 13px) solid transparent; margin-left: 2px; }
+  .mnu-list { display: flex; flex-direction: column; gap: clamp(6px, 2.2vh, 18px); width: min(38vw, 520px); }
+  .mnu { position: relative; display: flex; align-items: center; height: clamp(40px, 11.5vh, 92px); padding: 0 0 0 clamp(16px, 3.4vh, 40px); border: 1.5px solid #ffffff7a; background: #ffffff08;
+    font: 800 clamp(22px, 7.4vh, 50px)/1 var(--font); letter-spacing: .01em; color: #fff; text-align: left; cursor: pointer; overflow: hidden; transition: color .12s, border-color .12s; -webkit-tap-highlight-color: transparent; }
+  .mnu span { position: relative; z-index: 1; }
+  .mnu::before { content: ''; position: absolute; inset: 0; background: #fff; transform: translateX(-101%); transition: transform .18s ease-out; }
+  /* the corner slashes */
+  .mnu::after { content: ''; position: absolute; inset: 0; pointer-events: none;
+    background: linear-gradient(135deg, transparent calc(100% - 26px), #ffffff8c calc(100% - 26px) calc(100% - 24px), transparent calc(100% - 24px) calc(100% - 16px), #ffffff55 calc(100% - 16px) calc(100% - 14px), transparent calc(100% - 14px)),
+      linear-gradient(45deg, transparent 0 14px, #ffffff8c 14px 16px, transparent 16px 22px, #ffffff55 22px 24px, transparent 24px); }
+  .mnu:hover::before, .mnu:focus-visible::before, .mnu.sel::before { transform: none; }
+  .mnu:hover, .mnu:focus-visible, .mnu.sel { color: #111; border-color: #fff; outline: none; }
+  .mnu:active { color: #fff; border-color: var(--red); } .mnu:active::before { background: var(--red); transform: none; }
+  .mnu-foot { display: flex; align-items: center; gap: 16px; margin-top: clamp(8px, 2.6vh, 22px); width: min(38vw, 520px); flex-wrap: wrap; }
+  .diffrow { display: flex; align-items: center; gap: 4px; font: 700 12px var(--font); letter-spacing: .2em; color: #ffffff8a; }
+  .diffrow > span { margin-right: 6px; }
+  .diff { background: transparent; border: 1px solid #ffffff40; color: #ffffffb0; font: 700 12px var(--font); letter-spacing: .14em; padding: 5px 9px; cursor: pointer; }
+  .diff.on { background: #fff; color: #111; border-color: #fff; }
+  .mnu-link { background: none; border: 0; color: #ffffffa0; font: 700 12px var(--font); letter-spacing: .22em; padding: 6px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 4px; }
+  @media (max-height: 520px) { #start .ver { display: none; } }
+  #start .ver { position: absolute; left: max(4.5vw, env(safe-area-inset-left)); bottom: 10px; font-size: 10px; letter-spacing: .24em; color: #ffffff40; }
+  /* the white slashes along the panel's edge */
+  /* the white slashes along the panel's edge (x at height y: pw·(1 − .22·y)) */
+  #start { --pw: min(56vw, 760px); }
+  .mnu-slash { position: absolute; inset: 0; pointer-events: none !important; }
+  .mnu-slash i { position: absolute; inset: 0; background: #fff; }
+  .mnu-slash i:nth-child(1) { clip-path: polygon(calc(var(--pw) - 2px) 0, calc(var(--pw) + 2px) 0, calc(var(--pw) * .9076 + 2px) 42%, calc(var(--pw) * .9076 - 2px) 42%); }
+  .mnu-slash i:nth-child(2) { clip-path: polygon(calc(var(--pw) * .89 + 6px) 50%, calc(var(--pw) * .89 + 16px) 50%, calc(var(--pw) * .8306 + 16px) 77%, calc(var(--pw) * .8306 + 6px) 77%); }
+  .mnu-slash i:nth-child(3) { clip-path: polygon(calc(var(--pw) * .8152 - 3px) 84%, calc(var(--pw) * .8152 + 3px) 84%, calc(var(--pw) * .78 + 3px) 100%, calc(var(--pw) * .78 - 3px) 100%); }
+  #mnuMsg { position: absolute; left: 50%; bottom: 8%; transform: translateX(-50%); font: 700 14px var(--font); letter-spacing: .24em; color: #fff; background: #000c; padding: 10px 16px; opacity: 0; transition: opacity .3s; pointer-events: none !important; }
+  #howTo { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: #000c; z-index: 2; }
+  #howTo.on { display: flex; }
+  .how-in { display: flex; flex-direction: column; align-items: center; gap: 10px; max-height: 92vh; overflow: auto; padding: 10px; }
+  #cards { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
   .card { background: #ece8e10d; border-left: 2px solid var(--red); padding: 9px 12px 10px; width: 250px; }
   .card h3 { margin: 0 0 6px; font-size: 13px; letter-spacing: .22em; font-weight: 700; }
   .card p { margin: 3px 0; font-family: var(--font-body); font-size: 12px; color: var(--bone-dim); display: flex; gap: 8px; align-items: baseline; }
   .k { font-family: var(--font); font-weight: 700; font-size: 11px; letter-spacing: .08em; color: var(--ink); background: var(--bone); padding: 1px 6px; white-space: nowrap; }
-  #start .ver { position: absolute; left: max(28px, env(safe-area-inset-left)); bottom: 12px; font-size: 11px; letter-spacing: .2em; color: #ece8e155; }
-  @media (max-height: 460px) { .card { width: 210px; } #start h1 { font-size: 58px; } #start .sub { margin: 6px 0 10px; } #cards { margin-bottom: 12px; } }
+  body.touch #cards .card:not(:first-child) { display: none; }
+  /* web (mouse, room to spare): key hints on the buttons, a touch more space */
+  @media (pointer: fine) and (min-height: 620px) {
+    .mnu::before { transition-duration: .22s; }
+    .mnu { padding-right: 70px; }
+    .mnu .kh { position: absolute; right: 44px; top: 50%; transform: translateY(-50%); z-index: 1; font: 700 13px var(--font); letter-spacing: .14em; color: #ffffff70; border: 1px solid #ffffff40; padding: 3px 7px; }
+    .mnu:hover .kh, .mnu.sel .kh { color: #111a; border-color: #1114; }
+  }
+  @media (pointer: coarse), (max-height: 619px) { .mnu .kh { display: none; } }
+  /* game settings over the menu */
+  body.menu #tune { z-index: 7; }
+  body.menu #tuneBtn,
+  body.menu #hud, body.menu #hopper, body.menu #expo, body.menu .ctl, body.menu #peek, body.menu #rotate-x { visibility: hidden; }
 
   /* ---------- settings panel ---------- */
   #tune { position: fixed; z-index: 4; top: calc(max(10px, env(safe-area-inset-top)) + 46px); right: max(10px, env(safe-area-inset-right)); width: 290px; max-height: calc(100vh - 70px); overflow: auto; background: #0f1923f2; border-top: 3px solid var(--red); padding: 12px 14px 14px; display: none; }
@@ -176,7 +222,7 @@
   #hurt { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity .35s; box-shadow: inset 0 0 160px 40px rgba(255, 210, 58, .55); z-index: 5; }
 </style>
 </head>
-<body>
+<body class="menu">
   <canvas id="c"></canvas>
 
   <div id="hud">
@@ -217,10 +263,22 @@
   <div id="tune" class="clip"></div>
 
   <div id="start">
-    <div class="tag">1V1 SPEEDBALL</div>
-    <h1>PXB<br><em>DUEL</em></h1>
-    <div class="sub">Greybox build · practice range vs bot · angles, vision, movement, cover</div>
-    <div id="cards">
+    <div class="mnu-left">
+      <h1 class="logo">pxb: <span>DueL</span></h1>
+      <div class="mnu-mark"><i></i><i></i><b></b></div>
+      <nav class="mnu-list">
+        <button class="mnu" id="go" data-key="↵"><span>PLAY</span></button>
+        <button class="mnu" id="mnuGear" data-key="G"><span>CHARACTER/GEAR</span></button>
+        <button class="mnu" id="mnuSet" data-key="S"><span>SETTINGS</span></button>
+        <button class="mnu" id="mnuExit" data-key="ESC"><span>EXIT</span></button>
+      </nav>
+      <div class="mnu-foot"><span class="diffrow"><span>BOT</span><button class="diff" data-d="easy">EASY</button><button class="diff" data-d="medium">MEDIUM</button><button class="diff" data-d="hard">HARD</button></span><button id="mnuHow" class="mnu-link">HOW TO PLAY</button></div>
+      <div class="ver">BUILD 0.2 · 1V1 SPEEDBALL</div>
+    </div>
+    <div class="mnu-slash"><i></i><i></i><i></i></div>
+    <div id="mnuMsg"></div>
+    <div id="howTo"><div class="how-in">
+      <div id="cards">
       <div class="card clip"><h3>PHONE</h3>
         <p><span class="k">LEFT THUMB</span>Move · push to edge to sprint</p>
         <p><span class="k">RIGHT SIDE</span>Drag to look</p>
@@ -236,9 +294,8 @@
         <p><span class="k">A</span>Mount · <span class="k">L STICK</span>Peek in cover</p>
         <p><span class="k">B</span>Kneel / slide</p></div>
     </div>
-    <div class="diffrow"><span>BOT</span><button class="diff" data-d="easy">EASY</button><button class="diff" data-d="medium">MEDIUM</button><button class="diff" data-d="hard">HARD</button></div>
-    <div><span class="btn-wrap"><button id="go" class="btn clip">PLAY</button></span></div>
-    <div class="ver">BUILD 0.1 · GREYBOX</div>
+      <button class="mnu-link" id="howClose">CLOSE</button>
+    </div></div>
   </div>
 
   <div id="hurt"></div>

@@ -61,6 +61,8 @@ export class Replay {
     }).catch((e) => console.warn('replay body failed to load', e));
   }
 
+  /** your stand-in character (the main menu borrows it) */
+  get avatarBody() { return this.avatar; }
   setKit(k: Kit) { if (this.avatar) applyKit(this.avatar.root, k); }
 
   /** recording clock (paint marks are stamped with it) */
