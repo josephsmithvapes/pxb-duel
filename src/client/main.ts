@@ -216,8 +216,8 @@ const setDiff = (d: Difficulty) => {
 };
 document.querySelectorAll<HTMLButtonElement>('.diff').forEach((b) => b.addEventListener('click', () => setDiff(b.dataset.d as Difficulty)));
 queueMicrotask(() => setDiff(bot.difficulty)); // after the HUD helpers below are defined
-// her role changes each round: keep the label current
-setInterval(() => { const t = `${DIFFICULTY[bot.difficulty].label} · ${ROLES[bot.role].label}`; const el = $('diffLbl'); if (el.textContent !== t) el.textContent = t; }, 250);
+// her role is rolled when a round resets: refresh the label then, not in between
+const roleLbl = () => { $('diffLbl').textContent = `${DIFFICULTY[bot.difficulty].label} · ${ROLES[bot.role].label}`; };
 // Bot Setup saved something (in another tab): apply it to the bot now
 addEventListener('storage', (e) => { if (e.key && e.key.startsWith('pxb.bot')) bot.reloadSetup(); });
 const sfx = new Sfx();
@@ -335,7 +335,7 @@ document.getElementById('go')!.addEventListener('click', () => {
 function roam(toRange: boolean) {
   round = 'idle'; roEl.style.display = 'none'; youOut = null; music.duck(false);
   if (toRange) { player = newPlayer(1); player.x = VENUE.range.x - 2.5; player.z = VENUE.range.lineZ + 1.4; }
-  bot.resetRound(player.z); bot.frozen = true;
+  bot.resetRound(player.z); roleLbl(); bot.frozen = true;
   hopper = HOPPER_CAP; showHopper();
   wasInZone = inStartZone();
   if (!input.touchActive) canvas.requestPointerLock?.();
@@ -360,7 +360,7 @@ type Round = 'idle' | 'countdown' | 'live' | 'over';
 let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
 const countEl = $('count'), roEl = $('roundOver');
 function startRound() {
-  player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
+  player = spawnPlayer(); bot.resetRound(player.z); roleLbl(); bot.frozen = true;
   roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null; pendingEnd = null; saveBtn.textContent = '⬇ SAVE REPLAY';
   hopper = HOPPER_CAP; showHopper();
   round = 'countdown'; countT = 3.0; countEl.style.display = 'flex'; music.duck(true);
