@@ -6,7 +6,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { applyKit, loadKit, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
+import { applyKit, loadKit, MODELS, loadBotModel, BOT_MODEL_KEY, WRAPS, type WrapId, type ModelId, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker } from '../shared/field';
 import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
@@ -40,7 +40,7 @@ let body: BotBody | null = null;
 let paused = false;
 
 const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp.glb')]).then(([g, m]) => {
+Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/marker_tp.glb')]).then(([g, m]) => {
   body = new BotBody(g, m.scene);
   scene.add(body.root);
   let kit: Kit = loadKit(); applyKit(g.scene, kit);
@@ -462,6 +462,10 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   showSel();
 
   // ---- KIT ----
+  heading('MODEL');
+  el('div', { className: 'hint', textContent: 'Which character you are setting up (and the bot plays). Both share the clips and grips.' });
+  const mrow2 = el('div', { className: 'row2' });
+  for (const id of Object.keys(MODELS) as ModelId[]) el('button', { textContent: MODELS[id].label, className: loadBotModel() === id ? 'on' : '', onclick: () => { try { localStorage.setItem(BOT_MODEL_KEY, id); } catch { /* ignore */ } location.reload(); } }, mrow2);
   heading('KIT');
   const krow = el('div', { className: 'row2' });
   for (const t of Object.keys(TEAMS) as TeamId[]) el('button', { textContent: TEAMS[t].label, onclick: () => { kit = { ...kit, team: t }; applyKit(g.scene, kit); } }, krow);
@@ -469,6 +473,8 @@ Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp
   for (const d of Object.keys(DESIGNS) as DesignId[]) el('button', { textContent: DESIGNS[d].label, onclick: () => { kit = { ...kit, design: d }; applyKit(g.scene, kit); } }, drow);
   const prow = el('div', { className: 'row2' });
   for (const d of Object.keys(PANTS_DESIGNS) as PantsDesignId[]) el('button', { textContent: PANTS_DESIGNS[d].label, onclick: () => { kit = { ...kit, pants: d }; applyKit(g.scene, kit); } }, prow);
+  const wrow = el('div', { className: 'row2' });
+  for (const w of Object.keys(WRAPS) as WrapId[]) el('button', { textContent: WRAPS[w].label, onclick: () => { kit = { ...kit, wrap: w }; applyKit(g.scene, kit); } }, wrow);
   const crow = el('div', { className: 'row2' });
   COMBOS.forEach((c, i) => el('button', { textContent: c.label, onclick: () => { kit = { ...kit, combo: i }; applyKit(g.scene, kit); } }, crow));
 

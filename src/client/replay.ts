@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { BotBody } from './bot';
-import { applyKit, type Kit } from './kits';
+import { applyKit, MODELS, type Kit } from './kits';
 
 /**
  * Kill replay: the round is recorded as it's played (her whole pose, a stand-in body for you,
@@ -45,7 +45,7 @@ export class Replay {
     scene.add(this.ballMesh);
     // a stand-in body for you, only seen in the replay
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-    Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp.glb')]).then(([c, mk]) => {
+    Promise.all([ld.loadAsync(MODELS[kit.model ?? 'f1'].file), ld.loadAsync('models/marker_tp.glb')]).then(([c, mk]) => {
       this.avatar = new BotBody(c, mk.scene);
       applyKit(c.scene, kit);
       this.avatar.root.visible = false;

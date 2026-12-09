@@ -5,7 +5,7 @@ import * as THREE from 'three';
 export type TeamId = 'red' | 'blue';
 export type DesignId = 'stripe' | 'chevron' | 'split';
 export type PantsDesignId = 'shards' | 'blocks' | 'bolt' | 'digital';
-export interface Kit { team: TeamId; design: DesignId; number: number; pants: PantsDesignId; combo: number }
+export interface Kit { team: TeamId; design: DesignId; number: number; pants: PantsDesignId; combo: number; wrap?: WrapId; model?: ModelId }
 export const PANTS_DESIGNS: Record<PantsDesignId, { label: string; code: number }> = {
   shards: { label: 'SHARDS', code: 0 },
   blocks: { label: 'BLOCKS', code: 1 },
@@ -198,6 +198,102 @@ export function applyKit(root: THREE.Object3D, kit: Kit) {
       u.uPrimary.value.set(c[0]); u.uSecondary.value.set(c[1]); u.uAccent.value.set(c[2]);
       u.uDesign.value = PANTS_DESIGNS[kit.pants].code;
       m.castShadow = true;
+    } else if (/^Headwrap/.test(m.name)) {
+      const w = kit.wrap ?? 'none';
+      m.visible = w !== 'none';
+      if (m.visible && m.userData.wrap !== w + kit.team) {
+        m.userData.wrap = w + kit.team;
+        m.material = new THREE.MeshStandardMaterial({ map: wrapTexture(w, kit), roughness: 0.85, side: THREE.DoubleSide });
+      }
+      m.castShadow = true;
     } else if (m.name === 'Body' || /Body/.test(m.name)) hideCoveredSkin(m, true);
   });
+}
+
+/** which character model (both share the skeleton, clips and grips) */
+export type ModelId = 'f1' | 'f2';
+export const MODELS: Record<ModelId, { label: string; file: string }> = { f1: { label: 'MODEL 1', file: 'models/player_f.glb' }, f2: { label: 'MODEL 2', file: 'models/player_f2.glb' } };
+export const BOT_MODEL_KEY = 'pxb.botmodel.v1';
+export function loadBotModel(): ModelId { try { const m = localStorage.getItem(BOT_MODEL_KEY); if (m === 'f1' || m === 'f2') return m; } catch { /* ignore */ } return 'f1'; }
+
+/** headwraps: tied round the upper forehead, knot at the back, two tails. Patterns drawn here (original designs). */
+export type WrapId = 'none' | 'blossom' | 'splatter' | 'tiger' | 'stars' | 'camo' | 'flames' | 'team';
+export const WRAPS: Record<WrapId, { label: string }> = {
+  none: { label: 'NONE' }, blossom: { label: 'TEAL BLOSSOM' }, splatter: { label: 'SPLATTER' }, tiger: { label: 'TIGER' },
+  stars: { label: 'STARS' }, camo: { label: 'CAMO' }, flames: { label: 'FLAMES' }, team: { label: 'TEAM' },
+};
+function rng(seed: number) { let x = seed; return () => { x = (x * 1664525 + 1013904223) >>> 0; return x / 4294967296; }; }
+function wrapTexture(w: WrapId, kit: Kit): THREE.CanvasTexture {
+  const W = 1024, H = 128, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d')!, r = rng(w.length * 977 + 13);
+  const fill = (c: string) => { g.fillStyle = c; g.fillRect(0, 0, W, H); };
+  if (w === 'blossom') {
+    fill('#5fd3c6');
+    g.lineCap = 'round';
+    for (let b = 0; b < 7; b++) {
+      // a gnarled branch wandering along the band, twigs off it
+      let x = r() * W, y = r() * H, a = (r() - 0.5) * 0.8, wd = 9 + r() * 6;
+      g.strokeStyle = '#2e3a40';
+      for (let k = 0; k < 26 && wd > 1.2; k++) {
+        const nx = x + Math.cos(a) * 14, ny = y + Math.sin(a) * 14;
+        g.lineWidth = wd; g.beginPath(); g.moveTo(x, y); g.lineTo(nx, ny); g.stroke();
+        if (r() < 0.25) { g.lineWidth = wd * 0.4; g.beginPath(); g.moveTo(nx, ny); g.lineTo(nx + (r() - 0.3) * 30, ny + (r() - 0.5) * 30); g.stroke(); }
+        x = nx; y = ny; a += (r() - 0.5) * 0.7; wd *= 0.94;
+      }
+    }
+    for (let f = 0; f < 46; f++) {
+      const x = r() * W, y = r() * H, s = 6 + r() * 7;
+      g.fillStyle = r() < 0.5 ? '#ff3d7f' : '#ff7aa8';
+      for (let p = 0; p < 5; p++) { const a = p * 1.2566 + r() * 0.2; g.beginPath(); g.ellipse(x + Math.cos(a) * s * 0.6, y + Math.sin(a) * s * 0.6, s * 0.55, s * 0.4, a, 0, 7); g.fill(); }
+      g.fillStyle = '#7a1030'; g.beginPath(); g.arc(x, y, s * 0.22, 0, 7); g.fill();
+    }
+  } else if (w === 'splatter') {
+    fill('#c9cbcd');
+    for (let i = 0; i < 900; i++) {
+      const x = r() * W, y = r() * H, s = Math.pow(r(), 3) * 16 + 0.6;
+      g.fillStyle = ['#ffffff', '#8b8f93', '#5d6166', '#e7e8e9', '#2b2e31'][Math.floor(r() * 5)]; g.globalAlpha = 0.55 + r() * 0.45;
+      g.beginPath(); g.arc(x, y, s, 0, 7); g.fill();
+      if (r() < 0.06) { g.fillRect(x - 0.8, y, 1.6, 10 + r() * 40); }
+    }
+    g.globalAlpha = 1;
+  } else if (w === 'tiger') {
+    fill('#ff8a1f');
+    g.fillStyle = '#121212';
+    for (let i = 0; i < 26; i++) {
+      const x = i * (W / 26) + r() * 14, top = r() < 0.5;
+      g.beginPath(); g.moveTo(x, top ? 0 : H); g.quadraticCurveTo(x + 18 + r() * 14, H / 2, x + 4 + r() * 10, top ? H * (0.55 + r() * 0.35) : H * (0.1 + r() * 0.35));
+      g.quadraticCurveTo(x + 10, H / 2, x + 14, top ? 0 : H); g.fill();
+    }
+  } else if (w === 'stars') {
+    fill('#14224d');
+    g.fillStyle = '#d0213b'; g.fillRect(0, 0, W, 14); g.fillRect(0, H - 14, W, 14);
+    g.fillStyle = '#ffffff';
+    for (let i = 0; i < 30; i++) {
+      const x = (i + 0.5) * (W / 30), y = H / 2 + (i % 2 ? 18 : -18), R = 13;
+      g.beginPath(); for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, rr = k % 2 ? R * 0.42 : R; g.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr); } g.fill();
+    }
+  } else if (w === 'camo') {
+    fill('#4f5a34');
+    const cols = ['#2f3a22', '#6b6a3f', '#3c2e22', '#7f8459'], px = 8;
+    for (let blob = 0; blob < 140; blob++) {
+      const cx = r() * W, cy = r() * H, c = cols[Math.floor(r() * cols.length)];
+      g.fillStyle = c;
+      for (let k = 0; k < 18; k++) g.fillRect(Math.floor((cx + (r() - 0.5) * 50) / px) * px, Math.floor((cy + (r() - 0.5) * 30) / px) * px, px, px);
+    }
+  } else if (w === 'flames') {
+    fill('#0d0d0f');
+    for (const [col, k] of [['#d42a1a', 1], ['#ff7a1a', 0.7], ['#ffd23a', 0.42]] as const) {
+      g.fillStyle = col;
+      for (let i = 0; i < 18; i++) {
+        const y = (i + 0.5) * (H / 18), len = (W * 0.55 + r() * W * 0.35) * k;
+        g.beginPath(); g.moveTo(0, y - 7 * k); g.quadraticCurveTo(len * 0.6, y + (r() - 0.5) * 30, len, y + (r() - 0.5) * 10); g.quadraticCurveTo(len * 0.5, y + 8 * k, 0, y + 7 * k); g.fill();
+      }
+    }
+  } else {
+    const t = TEAMS[kit.team];
+    fill('#' + new THREE.Color(t.primary).getHexString());
+    g.fillStyle = '#' + new THREE.Color(t.secondary).getHexString(); g.fillRect(0, 10, W, 12); g.fillRect(0, H - 22, W, 12);
+  }
+  const tex = new THREE.CanvasTexture(cv); tex.wrapS = THREE.RepeatWrapping; tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+  return tex;
 }

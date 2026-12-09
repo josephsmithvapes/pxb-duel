@@ -2,6 +2,7 @@ import { setVelocity, loadVelocity } from './paint';
 import { startZoneCentre, START_ZONE } from './world';
 import { VENUE } from '../shared/field';
 import { DepthOfField } from './dof';
+import { WRAPS, MODELS, loadBotModel, BOT_MODEL_KEY, type WrapId, type ModelId } from './kits';
 import { Replay } from './replay';
 import { TuckAids, AIDS, saveAids, type AidId } from './tuckaids';
 import '@fontsource/barlow-condensed/500.css';
@@ -108,7 +109,10 @@ paint.weather(world.solids, world.ground); // old dried paint so the field looks
 const brickFor = (side: 1 | -1) => BUNKERS.filter((b) => b.kind === 'brick').reduce((a, b) => (Math.abs(b.z - FIELD.startZ * side) < Math.abs(a.z - FIELD.startZ * side) ? b : a));
 const spawnZ = (side: 1 | -1) => { const b = brickFor(side); return b.z + side * (b.hz + 0.55); };
 const bot = new PeekBot(world.scene, 0, spawnZ(-1));
-bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0 };
+const BOT_WRAP_KEY = 'pxb.botwrap.v1';
+let botWrap: WrapId = 'splatter'; try { const w = localStorage.getItem(BOT_WRAP_KEY); if (w && w in WRAPS) botWrap = w as WrapId; } catch { /* ignore */ }
+if (!kit.wrap) kit = { ...kit, wrap: 'blossom' };
+bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0, wrap: botWrap };
 paint.targets.push(bot);
 // you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
 let taken = 0;
@@ -412,7 +416,10 @@ function buildTunePanel() {
   nl.append(nn, ni);
   const refresh = () => {
     saveKit(kit);
-    bot.setKit({ ...bot.kit, team: otherTeam(kit.team), number: (kit.number + 11) % 100 });
+    bot.setKit({ ...bot.kit, team: otherTeam(kit.team), number: (kit.number + 11) % 100, wrap: botWrap });
+    replay.setKit(kit);
+    wrowY.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === (kit.wrap ?? 'none') ? 'primary' : ''));
+    wrowB.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === botWrap ? 'primary' : ''));
     trow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.team ? 'primary' : ''));
     drow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.design ? 'primary' : ''));
     prow.querySelectorAll('button').forEach((b) => (b.className = b.dataset.v === kit.pants ? 'primary' : ''));
@@ -438,7 +445,31 @@ function buildTunePanel() {
   });
   ni.addEventListener('change', () => { kit = { ...kit, number: Math.max(0, Math.min(99, parseInt(ni.value) || 0)) }; refresh(); });
   const ph = document.createElement('h2'); ph.textContent = 'PANTS'; ph.style.marginTop = '10px';
-  panel.append(kh, trow, drow, nl, ph, prow, crow);
+  // headwraps: yours and hers
+  const wh = document.createElement('h2'); wh.textContent = 'HEADWRAP'; wh.style.marginTop = '10px';
+  const wrowY = document.createElement('div'); wrowY.className = 'row'; wrowY.style.flexWrap = 'wrap';
+  const wrowB = document.createElement('div'); wrowB.className = 'row'; wrowB.style.flexWrap = 'wrap';
+  const wl1 = document.createElement('div'); wl1.className = 'hint'; wl1.textContent = 'YOURS';
+  const wl2 = document.createElement('div'); wl2.className = 'hint'; wl2.textContent = 'HERS';
+  for (const w of Object.keys(WRAPS) as WrapId[]) {
+    const b = document.createElement('button'); b.textContent = WRAPS[w].label; b.dataset.v = w;
+    b.addEventListener('click', () => { kit = { ...kit, wrap: w }; refresh(); }); wrowY.append(b);
+    const b2 = document.createElement('button'); b2.textContent = WRAPS[w].label; b2.dataset.v = w;
+    b2.addEventListener('click', () => { botWrap = w; try { localStorage.setItem(BOT_WRAP_KEY, w); } catch { /* ignore */ } refresh(); }); wrowB.append(b2);
+  }
+  // character models (yours shows in the replay); changing one reloads
+  const mh = document.createElement('h2'); mh.textContent = 'MODEL'; mh.style.marginTop = '10px';
+  const mrowY = document.createElement('div'); mrowY.className = 'row';
+  const mrowB = document.createElement('div'); mrowB.className = 'row';
+  const ml1 = document.createElement('div'); ml1.className = 'hint'; ml1.textContent = 'YOURS (seen in the replay)';
+  const ml2 = document.createElement('div'); ml2.className = 'hint'; ml2.textContent = 'HERS';
+  for (const id of Object.keys(MODELS) as ModelId[]) {
+    const b = document.createElement('button'); b.textContent = MODELS[id].label; if ((kit.model ?? 'f1') === id) b.className = 'primary';
+    b.addEventListener('click', () => { kit = { ...kit, model: id }; saveKit(kit); location.reload(); }); mrowY.append(b);
+    const b2 = document.createElement('button'); b2.textContent = MODELS[id].label; if (loadBotModel() === id) b2.className = 'primary';
+    b2.addEventListener('click', () => { try { localStorage.setItem(BOT_MODEL_KEY, id); } catch { /* ignore */ } location.reload(); }); mrowB.append(b2);
+  }
+  panel.append(kh, trow, drow, nl, ph, prow, crow, wh, wl1, wrowY, wl2, wrowB, mh, ml1, mrowY, ml2, mrowB);
   refresh();
 }
 

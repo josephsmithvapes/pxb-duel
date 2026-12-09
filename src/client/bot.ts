@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { segmentCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
 import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
-import { applyKit, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
+import { applyKit, MODELS, loadBotModel, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
@@ -931,7 +931,7 @@ export class PeekBot implements HitTarget {
     this.home = near; this.takeCover(near, homeZ > near.z ? 1 : -1);
     scene.add(this.group);
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-    Promise.all([ld.loadAsync('models/player_f.glb'), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
+    Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
       this.char = new BotBody(c, m.scene);
       applyKit(c.scene, this.kit);
       for (const o of [this.body, mask, hopper]) o.visible = false;
