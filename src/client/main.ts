@@ -1002,3 +1002,21 @@ function goggleSpray(color?: THREE.Color) {
   clearTimeout(flakeClear); flakeClear = window.setTimeout(() => g.clearRect(0, 0, W, H), 5600);
   sfx.hit?.();
 }
+
+// ---- problems on a device: any script error shows in a small box; ?debug adds a live input readout ----
+{
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99;max-width:70vw;font:11px/1.35 ui-monospace,monospace;color:#fff;background:#000c;padding:6px 8px;white-space:pre-wrap;pointer-events:none;display:none';
+  document.body.append(box);
+  const errs: string[] = [];
+  const show = (m: string) => { if (errs.length > 4 || errs.includes(m)) return; errs.push(m); box.style.display = 'block'; };
+  addEventListener('error', (e) => show('ERR ' + (e.message || e.error) + ' @' + (e.filename || '').split('/').pop() + ':' + e.lineno));
+  addEventListener('unhandledrejection', (e) => show('REJ ' + String((e as PromiseRejectionEvent).reason)));
+  const dbg = new URLSearchParams(location.search).has('debug');
+  if (dbg) box.style.display = 'block';
+  setInterval(() => {
+    if (!dbg && !errs.length) return;
+    const d = input.dbg;
+    box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
+  }, 250);
+}
