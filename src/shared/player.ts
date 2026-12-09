@@ -54,6 +54,8 @@ export interface PlayerState {
   off: number; // 0 = in, 1 = off (smoothed)
   switchT: number; // >0 while switching hands
   runStall: number; runLast: number;
+  /** how you come into the bunker: run in and tuck standing, or C on the way for a slide (close) / dive (far) */
+  entry: 'stand' | 'slide' | 'dive';
 }
 
 export const TUNING = {
@@ -71,7 +73,7 @@ export function newPlayer(side: 1 | -1): PlayerState {
     eyeH: TUNING.eyeStand, lean: 0, leanOffset: 0, popUp: 0, sprinting: false, sprintLock: 0,
     slide: 0, slideDirX: 0, slideDirZ: 0, speed: 0,
     spot: null, lateral: 0, rise: 0, peekSide: 0, offSideT: 0, canFire: true, exposed: 1, backHold: 0, peekLock: 0, peekFlip: 1, peekDepth: 0, head: 0, looking: false, lookCam: 0, peekHeld: 0, lookTimer: 0, gunHand: 'R', switchT: 0, playOff: false, off: 0,
-    runStall: 0, runLast: 0,
+    runStall: 0, runLast: 0, entry: 'stand',
   };
 }
 
@@ -82,7 +84,7 @@ const expo = (v: number, target: number, rate: number, dt: number) => target + (
 function startRun(s: PlayerState, i: PlayerInput) {
   s.spot = mountSpot(i.mountTarget, s.x, s.z, i.oppX, i.oppZ);
   s.mode = 'run'; s.sprinting = true; s.slide = 0; s.lateral = 0; s.rise = 0; s.playOff = false; s.off = 0;
-  s.runStall = 0; s.runLast = Math.hypot(s.spot.x - s.x, s.spot.z - s.z);
+  s.runStall = 0; s.runLast = Math.hypot(s.spot.x - s.x, s.spot.z - s.z); s.entry = 'stand';
 }
 
 export function stepPlayer(s: PlayerState, i: PlayerInput, dt: number) {
@@ -108,7 +110,7 @@ function leaveCover(s: PlayerState) {
   s.spot = null; s.lateral = 0; s.rise = 0; s.peekSide = 0; s.lean = 0; s.playOff = false; s.off = 0;
 }
 
-function stepRun(s: PlayerState, _i: PlayerInput, dt: number) {
+function stepRun(s: PlayerState, i: PlayerInput, dt: number) {
   const sp = s.spot!;
   const b = BUNKERS[sp.bunker];
   // outward normal of the face we're tucking behind
@@ -127,19 +129,27 @@ function stepRun(s: PlayerState, _i: PlayerInput, dt: number) {
     tx = b.x + nx * faceDist + sp.tx * edge; tz = b.z + nz * faceDist + sp.tz * edge;
   }
   const dx = tx - s.x, dz = tz - s.z, d = Math.hypot(dx, dz) || 1;
-  const sliding = dist < TUNING.runSlideDist && tx === sp.x;
-  const speed = sliding ? Math.max(2.2, TUNING.runSpeed * (dist / TUNING.runSlideDist)) : TUNING.runSpeed;
+  // C on the way in: slide if it's close, dive if it's a way off
+  if (i.stance && s.entry === 'stand') s.entry = dist > 4 ? 'dive' : 'slide';
+  const goLow = s.entry !== 'stand';
+  const lowDist = s.entry === 'dive' ? 3.2 : 2.0;
+  const sliding = goLow && dist < lowDist && tx === sp.x;
+  // standing entry: ease off at the end and stop tucked in standing; slide/dive: carry speed in low
+  const speed = sliding ? Math.max(3, TUNING.runSpeed * (0.45 + 0.55 * dist / lowDist))
+    : !goLow && dist < 1.4 && tx === sp.x ? Math.max(1.6, TUNING.runSpeed * dist / 1.4) : TUNING.runSpeed;
   const step = Math.min(d, speed * dt);
   const ox = s.x, oz = s.z;
   [s.x, s.z] = resolveCircle(s.x + (dx / d) * step, s.z + (dz / d) * step, PLAYER_RADIUS);
   const moved = Math.hypot(s.x - ox, s.z - oz);
   s.speed = speed; s.sprinting = !sliding; s.slide = sliding ? 0.2 : 0;
-  s.eyeH = approach(s.eyeH, sliding ? Math.min(sp.eye, TUNING.eyeSlide + 0.1) : TUNING.eyeStand, 6, dt);
+  s.eyeH = approach(s.eyeH, sliding ? Math.min(sp.eye, (s.entry === 'dive' ? TUNING.eyeSlide - 0.12 : TUNING.eyeSlide) + 0.1) : TUNING.eyeStand, sliding ? 9 : 6, dt);
   s.lean = expo(s.lean, 0, 20, dt); s.leanOffset = 0; s.canFire = true; s.exposed = 1;
 
   // arrive, or give up if something is in the way
   const nd = Math.hypot(sp.x - s.x, sp.z - s.z);
   if (nd < 0.12) {
+    // came in low (slide / dive): tucked in low; otherwise standing as tall as the bunker lets you
+    if (s.entry !== 'stand') sp.eye = Math.min(sp.eye, TUNING.eyeKneel - 0.05);
     s.x = sp.x; s.z = sp.z; s.mode = 'cover'; s.peekLock = 0; s.peekDepth = 0; s.sprinting = false; s.slide = 0; s.speed = 0; s.lateral = 0; return;
   }
   if (moved < step * 0.35) s.runStall += dt; else s.runStall = 0; // blocked by something

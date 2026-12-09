@@ -589,7 +589,7 @@ function showTarget() {
   }
   if (mesh) (mesh.material as THREE.MeshStandardMaterial).emissive.setRGB(0.05, 0.22 + 0.08 * Math.sin(performance.now() / 160), 0.2);
   const spot = player.mode === 'run' ? player.spot : target >= 0 ? mountSpot(target, player.x, player.z, bot.group.position.x, bot.group.position.z) : null;
-  marker.visible = !!spot;
+  marker.visible = false; // no pin: the bunker you're looking at lights up, double-tap Space to go
   if (spot) { marker.position.set(spot.x, 0, spot.z); marker.children[1].position.y = 0.55 + Math.sin(performance.now() / 200) * 0.06; }
   mountBtn.classList.toggle('ready', target >= 0);
   mountTxt.textContent = target >= 0 ? 'MOUNT' : player.mode === 'cover' ? 'LEAVE' : 'MOUNT';
@@ -723,7 +723,9 @@ function frame(now: number) {
   const state = player.mode === 'run' ? 'RUN' : player.mode === 'cover' ? (player.rise > 0.5 ? 'TOP' : player.looking ? 'LOOK' : player.peekSide !== 0 ? 'PEEK' : 'COVER') : 'MOVE';
   for (const c of stanceChips) { c.classList.toggle('on', c.dataset.s === state); c.classList.toggle('warn', (c.dataset.s === 'PEEK' || c.dataset.s === 'COVER') && c.dataset.s === state && player.switchT > 0); }
   const roamHint = started && round === 'idle' && player.mode !== 'cover' ? (Math.abs(player.x) > VENUE.netX ? 'THROUGH THE DOOR IN THE NET → WALK INTO THE GREEN START ZONE BY YOUR BRICK TO PLAY' : 'WALK INTO THE GREEN START ZONE BY YOUR BRICK TO PLAY') : '';
-  const hint = roamHint ? roamHint : player.mode === 'cover' ? (player.switchT > 0 ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'TAP ◀ ▶ LOOK · HOLD ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'TAP A / D LOOK · HOLD A / D PEEK · W TOP · C ' + (player.playOff ? 'IN' : 'OFF') + ' · HOLD S LEAVE') : '') : '';
+  const runHint = player.mode === 'run' && player.spot ? (player.entry === 'stand' ? (input.touchActive ? 'TAP ⬇ TO ' : 'C TO ') + (Math.hypot(player.spot.x - player.x, player.spot.z - player.z) > 4 ? 'DIVE IN' : 'SLIDE IN') : player.entry === 'dive' ? 'DIVING IN' : 'SLIDING IN')
+    : target >= 0 && player.mode !== 'cover' ? (input.touchActive ? 'MOUNT TO RUN TO IT' : 'SPACE ×2 TO RUN TO IT') : '';
+  const hint = runHint ? runHint : roamHint ? roamHint : player.mode === 'cover' ? (player.switchT > 0 ? 'SWITCHING HANDS' : player.peekSide === 0 ? (input.touchActive ? 'TAP ◀ ▶ LOOK · HOLD ◀ ▶ PEEK · ▲ TOP · HOLD ▼ LEAVE' : 'TAP A / D LOOK · HOLD A / D PEEK · W TOP · C ' + (player.playOff ? 'IN' : 'OFF') + ' · HOLD S LEAVE') : '') : '';
   coverHint.textContent = hint; coverHint.classList.toggle('on', !!hint);
   drawGauge();
   stanceTxt.textContent = player.mode === 'cover' ? (player.playOff ? 'PLAY IN' : 'PLAY OFF') : player.stance === 'kneel' ? 'STAND' : 'KNEEL';
@@ -743,7 +745,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, input, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };
 
 
 // ---- bot vs bot (?botduel): two bots play rounds, a spectator camera films it ----

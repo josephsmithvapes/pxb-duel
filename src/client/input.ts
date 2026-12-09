@@ -28,6 +28,7 @@ export class Input {
   private fireTouch = -1; private fireLast = { x: 0, y: 0 };
   private stancePressed = false;
   private mountPressed = false;
+  private lastSpace = 0;
   private padStancePrev = false;
   private padMountPrev = false;
   touchActive = false;
@@ -36,7 +37,8 @@ export class Input {
   constructor(canvas: HTMLCanvasElement) {
     addEventListener('keydown', (e) => {
       if (!this.keys.has(e.code) && e.code === 'KeyC') this.stancePressed = true;
-      if (!this.keys.has(e.code) && e.code === 'Space') this.mountPressed = true;
+      // double-tap Space: run to the bunker you're looking at (a single tap does nothing)
+      if (!this.keys.has(e.code) && e.code === 'Space') { const now = performance.now(); if (now - this.lastSpace < 400) { this.mountPressed = true; this.lastSpace = 0; } else this.lastSpace = now; }
       this.keys.add(e.code);
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
