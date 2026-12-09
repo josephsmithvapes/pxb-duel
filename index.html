@@ -1,6 +1,24 @@
 <!doctype html>
 <html lang="en">
 <head>
+<script>
+/* early probe: runs before the game bundle, so it can report why the bundle never started (iOS) */
+(function(){
+  var dbg=/[?&]debug/.test(location.search), msgs=[], box;
+  function mk(){ if(box||!document.body) return; box=document.createElement('div');
+    box.style.cssText='position:fixed;left:6px;top:6px;z-index:2147483647;max-width:92vw;font:11px/1.35 monospace;color:#fff;background:#c00d;padding:6px 8px;white-space:pre-wrap;pointer-events:none';
+    document.body.appendChild(box); }
+  function draw(){ mk(); if(!box) return; box.textContent=msgs.join('\n'); }
+  function add(m){ if(msgs.indexOf(m)<0 && msgs.length<6){ msgs.push(m); draw(); } }
+  window.addEventListener('error',function(e){ add('EARLY ERR '+(e.message||e.error)+' @'+String(e.filename||'').split('/').pop()+':'+e.lineno+(e.target&&e.target.src?' (load fail '+e.target.src.split('/').pop()+')':'')); },true);
+  window.addEventListener('unhandledrejection',function(e){ add('EARLY REJ '+e.reason); });
+  document.addEventListener('DOMContentLoaded',function(){
+    if(dbg) add('probe ok; waiting for game script ('+navigator.userAgent.slice(0,70)+')');
+    setTimeout(function(){ if(!window.__pxbBoot) add('GAME SCRIPT DID NOT FINISH STARTING (module failed to load or threw before the end)'); else if(dbg){ msgs=msgs.filter(function(m){return m.indexOf('waiting')<0}); add('game script started OK'); } },3500);
+  });
+})();
+</script>
+
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />

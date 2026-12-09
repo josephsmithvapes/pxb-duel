@@ -1020,3 +1020,4 @@ function goggleSpray(color?: THREE.Color) {
     box.textContent = errs.join('\n') + (dbg ? `${errs.length ? '\n' : ''}touch start ${d.starts} (ui ${d.ui}) move ${d.moves} end ${d.ends} last ${d.last}\n${input.dbgState} touchActive ${input.touchActive}\nstarted ${started} round ${round} mode ${player.mode} canFire ${player.canFire} hopper ${hopper}\n${innerWidth}x${innerHeight} ${navigator.userAgent.slice(0, 80)}` : '');
   }, 250);
 }
+(window as unknown as { __pxbBoot?: number }).__pxbBoot = 1;
