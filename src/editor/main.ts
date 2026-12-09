@@ -431,8 +431,27 @@ $('download').addEventListener('click', () => {
   // distance from the eye to the bunker face
   const ed = $('easyDist') as HTMLInputElement, dv = $('easyDistV');
   ed.addEventListener('input', () => { dv.textContent = ed.value; const d = $('dist') as HTMLInputElement; d.value = ed.value; d.dispatchEvent(new Event('input')); });
-  const sync = () => { const v = String(Math.round(curDist() * 100)); ed.value = v; dv.textContent = v; };
+  const sync = () => { if (document.activeElement === ed) return; const v = String(Math.round(curDist() * 100)); ed.value = v; dv.textContent = v; };
   setInterval(sync, 700);
+  document.querySelectorAll<HTMLButtonElement>('.bigsl .btns button').forEach((b) => b.addEventListener('click', () => {
+    const d = b.dataset.d!; ed.value = String(d === 'reset' ? 38 : Math.max(6, Math.min(100, +ed.value + +d))); ed.dispatchEvent(new Event('input'));
+  }));
+  // side view: a little box for the camera (your eye), with lines showing what it sees
+  let camBox: THREE.Group | null = null;
+  setInterval(() => {
+    if (!rig) return;
+    if (!camBox) {
+      camBox = new THREE.Group();
+      const m = new THREE.MeshBasicMaterial({ color: 0xff9f1c, depthTest: false });
+      const body = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.09, 0.1), m), lens = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.04, 0.05, 16), m);
+      lens.rotation.x = Math.PI / 2; lens.position.z = -0.075;
+      const h = Math.tan(THREE.MathUtils.degToRad(fpCam.fov / 2)), w = h * fpCam.aspect, L = 0.9, pts: number[] = [];
+      for (const [sx, sy] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) pts.push(0, 0, 0, sx * w * L, sy * h * L, -L);
+      const fr = new THREE.LineSegments(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)), new THREE.LineBasicMaterial({ color: 0xff9f1c, transparent: true, opacity: 0.6, depthTest: false }));
+      camBox.add(body, lens, fr); camBox.traverse((o) => (o.renderOrder = 12)); rig.root.add(camBox);
+    }
+    camBox.visible = view === 'orbit';
+  }, 300);
 }
 
 function loop() {

@@ -729,7 +729,7 @@ function frame(now: number) {
   const kindNow = player.mode === 'cover' && player.spot ? BUNKERS[player.spot.bunker].kind : null;
   // no lean-in now that both hands stay on the marker: the tucked marker needs the room
   const savedDist = kindNow ? (coverCfg[kindNow]?.dist || coverCfg.any?.dist || 0) : 0; // only when you set one in the pose editor
-  const wantIn = savedDist ? Math.max(0, FACE_GAP - savedDist) * (1 - Math.min(1, Math.abs(player.head) / 0.34)) * (player.rise > 0.5 ? 0 : 1) : 0;
+  const wantIn = savedDist ? Math.max(-0.7, FACE_GAP - savedDist) * (1 - Math.min(1, Math.abs(player.head) / 0.34)) * (player.rise > 0.5 ? 0 : 1) : 0;
   leanIn += (wantIn - leanIn) * Math.min(1, dt * 10);
   const nIn = player.spot ? [player.spot.nx, player.spot.nz] : [0, 0];
   camera.position.set(ex + nIn[0] * leanIn, ey, ez + nIn[1] * leanIn);

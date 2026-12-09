@@ -39,6 +39,14 @@
   a { color: var(--ally); }
   .seg.big button { padding: 12px 4px; font-size: 15px; line-height: 1.2; } .seg.big button small { display: block; font: 500 10px 'Barlow', system-ui; letter-spacing: .04em; opacity: .75; margin-top: 2px; }
   .state { font-weight: 800; letter-spacing: .1em; font-size: 12px; margin: 8px 0; padding: 6px 8px; border: 1px solid #ece8e133; } .state.ok { color: var(--ally); } .state.dirty { color: #ffd23f; border-color: #ffd23f; }
+  .bigsl { margin: 10px 0 4px; padding: 10px; border: 1px solid #ece8e133; background: #ffffff08; }
+  .bigsl-h { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; letter-spacing: .12em; font-weight: 700; margin-bottom: 6px; } .bigsl-h b { font-size: 26px; color: var(--ally); letter-spacing: .02em; }
+  #easyDist { -webkit-appearance: none; appearance: none; width: 100%; height: 46px; background: transparent; margin: 0; touch-action: none; }
+  #easyDist::-webkit-slider-runnable-track { height: 12px; background: #ece8e133; border-radius: 6px; }
+  #easyDist::-moz-range-track { height: 12px; background: #ece8e133; border-radius: 6px; }
+  #easyDist::-webkit-slider-thumb { -webkit-appearance: none; width: 38px; height: 38px; margin-top: -13px; border-radius: 50%; background: #ff4655; border: 3px solid #fff; }
+  #easyDist::-moz-range-thumb { width: 32px; height: 32px; border-radius: 50%; background: #ff4655; border: 3px solid #fff; }
+  .bigsl .btns button { padding: 8px 2px; font-size: 13px; }
   #nudge button { padding: 6px 2px; font-size: 11px; }
   details#adv { margin-top: 14px; border-top: 1px solid #ece8e133; padding-top: 8px; } details#adv summary { cursor: pointer; font-size: 12px; letter-spacing: .14em; font-weight: 700; color: var(--dim); }
   @media (max-width: 700px) { #panel { width: 230px; padding: 10px; } }
@@ -59,8 +67,12 @@
       <div class="seg" id="easyView"><button data-v="fp" class="on">👁 FIRST PERSON</button><button data-v="orbit">✋ SIDE VIEW</button></div>
       <div class="hint">FIRST PERSON: just drag on the picture to slide it sideways and up/down; mouse wheel (or NEARER / FARTHER) moves it toward or away from you. Arrow pad = 1 cm nudges. SIDE VIEW: orbit and use the gizmo arrows. The arms follow the marker. Peeking left is the mirror of this, automatic.</div>
       <div class="btns" id="nudge"></div>
-      <label><span>EYE TO BUNKER (CM) · TUCKED</span><span class="v" id="easyDistV">38</span><input type="range" id="easyDist" min="6" max="40" step="1" value="38" /></label>
-      <div class="hint">38 = normal. Smaller = your head leans in toward the bunker when tucked (the game does this once you save a value). The bunker in the picture moves to match.</div>
+      <div class="bigsl">
+        <div class="bigsl-h"><span>EYE → BUNKER · TUCKED</span><b><span id="easyDistV">38</span> cm</b></div>
+        <input type="range" id="easyDist" min="6" max="100" step="1" value="38" />
+        <div class="btns"><button data-d="-10">−10</button><button data-d="-1">−1</button><button data-d="+1">+1</button><button data-d="+10">+10</button><button data-d="reset">38</button></div>
+      </div>
+      <div class="hint">Slide to move the bunker away from your eye (up to 100 cm) or in toward it. 38 = the normal gap. In SIDE VIEW the little orange box is your eye; its lines show what you can see. Smaller than 38 leans your head in when tucked; larger than 38 pushes the camera back from the bunker, in the game too once you save.</div>
       <h2>3 · SAVE, THEN WATCH IT</h2>
       <div class="btns"><button class="primary" id="easySave">SAVE POSES</button><button id="easyReset">RESET THIS POSE</button></div>
       <div id="easyState" class="state ok">✓ NOTHING CHANGED</div>
@@ -80,7 +92,7 @@
       <div class="seg small" id="actionSeg"><button class="on" data-a="rest">REST</button><button data-a="tuck">TUCK</button><button data-a="peekR">PEEK R</button><button data-a="peekL">PEEK L</button><button data-a="top">TOP</button></div>
       <div class="seg small" id="lookSeg" style="display:none"><button data-a="lookRin">LOOK R START</button><button data-a="lookRout">LOOK R OUT</button><button data-a="lookLin">LOOK L START</button><button data-a="lookLout">LOOK L OUT</button></div>
       <div class="hint" id="lookHint" style="display:none!important">Tight tuck (marker up, palm on the bunker): switch to RIGHT to drag the right hand (the marker stays in it) and LEFT to place the open left palm on the bunker.</div>
-      <label><span>DISTANCE TO BUNKER (CM)</span><span class="v" id="distV">18</span><input type="range" id="dist" min="6" max="40" step="1" value="18" /></label>
+      <label><span>DISTANCE TO BUNKER (CM)</span><span class="v" id="distV">18</span><input type="range" id="dist" min="6" max="100" step="1" value="38" /></label>
       <div class="hint">How close your eye sits to the bunker face when tucked, for this bunker. Tuck and look hands move with the bunker.</div>
       <div id="poseInfo" class="hint"></div>
       <div class="btns"><button id="resetPose">RESET THIS POSE</button></div>

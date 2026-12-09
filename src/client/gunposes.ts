@@ -128,7 +128,7 @@ export function defaultPoses(gun: THREE.Object3D, barrel: THREE.Mesh, pivot: THR
 
 // --- how close the eye sits to the bunker face when tucked, per bunker (editor-set) ---
 export const COVER_KEY = 'pxb.cover.v1';
-export const DEFAULT_FACE_DIST = 0.18;
+export const DEFAULT_FACE_DIST = 0.38;
 /** poses are authored with the bunker face this far ahead of the eye */
 export const REF_FACE_DIST = 0.38;
 export type CoverCfg = Record<string, { dist: number }>;
