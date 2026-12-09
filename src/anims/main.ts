@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { applyKit, loadKit, MODELS, loadBotModel, BOT_MODEL_KEY, WRAPS, type WrapId, type ModelId, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker } from '../shared/field';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -323,6 +323,9 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       tg.beginPath(); tg.moveTo(x - 12, 6); tg.lineTo(x + 12, 6); tg.lineTo(x, 28); tg.fill();
       tg.font = 'bold 18px system-ui'; tg.fillText(lbl, lbl === 'END' ? x - 14 - tg.measureText(lbl).width : x + 14, 22);
     }
+    { const sl = body!.poses.clips[c]; if (sl) { const bl = Math.max(0.02, Math.min(sl.blend ?? 0.3, (b - a) / 2));
+      if (sl.start && body!.poses.lib[sl.start]) { tg.fillStyle = 'rgba(60,255,150,.45)'; tg.fillRect(tx(a, L), 40, tx(a + bl, L) - tx(a, L), 28); }
+      if (sl.end && body!.poses.lib[sl.end]) { tg.fillStyle = 'rgba(255,210,58,.5)'; tg.fillRect(tx(b - bl, L), 40, tx(b, L) - tx(b - bl, L), 28); } } }
     const x = tx(t, L); tg.fillStyle = '#fff'; tg.fillRect(x - 1.5, 36, 3, 36);
     tlTime.textContent = t.toFixed(2) + ' s / ' + L.toFixed(2) + ' s';
     tlTrim.textContent = 'START ' + a.toFixed(2) + ' s · END ' + b.toFixed(2) + ' s';
@@ -351,6 +354,68 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   el('button', { textContent: 'SAVE POINTS', className: 'on', onclick: (e: MouseEvent) => { saveTrims(body!.trims); flash(e.target as HTMLButtonElement, 'SAVED'); } }, tlBtns);
   el('button', { textContent: 'CLEAR POINTS', onclick: () => { delete body!.trims[body!.currentClip().replace(/~M$/, '')]; saveTrims(body!.trims); } }, tlBtns);
 
+  // ---- start and end poses: snapshot her as she is now into this clip's start or end, or pick any saved pose ----
+  const tlPoses = document.getElementById('tlPoses')!;
+  const book = body.poses;
+  let showPoses = true;
+  const slotsOf = (c: string) => (book.clips[c] = book.clips[c] ?? {});
+  const poseSel = (which: 'start' | 'end') => {
+    el('label', { textContent: which === 'start' ? 'START POSE' : 'END POSE' }, tlPoses);
+    const s = el('select', { title: 'the pose this clip ' + (which === 'start' ? 'starts from' : 'ends in') + ' (any saved pose)' }, tlPoses);
+    s.onchange = () => { const sl = slotsOf(body!.currentClip()); if (s.value) sl[which] = s.value; else delete sl[which]; savePoses(book); };
+    return s;
+  };
+  const savePose = (which: 'start' | 'end') => (e: MouseEvent) => {
+    const c = body!.currentClip(), id = c + '#' + which;
+    book.lib[id] = body!.capturePose(nice(c) + (which === 'start' ? ' · START' : ' · END'));
+    slotsOf(c)[which] = id; savePoses(book); fillPoseSels(); flash(e.target as HTMLButtonElement, 'SAVED');
+  };
+  el('button', { textContent: '⬤ SAVE AS START POSE', className: 'on', title: 'her pose on screen now (your edits included) becomes where this clip starts', onclick: savePose('start') }, tlPoses);
+  const startSel = poseSel('start');
+  el('button', { textContent: '⬤ SAVE AS END POSE', className: 'on', title: 'her pose on screen now (your edits included) becomes what this clip ends in', onclick: savePose('end') }, tlPoses);
+  const endSel = poseSel('end');
+  el('label', { textContent: 'BLEND' }, tlPoses);
+  const blendR = el('input', { type: 'range', min: '0.05', max: '1.5', step: '0.05', value: '0.3', title: 'how long each pose takes to blend into / out of the clip' }, tlPoses);
+  const blendV = el('label', { textContent: '0.30 s' }, tlPoses);
+  blendR.oninput = () => { slotsOf(body!.currentClip()).blend = +blendR.value; blendV.textContent = (+blendR.value).toFixed(2) + ' s'; savePoses(book); };
+  const showBtn = el('button', { textContent: 'SHOW POSES: ON', className: 'on', title: 'see the clip with its saved poses blended in (they hide while you hold a joint, so you see your edits)', onclick: () => { showPoses = !showPoses; showBtn.textContent = 'SHOW POSES: ' + (showPoses ? 'ON' : 'OFF'); showBtn.classList.toggle('on', showPoses); } }, tlPoses);
+  el('button', { textContent: 'DELETE POSE', title: 'remove the pose picked as START (or END if no start) from the saved list', onclick: () => {
+    const id = startSel.value || endSel.value; if (!id) return;
+    delete book.lib[id]; for (const sl of Object.values(book.clips)) { if (sl.start === id) delete sl.start; if (sl.end === id) delete sl.end; }
+    savePoses(book); fillPoseSels();
+  } }, tlPoses);
+  let poseClip = '';
+  function fillPoseSels() {
+    const c = body!.currentClip(), sl = book.clips[c] ?? {};
+    for (const [s, v] of [[startSel, sl.start], [endSel, sl.end]] as const) {
+      s.innerHTML = ''; el('option', { value: '', textContent: '— NONE (CLIP AS IS) —' }, s);
+      for (const [id, P] of Object.entries(book.lib)) el('option', { value: id, textContent: P.name, selected: id === v }, s);
+    }
+    blendR.value = String(sl.blend ?? 0.3); blendV.textContent = (sl.blend ?? 0.3).toFixed(2) + ' s';
+    poseClip = c;
+  }
+  fillPoseSels();
+
+  // ---- pick what to work on: every move and clip in one list, ◀ ▶ (or [ ]) to step through ----
+  const navSel = document.getElementById('navSel') as HTMLSelectElement;
+  type NavItem = { label: string; play: () => void; clip: () => string };
+  const navItems: NavItem[] = [];
+  const g1 = el('optgroup', { label: 'MOVES' }, navSel), g2 = el('optgroup', { label: 'ALL CLIPS' }, navSel);
+  for (const k of Object.keys(BOT_STATES) as BotState[]) {
+    navItems.push({ label: BOT_STATES[k].label, clip: () => moves[k].clip, play: () => { body!.raise = k === 'out'; body!.play(moves[k].clip, moves[k].fade ?? 0.15, moves[k].speed, k === 'death'); } });
+    el('option', { value: String(navItems.length - 1), textContent: BOT_STATES[k].label.toUpperCase() + '  ·  ' + nice(moves[k].clip) }, g1);
+  }
+  for (const c of clips) {
+    navItems.push({ label: nice(c), clip: () => c, play: () => { body!.raise = false; body!.play(c, 0.2, 1, /death/.test(c)); } });
+    el('option', { value: String(navItems.length - 1), textContent: nice(c) }, g2);
+  }
+  const navGo = (i: number) => { i = (i + navItems.length) % navItems.length; navSel.value = String(i); setPaused(false); navItems[i].play(); };
+  navSel.onchange = () => navGo(+navSel.value);
+  document.getElementById('navPrev')!.onclick = () => navGo(+navSel.value - 1);
+  document.getElementById('navNext')!.onclick = () => navGo(+navSel.value + 1);
+  addEventListener('keydown', (e) => { if ((e.target as HTMLElement).tagName === 'INPUT' || (e.target as HTMLElement).tagName === 'SELECT') return; if (e.key === '[') navGo(+navSel.value - 1); if (e.key === ']') navGo(+navSel.value + 1); });
+  const syncNav = (c: string) => { const cur = navItems[+navSel.value]; if (cur && cur.clip() === c) return; const i = navItems.findIndex((n) => n.clip() === c); if (i >= 0) navSel.value = String(i); };
+
   // keep the panel and handles in step with the live grip
   (window as unknown as { __afterUpdate: () => void }).__afterUpdate = () => {
     if (!body) return;
@@ -368,6 +433,9 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     hdrClip.textContent = nice(c);
     hdrUse.textContent = used.length ? 'USED FOR: ' + used.join(' · ') : 'NOT USED BY ANY MOVE';
     drawTimeline();
+    if (c !== poseClip) fillPoseSels();
+    syncNav(c);
+    body.posesLive = showPoses && !editing;
     if (!(dragging && editing === 'bone')) { const bn = body.poseBones[boneSel.value]; if (bn) { bn.getWorldPosition(bproxy.position); bn.getWorldQuaternion(bproxy.quaternion); } }
   };
 

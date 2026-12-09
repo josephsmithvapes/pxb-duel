@@ -108,6 +108,19 @@ export const BOT_PACK_KEY = 'pxb.botpack.v1';
 export type PackFit = { p: number[]; q: number[]; s: number };
 export function loadPackFit(): PackFit | null { try { return JSON.parse(localStorage.getItem(BOT_PACK_KEY) || 'null'); } catch { return null; } }
 export const BOT_LEVEL_KEY = 'pxb.botlevel.v1';
+/**
+ * Saved poses (Bot Setup): whole-body snapshots, and which one each clip starts from and ends in.
+ * A clip with a start pose begins exactly in it and blends into the clip; one with an end pose blends into it by its end point.
+ */
+export type SavedPose = { name: string; bones: Record<string, number[]>; hips?: number[] };
+export type PoseSlots = { start?: string; end?: string; blend?: number };
+export type PoseBook = { lib: Record<string, SavedPose>; clips: Record<string, PoseSlots> };
+export const BOT_POSES_KEY = 'pxb.botposes.v1';
+export function loadPoses(): PoseBook {
+  try { const b = JSON.parse(localStorage.getItem(BOT_POSES_KEY) || 'null'); if (b && b.lib && b.clips) return b; } catch { /* ignore */ }
+  return { lib: {}, clips: {} };
+}
+export function savePoses(b: PoseBook) { try { localStorage.setItem(BOT_POSES_KEY, JSON.stringify(b)); } catch { /* ignore */ } }
 export function loadLevel(): boolean { try { return localStorage.getItem(BOT_LEVEL_KEY) !== 'off'; } catch { return true; } }
 export function loadAutoMirror(): boolean { try { return localStorage.getItem(BOT_MIRROR_KEY) !== 'off'; } catch { return true; } }
 export function saveAutoMirror(on: boolean) { try { localStorage.setItem(BOT_MIRROR_KEY, on ? 'on' : 'off'); } catch { /* ignore */ } }
@@ -794,6 +807,42 @@ export class BotBody {
     this.cur = a;
   }
 
+  /** saved poses, and whether they show (the editor hides them while you edit, so you see your edits) */
+  poses: PoseBook = loadPoses();
+  posesLive = true;
+  private allBones: THREE.Bone[] | null = null;
+  private bonesList() {
+    if (!this.allBones) { this.allBones = []; this.root.traverse((o) => { const b = o as THREE.Bone; if (b.isBone && !/^spr_/.test(b.name)) this.allBones!.push(b); }); }
+    return this.allBones;
+  }
+  /** her whole body as it is on screen now (every edit included) */
+  capturePose(name: string): SavedPose {
+    const bones: Record<string, number[]> = {};
+    for (const b of this.bonesList()) bones[b.name] = b.quaternion.toArray();
+    const h = this.poseBones['Hips'];
+    return { name, bones, hips: h ? h.position.toArray() : undefined };
+  }
+  /** how much of the start / end pose shows at a clip time */
+  poseWeights(clip: string, t: number): [number, number] {
+    const sl = this.poses.clips[clip]; if (!sl || (!sl.start && !sl.end)) return [0, 0];
+    const [a, b] = this.trimOf(clip), bl = Math.max(0.02, Math.min(sl.blend ?? 0.3, (b - a) / 2));
+    const sm = (x: number) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
+    return [sl.start && this.poses.lib[sl.start] ? 1 - sm((t - a) / bl) : 0, sl.end && this.poses.lib[sl.end] ? sm((t - (b - bl)) / bl) : 0];
+  }
+  private applyPoses() {
+    const c = this.currentClip(); if (!this.cur) return;
+    const sl = this.poses.clips[c]; if (!sl) return;
+    const [ws, we] = this.poseWeights(c, this.cur.time);
+    const q = new THREE.Quaternion(), hips = this.poseBones['Hips'];
+    for (const [id, w] of [[sl.start, ws], [sl.end, we]] as const) {
+      if (!id || w < 1e-3) continue;
+      const P = this.poses.lib[id]; if (!P) continue;
+      for (const b of this.bonesList()) { const v = P.bones[b.name]; if (!v) continue; this.touch(b); b.quaternion.slerp(q.fromArray(v), w); }
+      if (hips && P.hips) { if (!this.hipsPrev) this.hipsPrev = hips.position.clone(); hips.position.lerp(new THREE.Vector3().fromArray(P.hips), w); }
+    }
+    this.root.updateMatrixWorld(true);
+  }
+
   /** lean: -1..1 in world terms along `side` (unit, horizontal): tilt the upper body out past the edge */
   /** bones changed after the mixer this frame, with their clip values, so the next frame starts clean
    *  (clips that don't key a bone leave our changes in place, and they would pile up) */
@@ -959,6 +1008,8 @@ export class BotBody {
       if (!amt) continue;
       for (const f of list) { const thumb = /Thumb/.test(f.name); fingerOffset(f, new THREE.Quaternion().setFromEuler(curlE.set(0, 0, amt * (thumb ? 0.5 : 1.3)))); }
     }
+    // saved start / end poses for this clip (Bot Setup)
+    if (this.posesLive) this.applyPoses();
     // a quick flinch on top of whatever is playing
     if (this.spine && flinch > 0) this.touch(this.spine);
     if (this.spine && flinch > 0) this.spine.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-flinch * 0.35, 0, 0)));

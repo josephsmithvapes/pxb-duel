@@ -29,14 +29,21 @@
     #timeline canvas { width: 100%; height: 54px; cursor: pointer; touch-action: none; }
     #timeline .row2 button { font-size: 12px; padding: 5px 6px; }
     #timeline .tl { font-size: 12px; opacity: .75; display: flex; justify-content: space-between; margin-bottom: 4px; }
+    #nav { pointer-events: auto; display: flex; gap: 4px; align-items: stretch; margin-bottom: 4px; }
+    #nav button { width: auto; margin: 0; padding: 4px 12px; text-align: center; }
+    #nav select { flex: 1; min-width: 260px; background: #1c2530; color: #ece8e1; border: 1px solid #2a3440; font: inherit; font-size: 15px; letter-spacing: .06em; padding: 4px 6px; }
+    #timeline .poses { margin-top: 4px; align-items: center; }
+    #timeline .poses select { background: #1c2530; color: #ece8e1; border: 1px solid #2a3440; font: inherit; font-size: 12px; padding: 4px; max-width: 220px; }
+    #timeline .poses button { flex: 0 1 auto; }
+    #timeline .poses label { font-size: 12px; opacity: .8; letter-spacing: .08em; }
     #info { position: fixed; right: 14px; bottom: 12px; font-size: 14px; opacity: .8; }
   </style>
 </head>
 <body>
   <div id="panel"><h1>BOT SETUP</h1><div id="list"></div></div>
   <div id="info"></div>
-  <div id="clipHdr"><b id="hdrClip">—</b><span id="hdrUse"></span><em id="hdrSel">CLICK A DOT ON HER TO GRAB A JOINT · CLICK AGAIN: MOVE ↔ ROTATE · ESC LETS GO</em></div>
-  <div id="timeline"><div class="tl"><span id="tlTime">0.00 s</span><span id="tlTrim"></span></div><canvas id="tlc" width="1200" height="108"></canvas><div class="row2" id="tlBtns"></div></div>
+  <div id="clipHdr"><div id="nav"><button id="navPrev" title="previous ( [ )">◀</button><select id="navSel"></select><button id="navNext" title="next ( ] )">▶</button></div><b id="hdrClip">—</b><span id="hdrUse"></span><em id="hdrSel">CLICK A DOT ON HER TO GRAB A JOINT · CLICK AGAIN: MOVE ↔ ROTATE · ESC LETS GO</em></div>
+  <div id="timeline"><div class="tl"><span id="tlTime">0.00 s</span><span id="tlTrim"></span></div><canvas id="tlc" width="1200" height="108"></canvas><div class="row2" id="tlBtns"></div><div class="row2 poses" id="tlPoses"></div></div>
   <script type="module" src="/src/anims/main.ts"></script>
 </body>
 </html>

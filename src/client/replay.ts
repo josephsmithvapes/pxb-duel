@@ -29,6 +29,10 @@ export class Replay {
   private avatar: BotBody | null = null;
   private avatarClip = '';
   private ballMesh: THREE.InstancedMesh;
+  /** the kill ball, close up: a detailed glossy shell with its seam, spinning as it flies */
+  private hero: THREE.Mesh;
+  private spin = 0;
+  private kPrev = new THREE.Vector3();
   private col = new THREE.Color();
   private m = new THREE.Matrix4();
   /** time the kill happened, and who won */
@@ -43,6 +47,10 @@ export class Replay {
     this.ballMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.013, 8, 6), new THREE.MeshBasicMaterial(), 256);
     this.ballMesh.count = 0; this.ballMesh.frustumCulled = false; this.ballMesh.visible = false;
     scene.add(this.ballMesh);
+    this.hero = new THREE.Mesh(new THREE.SphereGeometry(0.0205, 48, 32), new THREE.MeshPhysicalMaterial({
+      map: ballShellTexture(), roughness: 0.18, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06, sheen: 0.2,
+    }));
+    this.hero.visible = false; this.hero.frustumCulled = false; scene.add(this.hero);
     // a stand-in body for you, only seen in the replay
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     Promise.all([ld.loadAsync(MODELS[kit.model ?? 'f1'].file), ld.loadAsync('models/marker_tp.glb')]).then(([c, mk]) => {
@@ -161,7 +169,7 @@ export class Replay {
     this.playing = false;
     this.botStains?.(Infinity);
     if (this.avatar) this.avatar.root.visible = false;
-    this.ballMesh.visible = false; this.ballMesh.count = 0;
+    this.ballMesh.visible = false; this.ballMesh.count = 0; this.hero.visible = false;
     // keep this round as it is (so it can be played again / saved); the next round resets it
     this.recordUntil = this.time; this.played = true;
     this.onDone?.();
@@ -228,7 +236,18 @@ export class Replay {
       this.m.makeTranslation(bs[j * 6], bs[j * 6 + 1], bs[j * 6 + 2]);
       this.ballMesh.setMatrixAt(drawn, this.m); this.ballMesh.setColorAt(drawn++, this.col.setRGB(bs[j * 6 + 3], bs[j * 6 + 4], bs[j * 6 + 5]));
     }
-    if (kOn) { this.m.makeScale(1.6, 1.6, 1.6).setPosition(this.kp); this.ballMesh.setMatrixAt(drawn, this.m); this.ballMesh.setColorAt(drawn++, this.kcol); }
+    this.hero.visible = kOn;
+    if (kOn) {
+      // spins about the axis across its flight (wall-clock rate, so it reads in slow motion), with a slight wobble
+      const v = this.ballAt(this.tPlay - 0.004, this.kPrev) ? this.kp.clone().sub(this.kPrev) : new THREE.Vector3(0, 0, 1);
+      if (v.lengthSq() < 1e-12) v.set(0, 0, 1);
+      v.normalize();
+      const axis = new THREE.Vector3().crossVectors(v, new THREE.Vector3(0, 1, 0)); if (axis.lengthSq() < 1e-6) axis.set(1, 0, 0); axis.normalize();
+      this.spin += dt * Math.PI * 2 * 2.2;
+      this.hero.quaternion.setFromAxisAngle(axis, this.spin).multiply(new THREE.Quaternion().setFromAxisAngle(v, Math.sin(this.spin * 0.37) * 0.35));
+      this.hero.position.copy(this.kp);
+      (this.hero.material as THREE.MeshPhysicalMaterial).color.copy(this.kcol);
+    }
     n = drawn;
     this.ballMesh.count = n; this.ballMesh.instanceMatrix.needsUpdate = true; if (this.ballMesh.instanceColor) this.ballMesh.instanceColor.needsUpdate = true;
 
@@ -271,4 +290,21 @@ export class Replay {
     }
     camera.updateMatrixWorld();
   }
+}
+
+/** a paintball's shell: gelatin with a faint marbled swirl and the seam round its middle (tinted by the ball colour) */
+function ballShellTexture() {
+  const W = 512, H = 256, c = document.createElement('canvas'); c.width = W; c.height = H;
+  const g = c.getContext('2d')!;
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+  // marbling: soft lighter / darker streaks wrapping round
+  for (let i = 0; i < 26; i++) {
+    const y = Math.random() * H, amp = 8 + Math.random() * 26, ph = Math.random() * 6.3, f = 1 + Math.floor(Math.random() * 3);
+    g.strokeStyle = Math.random() < 0.5 ? 'rgba(255,255,255,0.55)' : 'rgba(0,0,0,0.13)'; g.lineWidth = 3 + Math.random() * 10;
+    g.beginPath(); for (let x = 0; x <= W; x += 8) { const yy = y + Math.sin(x / W * Math.PI * 2 * f + ph) * amp; if (x) g.lineTo(x, yy); else g.moveTo(x, yy); } g.stroke();
+  }
+  // the seam: a thin ridge round the equator with a shadow line either side
+  g.fillStyle = 'rgba(0,0,0,0.38)'; g.fillRect(0, H / 2 - 4, W, 2); g.fillRect(0, H / 2 + 2, W, 2);
+  g.fillStyle = 'rgba(255,255,255,0.75)'; g.fillRect(0, H / 2 - 2, W, 4);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
 }
