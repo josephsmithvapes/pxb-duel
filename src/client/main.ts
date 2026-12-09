@@ -563,6 +563,7 @@ let lastLook = { x: 0, y: 0 };
 function frame(now: number) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (duel) { duelFrame(dt); return; }
   const i = input.read(dt);
   lastLook = { x: i.lookX, y: i.lookY };
   tickRound(dt);
@@ -700,3 +701,89 @@ requestAnimationFrame(frame);
 
 // expose for automated checks
 (window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; } };
+
+
+// ---- bot vs bot (?botduel): two bots play rounds, a spectator camera films it ----
+const duelParams = new URLSearchParams(location.search);
+const duel = duelParams.has('botduel');
+let duelFrame: (dt: number) => void = () => {};
+if (duel) {
+  started = true;
+  document.getElementById('start')!.style.display = 'none';
+  document.body.classList.add('duel');
+  const st = document.createElement('style');
+  st.textContent = 'body.duel #hud > *:not(#duelBar), body.duel #tuneBtn, body.duel #hopper, body.duel #expo, body.duel #chronoHud { display: none !important; } #duelBar { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 0; font: 800 20px/1 var(--font); letter-spacing: .12em; z-index: 6; } #duelBar span { padding: 9px 16px; } #duelBar .a { background: #ff4655; color: #fff; } #duelBar .b { background: #1f6fd0; color: #fff; } #duelBar .m { background: #ece8e1; color: #0f1923; font-size: 13px; padding: 12px 12px; } #duelMsg { position: fixed; left: 50%; top: 42%; transform: translate(-50%,-50%); font: 900 64px/1 var(--font); letter-spacing: .12em; color: #fff; text-shadow: 0 4px 20px #000a; z-index: 6; pointer-events: none; }';
+  document.head.append(st);
+  const bar = document.createElement('div'); bar.id = 'duelBar'; bar.innerHTML = '<span class="a" id="dA">RED 0</span><span class="m" id="dR">BOT 1v1 · ROUND 1</span><span class="b" id="dB">0 BLUE</span>';
+  const msg = document.createElement('div'); msg.id = 'duelMsg';
+  document.body.append(bar, msg);
+  // the second bot plays your side: your kit, the other model, pink paint
+  const diff = (duelParams.get('diff') as Difficulty) || 'hard';
+  const botA = new PeekBot(world.scene, 0, spawnZ(1), loadBotModel() === 'f1' ? 'f2' : 'f1');
+  botA.team = 0; botA.ballColor = 0xff4fa3; botA.kit = { ...kit, wrap: kit.wrap ?? 'blossom' };
+  paint.targets.splice(0, paint.targets.length, bot, botA);
+  for (const b of [bot, botA]) { b.difficulty = diff; b.roundMode = true; }
+  const eye = (b: PeekBot) => b.group.position.clone().add(new THREE.Vector3(0, 1.25, 0));
+  let phase: 'count' | 'live' | 'over' = 'count', t = 0, roundN = 1, sA = 0, sB = 0, winner: PeekBot | null = null, loser: PeekBot | null = null;
+  const reset = () => {
+    paint.clearSplats();
+    bot.resetRound(spawnZ(1)); botA.resetRound(spawnZ(-1));
+    bot.frozen = botA.frozen = true; bot.hittable = botA.hittable = false;
+    phase = 'count'; t = 3; winner = loser = null;
+    document.getElementById('dR')!.textContent = 'BOT 1v1 · ROUND ' + roundN;
+  };
+  bot.onHitCb = () => { if (phase === 'live') { winner = botA; loser = bot; } };
+  botA.onHitCb = () => { if (phase === 'live') { winner = bot; loser = botA; } };
+  reset();
+  const camPos = new THREE.Vector3(18, 10, 0), camLook = new THREE.Vector3();
+  let orbitA = 0, lastShot = -1, cut = true;
+  duelFrame = (dt: number) => {
+    t -= dt;
+    if (phase === 'count') {
+      msg.textContent = t > 0 ? String(Math.ceil(t)) : 'GO';
+      if (t <= 0) { phase = 'live'; bot.frozen = botA.frozen = false; bot.hittable = botA.hittable = true; t = 0.7; }
+    } else if (phase === 'live') {
+      if (t <= 0) msg.textContent = '';
+      if (winner) {
+        phase = 'over'; t = 4.2; bot.hittable = botA.hittable = false;
+        if (winner === botA) sA++; else sB++;
+        document.getElementById('dA')!.textContent = 'RED ' + sA; document.getElementById('dB')!.textContent = sB + ' BLUE';
+        msg.textContent = (winner === botA ? 'RED' : 'BLUE') + ' WINS';
+      }
+    } else if (t <= 0) { roundN++; reset(); msg.textContent = ''; }
+    else if (t < 3) msg.textContent = '';
+    if (phase === 'over') winner!.frozen = true;
+    // both play: each sees the other
+    const pa = botA.group.position, pb = bot.group.position;
+    bot.update(dt, pa.x, pa.z, { x: pa.x, z: pa.z, eye: eye(botA), paint });
+    botA.update(dt, pb.x, pb.z, { x: pb.x, z: pb.z, eye: eye(bot), paint });
+    paint.update(dt); world.tick(dt); puffs.update(dt);
+    // camera: a slow orbit high over the field watching both; after a hit, in close on the one who's out
+    let wantPos: THREE.Vector3, wantLook: THREE.Vector3;
+    if (phase === 'over' && loser) {
+      const L = loser.group.position, W = winner!.group.position, away = L.clone().sub(W).setY(0).normalize();
+      wantLook = L.clone().setY(1.1);
+      wantPos = L.clone().addScaledVector(away, -3.2).add(new THREE.Vector3(1.4, 1.6, 0));
+    } else {
+      // cut between shots every few seconds: over red's shoulder, a low side view, over blue's shoulder
+      orbitA += dt;
+      const shot = Math.floor(orbitA / 4.5) % 3;
+      if (shot !== lastShot) { lastShot = shot; cut = true; }
+      const mid = pa.clone().add(pb).multiplyScalar(0.5);
+      if (shot === 1) {
+        wantLook = mid.clone().setY(0.9);
+        wantPos = new THREE.Vector3(14, 4.2, mid.z + 3);
+      } else {
+        const me = shot === 0 ? pa : pb, them = shot === 0 ? pb : pa;
+        const to = them.clone().sub(me).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x);
+        wantPos = me.clone().addScaledVector(to, -2.6).addScaledVector(side, 0.9).setY(2.0);
+        wantLook = me.clone().addScaledVector(to, 9).setY(1.0);
+      }
+    }
+    const k = cut ? 1 : Math.min(1, dt * (phase === 'over' ? 2.2 : 3));
+    cut = false;
+    camPos.lerp(wantPos, k); camLook.lerp(wantLook, k);
+    camera.position.copy(camPos); camera.up.set(0, 1, 0); camera.lookAt(camLook); camera.updateMatrixWorld();
+    renderer.clear(); renderer.render(world.scene, camera);
+  };
+}

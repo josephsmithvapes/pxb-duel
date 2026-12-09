@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { segmentCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
 import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
-import { applyKit, MODELS, loadBotModel, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
+import { applyKit, MODELS, loadBotModel, type ModelId, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 
@@ -875,6 +875,8 @@ export interface BotView { x: number; z: number; eye: THREE.Vector3; paint: Pain
 export class PeekBot implements HitTarget {
   group = new THREE.Group();
   team = 1;
+  /** paint colour of her balls */
+  ballColor = 0xffd23a;
   private body: THREE.Mesh;
   private offset = 0; private target = 0; private timer = 1.5; private out = false;
   private flash = 0;
@@ -918,7 +920,7 @@ export class PeekBot implements HitTarget {
     return out;
   }
 
-  constructor(scene: THREE.Scene, homeX: number, homeZ: number) {
+  constructor(scene: THREE.Scene, homeX: number, homeZ: number, model: ModelId = loadBotModel()) {
     const mat = new THREE.MeshToonMaterial({ color: 0x2c4f86 });
     this.body = new THREE.Mesh(new THREE.CapsuleGeometry(0.27, 1.15, 6, 12), mat);
     this.body.position.y = 0.85;
@@ -931,7 +933,7 @@ export class PeekBot implements HitTarget {
     this.home = near; this.takeCover(near, homeZ > near.z ? 1 : -1);
     scene.add(this.group);
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-    Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
+    Promise.all([ld.loadAsync(MODELS[model].file), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
       this.char = new BotBody(c, m.scene);
       applyKit(c.scene, this.kit);
       for (const o of [this.body, mask, hopper]) o.visible = false;
@@ -985,7 +987,7 @@ export class PeekBot implements HitTarget {
     const sp = THREE.MathUtils.degToRad(D.spread) * Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2;
     const ortho = new THREE.Vector3(0, 1, 0).cross(dir).normalize(), up = dir.clone().cross(ortho).normalize();
     dir.addScaledVector(ortho, Math.cos(a) * Math.tan(sp)).addScaledVector(up, Math.sin(a) * Math.tan(sp)).normalize();
-    v.paint.fire(muzzle, dir, 0xffd23a, this.team, muzzle);
+    v.paint.fire(muzzle, dir, this.ballColor, this.team, muzzle);
   }
 
   update(dt: number, faceX: number, faceZ: number, view?: BotView) {
