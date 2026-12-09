@@ -103,6 +103,12 @@ export const STRIDE: Record<string, number> = {
   walk_crouching_left: 3.61, walk_crouching_right: 3.92, walk_crouching_forward: 3.27,
   m_run_fast_2_inplace: 6.91, m_Running: 4.74, m_Walking: 1.51,
 };
+/** per-clip stride speed / direction measured in the editor (MEASURE), layered over the table above */
+export const STRIDE_KEY = 'pxb.stride.v1';
+export function loadStride() {
+  try { const o = JSON.parse(localStorage.getItem(STRIDE_KEY) || '{}') as Record<string, { v: number; d: [number, number] }>; for (const [k, m] of Object.entries(o)) { STRIDE[k] = m.v; STRIDE_DIR[k] = m.d; } } catch { /* ignore */ }
+}
+export function saveStride(o: Record<string, { v: number; d: [number, number] }>) { try { localStorage.setItem(STRIDE_KEY, JSON.stringify(o)); } catch { /* ignore */ } }
 /** which way each stride clip carries the body, in her own frame (x = her left, z = forward) */
 export const STRIDE_DIR: Record<string, [number, number]> = {
   walk_left: [1, 0], walk_right: [-1, 0], walk_forward: [0, 1], walk_backward: [0, -1],
@@ -146,8 +152,12 @@ export function stanceOptions(h: number): [PeekStance, number][] {
  * She dives instead of sliding when the next bunker is further than `diveAt`.
  */
 export const BOT_LEG_KEY = 'pxb.botleg.v1';
-export interface LegCfg { slideTravel: number; slideEntry: number; diveTravel: number; diveEntry: number; diveAt: number }
-export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6 };
+export interface LegCfg {
+  slideTravel: number; slideEntry: number; diveTravel: number; diveEntry: number; diveAt: number;
+  /** ground speeds (m/s): sprint between bunkers, the flank run, the crouched breakout run, the sideways peek step cap, and the walk-off after a hit (0 = at the clip's own pace) */
+  sprint: number; flank: number; breakout: number; peek: number; walkoff: number;
+}
+export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6, sprint: 6.5, flank: 5, breakout: 4.2, peek: 5, walkoff: 0 };
 export function loadLeg(): LegCfg { try { return { ...LEG_DEFAULT, ...JSON.parse(localStorage.getItem(BOT_LEG_KEY) || '{}') }; } catch { return { ...LEG_DEFAULT }; } }
 export function saveLeg(c: LegCfg) { try { localStorage.setItem(BOT_LEG_KEY, JSON.stringify(c)); } catch { /* ignore */ } }
 export interface SlidePlan { sd: number; V: number; ra: number; ts: number; T: number; v0: number; Ts: number; dur: number }
@@ -520,6 +530,27 @@ export class BotBody {
   curTime() { return this.cur?.time ?? 0; }
   seek(t: number) { if (this.cur) { this.cur.time = t; this.cur.paused = false; } }
   clipNames() { return [...this.clips.keys()].filter((n) => !this.isMirror(n)); }
+  /**
+   * How fast and which way a walk/run clip's legs carry the body (m/s at normal playback, in her frame: x = left, z = forward),
+   * from the planted foot: while a foot is on the ground it travels back at body speed.
+   */
+  measureStride(name: string): { v: number; d: [number, number]; contact: number } | null {
+    if (!this.clips.has(this.base(name))) return null;
+    const [t0, t1] = this.trimOf(name), L = t1 - t0, N = Math.max(30, Math.round(L * 60)), dt = L / N;
+    if (L < 0.2) return null;
+    const keep = { clip: this.currentClip() };
+    this.play(name, 0, 1); this.update(0, 0, 0); this.root.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(this.root.matrixWorld).invert();
+    const R: THREE.Vector3[] = [], Lf: THREE.Vector3[] = [];
+    for (let i = 0; i <= N; i++) { this.seek(t0 + L * i / N); this.update(0, 0, 0); R.push(this.animFoot.R.pos.clone().applyMatrix4(inv)); Lf.push(this.animFoot.L.pos.clone().applyMatrix4(inv)); }
+    const minY = Math.min(...R.map((p) => p.y), ...Lf.map((p) => p.y)), vx: number[] = [], vz: number[] = [];
+    for (const F of [R, Lf]) for (let i = 1; i <= N; i++) if (F[i].y < minY + 0.035 && F[i - 1].y < minY + 0.035) { vx.push(-(F[i].x - F[i - 1].x) / dt); vz.push(-(F[i].z - F[i - 1].z) / dt); }
+    this.play(keep.clip, 0, 1);
+    if (vx.length < 4) return null;
+    const med = (a: number[]) => { const b = [...a].sort((x, y) => x - y); return b[Math.floor(b.length / 2)]; };
+    const x = med(vx), z = med(vz), v = Math.hypot(x, z);
+    return v < 0.15 ? { v: 0, d: [0, 0], contact: vx.length } : { v: +v.toFixed(2), d: [+(x / v).toFixed(3), +(z / v).toFixed(3)], contact: vx.length };
+  }
   /** a copy of a clip under a new name, so it can carry its own saved pose and grip */
   aliasClip(name: string, from: string) {
     const src = this.clips.get(from); if (!src || this.clips.has(name)) return;
@@ -1370,18 +1401,17 @@ export class PeekBot implements HitTarget {
   }
   autoMirror = loadAutoMirror();
   /** Bot Setup saved something (maybe in another tab): pick it up now */
-  reloadSetup() { this.leg = loadLeg(); this.moves = loadBotMoves(); if (this.char) sanitizeMoves(this.moves, (n) => this.char!.hasClip(n)); this.trans = loadTrans(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
+  reloadSetup() { loadStride(); this.leg = loadLeg(); this.moves = loadBotMoves(); if (this.char) sanitizeMoves(this.moves, (n) => this.char!.hasClip(n)); this.trans = loadTrans(); this.autoMirror = loadAutoMirror(); if (this.char) this.char.levelOn = loadLevel(); this.char?.reloadGrips(); }
   kit: Kit = { team: 'blue', design: 'chevron', number: 23, pants: 'bolt', combo: 0 };
   setKit(k: Kit) { this.kit = k; if (this.char) applyKit(this.char.root, k); }
   private time = 0; private flinch = 0;
 
   /** the next bunker toward you, on her side of the field (or the centre) */
-  private static SPRINT = 6.5;
-  private leg = loadLeg();
+  private leg = ((): LegCfg => { loadStride(); return loadLeg(); })();
   /** timing for a slide / dive leg, or just a plain run when it's neither */
   private legTime(dist: number, kind: string | undefined) {
-    if (kind === 'slide' || kind === 'dive') { const sl = slidePlan(dist, kind, this.leg, PeekBot.SPRINT); return { dur: sl.dur, sl }; }
-    return { dur: Math.max(dist / (kind === 'flank' ? 5 : PeekBot.SPRINT), 0.05), sl: undefined };
+    if (kind === 'slide' || kind === 'dive') { const sl = slidePlan(dist, kind, this.leg, this.leg.sprint); return { dur: sl.dur, sl }; }
+    return { dur: Math.max(dist / (kind === 'flank' ? this.leg.flank : this.leg.sprint), 0.05), sl: undefined };
   }
   /** a sprint from `from` into cover at `nb`: slides in if it's close, dives in if it's far */
   private legTo(from: THREE.Vector3, nb: Bunker, oppZ: number) {
@@ -1464,7 +1494,7 @@ export class PeekBot implements HitTarget {
         this.dead = 1;
         const p = this.group.position, w = this.walkOff[0];
         if (w) {
-          const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz), step = Math.min(d, Math.min((STRIDE[this.moves.out.clip.replace(/~M$/, '')] ? STRIDE[this.moves.out.clip.replace(/~M$/, '')] * 0.9 : 1.25), this.groundSpeed + 4 * dt + 0.3) * dt);
+          const dx = w.x - p.x, dz = w.z - p.z, d = Math.hypot(dx, dz), step = Math.min(d, Math.min(this.leg.walkoff > 0 ? this.leg.walkoff : (STRIDE[this.moves.out.clip.replace(/~M$/, '')] ?? 1.4) * 0.9, this.groundSpeed + 4 * dt + 0.3) * dt);
           if (d > 1e-3) {
             p.x += dx / d * step; p.z += dz / d * step;
             // turn toward where she's walking, not snap
@@ -1494,7 +1524,7 @@ export class PeekBot implements HitTarget {
       // which way she runs, as she faces her opponent: to her left or her right
       const f = new THREE.Vector3(faceX - sp.x, 0, faceZ - sp.z).normalize(), left = new THREE.Vector3(0, 1, 0).cross(f);
       const lat = to.clone().sub(sp).dot(left);
-      this.run = { from: sp.clone(), to, t: 0, dur: this.moveLen('breakout') + Math.max(0.3, dist / 4.2), next: nb, kind: 'breakout', side: lat >= 0 ? 'L' : 'R' };
+      this.run = { from: sp.clone(), to, t: 0, dur: this.moveLen('breakout') + Math.max(0.3, dist / this.leg.breakout), next: nb, kind: 'breakout', side: lat >= 0 ? 'L' : 'R' };
     } else if (this.run) {
       // pushing up: sprint to the next bunker (hard bots shoot on the move)
       const r = this.run; r.t += dt;
@@ -1521,7 +1551,7 @@ export class PeekBot implements HitTarget {
       if (k >= 1 && r.path && r.path.length) {
         const nx = r.path.shift()!;
         this.run = { from: r.to.clone(), to: nx.to, t: 0, ...this.legTime(r.to.distanceTo(nx.to), nx.kind), next: r.next, kind: nx.kind, path: r.path };
-      } else if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / 5.5, next: r.next }; }
+      } else if (k >= 1 && r.then) { this.run = { from: r.to.clone(), to: r.then, t: 0, dur: r.to.distanceTo(r.then) / (this.leg.sprint * 0.85), next: r.next }; }
       else if (k >= 1) {
         this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.timer = rnd(D.tucked) * 0.6;
         // what the move ends in (Bot Setup): straight out aiming, or tucked in
@@ -1550,7 +1580,7 @@ export class PeekBot implements HitTarget {
       }
       const rate = this.out ? 1 / 0.15 : 1 / 0.1;
       const d = this.target - this.offset;
-      this.offset += Math.sign(d) * Math.min(Math.abs(d), Math.min(rate * this.peekDist, 5) * dt); // her legs can't step faster than ~5 m/s sideways
+      this.offset += Math.sign(d) * Math.min(Math.abs(d), Math.min(rate * this.peekDist, this.leg.peek) * dt); // her legs can't step faster than this sideways
       this.group.position.set(this.cover.x + this.offset, 0, this.coverZ);
       this.group.lookAt(faceX, 0, faceZ);
       // out and settled: shoot at you after her reaction time

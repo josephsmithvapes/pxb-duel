@@ -9,7 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { applyKit, loadKit, MODELS, loadBotModel, BOT_MODEL_KEY, WRAPS, type WrapId, type ModelId, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker } from '../shared/field';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, loadLeg, saveLeg, slidePlan, slidePos, type SlidePlan, STANCES, STANCE_LABEL, STANCE_CLIPS, type PeekStance, type BotState } from '../client/bot';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, loadLeg, saveLeg, slidePlan, slidePos, type SlidePlan, STRIDE, STRIDE_DIR, STRIDE_KEY, loadStride, saveStride, STANCES, STANCE_LABEL, STANCE_CLIPS, type PeekStance, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -92,6 +92,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
   heading('BOT MOVES');
   el('div', { className: 'hint', textContent: 'Pick the clip for each move. ★ = your custom clips. Saved moves apply in the game after a refresh.' });
   const moves = loadBotMoves();
+  loadStride();
   const legCfg = loadLeg();
   let autoMirror = loadAutoMirror();
   const amBtn = el('button', {});
@@ -624,7 +625,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       if (c.classList.contains('grp') && tabOf[c.textContent ?? '']) cur = tabOf[c.textContent ?? ''];
       c.dataset.tab = cur;
     }
-    const subTabs: [string, string][] = [['moves', 'MOVES'], ['trans', 'TRANSITIONS'], ['pose', 'POSE / GRIP'], ['clips', 'ALL CLIPS'], ['scene', 'SCENE / KIT']];
+    const subTabs: [string, string][] = [['moves', 'MOVES'], ['trans', 'TRANSITIONS'], ['pose', 'POSE / GRIP'], ['speed', 'SPEEDS'], ['clips', 'ALL CLIPS'], ['scene', 'SCENE / KIT']];
     const tabBar = document.getElementById('tabs')!, tabBtns: Record<string, HTMLButtonElement> = {}, mainBtns: Record<string, HTMLButtonElement> = {};
     const subBar = el('div', { id: 'subtabs', className: 'chips' }, tabBar.parentElement!); tabBar.after(subBar);
     let showTab = 'easy', lastAdv = 'moves';
@@ -709,12 +710,75 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     }
     refresh();
 
+    // ---- SPEEDS: does each move's ground speed match what its legs do? ----
+    const P = (t: string, props: Record<string, unknown> = {}, parent?: HTMLElement) => { const e = el(t, props, parent); if (!parent) e.dataset.tab = 'speed'; return e; };
+    P('div', { className: 'hint', textContent: 'GAME SPEED vs LEG SPEED. Every walk / run clip has a speed its legs really cover. The game plays the clip at (game speed ÷ leg speed), so it reads GREEN when she is within about 20% of natural. Orange = stretched, red = the feet will look wrong: pick a different clip or change the speed. Edit a speed, then SAVE ALL.' });
+    const spBox = P('div', { className: 'move' });
+    const rowsEl = el('div', {}, spBox);
+    const dirName = (d: [number, number] | undefined) => !d ? '' : Math.abs(d[1]) >= Math.abs(d[0]) ? (d[1] >= 0 ? 'forward' : 'backward') : (d[0] > 0 ? 'to her left' : 'to her right');
+    type Row = { label: string; clip: () => string; key: 'sprint' | 'flank' | 'breakout' | 'peek' | 'walkoff'; min: number; max: number; auto?: boolean };
+    const spRows: Row[] = [
+      { label: 'SPRINT BETWEEN BUNKERS', clip: () => moves.run.clip, key: 'sprint', min: 3, max: 10 },
+      { label: 'FLANK RUN (CROUCHED, SHOOTING)', clip: () => moves.breakRunL.clip, key: 'flank', min: 2, max: 9 },
+      { label: 'BREAKOUT RUN (CROUCHED, SHOOTING)', clip: () => moves.breakRunL.clip, key: 'breakout', min: 2, max: 9 },
+      { label: 'PEEK STEP, SIDEWAYS (TOP SPEED)', clip: () => moves.strafeL.clip, key: 'peek', min: 1, max: 8 },
+      { label: 'WALK OFF AFTER A HIT (0 = CLIP PACE)', clip: () => moves.out.clip, key: 'walkoff', min: 0, max: 4, auto: true },
+    ];
+    const verdict = (r: number): [string, string] => (r >= 0.8 && r <= 1.25 ? ['OK', '#3cff96'] : r >= 0.65 && r <= 1.5 ? ['STRETCHED', '#ffb23c'] : ['WRONG', '#ff4655']);
+    function paintSpeeds() {
+      rowsEl.replaceChildren();
+      for (const r of spRows) {
+        const clip = r.clip(), base = clip.replace(/~M$/, ''), nat = STRIDE[base], d = STRIDE_DIR[base];
+        const game = r.auto && legCfg[r.key] === 0 ? (nat ?? 0) * 0.9 : legCfg[r.key];
+        const rate = nat ? game / nat : 0, [vt, col] = nat ? verdict(rate) : ['NO DATA', '#8b93a7'];
+        const row = el('div', { className: 'spRow' }, rowsEl);
+        el('div', { className: 'lbl', textContent: r.label }, row);
+        el('div', { className: 'hint', textContent: nice(clip) + (nat ? `  ·  legs cover ${nat.toFixed(1)} m/s ${dirName(d)}` : '  ·  no leg data yet: press MEASURE') }, row);
+        const sl = el('input', { type: 'range', min: String(r.min), max: String(r.max), step: '0.1', value: String(legCfg[r.key]) }, row);
+        el('span', { className: 'val', textContent: legCfg[r.key] === 0 && r.auto ? 'AUTO ' + game.toFixed(1) + ' m/s' : game.toFixed(1) + ' m/s' }, row);
+        const bad = el('span', { className: 'val', textContent: nat ? `  ×${rate.toFixed(2)}  ${vt}` : '  ' + vt }, row); bad.style.color = col; bad.style.fontWeight = '700';
+        sl.onchange = () => { legCfg[r.key] = parseFloat(sl.value); markDirty(); paintSpeeds(); };
+        sl.oninput = () => { legCfg[r.key] = parseFloat(sl.value); markDirty(); };
+      }
+      // slides and dives enter at their own speed and slow to a stop, so just show how they join the sprint
+      const j = el('div', { className: 'hint', textContent: `SLIDE enters at ${legCfg.slideEntry.toFixed(1)} m/s and DIVE at ${legCfg.diveEntry.toFixed(1)} m/s (sprint is ${legCfg.sprint.toFixed(1)}). Close to the sprint speed = seamless; change them in MOVES.` }, rowsEl);
+      j.style.marginTop = '8px';
+    }
+    const mBtns = el('div', { className: 'row2' }, spBox);
+    const mInfo = el('div', { className: 'hint' }, spBox);
+    el('button', { textContent: '⟲ MEASURE ALL LEG SPEEDS', className: 'on', title: 'reads every walk / run clip and works out how fast its legs really move the body', onclick: () => {
+      const names = new Set<string>([...Object.keys(STRIDE), ...spRows.map((r) => r.clip().replace(/~M$/, '')), moves.strafeL.clip.replace(/~M$/, ''), moves.strafeR.clip.replace(/~M$/, '')]);
+      const out: Record<string, { v: number; d: [number, number] }> = {}; let n = 0, skipped = 0;
+      for (const c of names) { const m = body!.hasClip(c) ? body!.measureStride(c) : null; if (m && m.v > 0) { out[c] = { v: m.v, d: m.d }; STRIDE[c] = m.v; STRIDE_DIR[c] = m.d; n++; } else skipped++; }
+      saveStride(out); paintSpeeds(); mInfo.textContent = `Measured ${n} clips${skipped ? ` (${skipped} skipped: no planted-foot steps)` : ''}. Saved: the game uses these now.`;
+    } }, mBtns);
+    el('button', { textContent: 'USE BUILT-IN VALUES', onclick: () => { try { localStorage.removeItem(STRIDE_KEY); } catch { /* ignore */ } mInfo.textContent = 'Cleared. Reload this page to restore the built-in leg speeds.'; } }, mBtns);
+    el('button', { textContent: 'SAVE ALL', className: 'on', onclick: () => saveEverything() }, mBtns);
+    paintSpeeds();
+    // keep the table in step when a move's clip is changed in MOVES
+    list.addEventListener('change', (e) => { if ((e.target as HTMLElement).tagName === 'SELECT') setTimeout(paintSpeeds, 0); });
+
     // ---- SANDBOX: walk her around with the real move table and blends ----
     const S = (t: string, props: Record<string, unknown> = {}) => { const e = el(t, props); e.dataset.tab = 'sand'; return e; };
     S('div', { className: 'hint', textContent: 'FREE WALK. She plays your moves and your transitions exactly as the game would. Click the 3D view first, then use the keys.' });
     const sbBtn = S('button', { textContent: 'START SANDBOX', className: '', onclick: () => sb(!sbOn) });
     const keysHelp = S('div', { className: 'hint', textContent: 'WASD: walk (camera-relative)\nQ: peek out / tuck back (aim ↔ tucked)\nWhile peeked, A/D step out left/right\nSPACE: slide · F: dive · G: breakout\nH: hit (hand up) · K: death · R: reset\nSHIFT: walk instead of run' });
     keysHelp.style.whiteSpace = 'pre-line';
+    // stride match: legs play at (ground speed / the speed they cover), as in the game; OFF = clip at its plain speed, to feel the skating
+    let stride = true, gSm = 0; const gv = new THREE.Vector2();
+    const stBtn = S('button', { textContent: 'STRIDE MATCH: ON', className: 'on', title: 'the same rule the game uses so feet never skate', onclick: () => { stride = !stride; stBtn.textContent = 'STRIDE MATCH: ' + (stride ? 'ON' : 'OFF'); stBtn.classList.toggle('on', stride); } });
+    let skateTxt = '';
+    // legs vs ground: the planted foot should move back at exactly body speed
+    const walkClip = (clip: string, speed: number, fade: number, dtv: number, dir: THREE.Vector3) => {
+      const base = clip.replace(/~M$/, ''), nat = STRIDE[base], rate = stride && nat ? Math.min(2.4, speed / nat) : (moves.run.speed);
+      body!.play(clip, fade, rate);
+      if (nat) {
+        const dd = STRIDE_DIR[base] ?? [0, 1], sx = clip.endsWith('~M') ? -1 : 1, c = Math.cos(yaw), sn = Math.sin(yaw), lx = dd[0] * sx * rate * nat, lz = dd[1] * rate * nat;
+        const ix = lx * c + lz * sn, iz = -lx * sn + lz * c; void dir;
+        const sk = Math.hypot(gv.x - ix, gv.y - iz); skateTxt = `\nGROUND ${gSm.toFixed(1)} m/s · LEGS ${(rate * nat).toFixed(1)} m/s · SKATE ${sk.toFixed(1)} ${sk < 0.5 ? '✓' : sk < 1.2 ? '~' : '✗'}`;
+      } else skateTxt = '\n(no leg data for this clip: SPEEDS > MEASURE)';
+      void dtv;
+    };
     const hud = document.getElementById('sbHud')!;
     let sbOn = false, aimMode = false, lastKey = '', yaw = 0, act: { k: BotState; t: number; dur: number; dir: THREE.Vector3; v0?: number } | null = null, deadOrOut: BotState | null = null, bsd = 1;
     const kd = new Set<string>();
@@ -767,16 +831,18 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
         // peeked: faces her opponent (+z), steps out sideways
         yaw += (0 - yaw) * Math.min(1, dt * 10);
         if (moving) {
-          const left = want.x >= 0 ? 'strafeL' : 'strafeR'; pos.addScaledVector(want, 1.8 * dt); playMove(left);
+          const left = want.x >= 0 ? 'strafeL' : 'strafeR', sp = Math.min(legCfg.peek, 2.5); pos.addScaledVector(want, sp * dt); playMove(left); walkClip(moves[left].clip, sp, moves[left].fade ?? 0.12, dt, want);
         } else playMove('aim');
         label = moving ? 'STEP OUT' : 'PEEKED OUT (AIMING)';
       } else if (moving) {
         const tgt = Math.atan2(want.x, want.z); let d = tgt - yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); yaw += d * Math.min(1, dt * 12);
-        pos.addScaledVector(want, (kd.has('shift') ? 2.2 : 5.5) * dt); playMove('run'); label = 'RUN';
+        const sp = kd.has('shift') ? 2.2 : legCfg.sprint; pos.addScaledVector(want, sp * dt); playMove(kd.has('shift') ? 'tucked' : 'run'); walkClip(kd.has('shift') ? 'walk_forward' : moves.run.clip, sp, moves.run.fade ?? 0.12, dt, want); label = kd.has('shift') ? 'WALK' : 'RUN';
       } else { playMove('tucked'); label = 'TUCKED'; }
       body.root.rotation.y = yaw;
-      const d = pos.clone().sub(before); camera.position.add(d); orbit.target.add(d);
-      hud.textContent = 'NOW: ' + label + '\nCLIP: ' + nice(body.currentClip()) + (lastKey ? '\nLAST MOVE KEY: ' + lastKey : '') + '\nQ peek · SPACE slide · F dive · G breakout · H hit · K death · R reset';
+      const d = pos.clone().sub(before);
+      if (dt > 1e-4) { gv.lerp(new THREE.Vector2(d.x / dt, d.z / dt), Math.min(1, dt * 20)); gSm = gv.length(); }
+      if (!(moving && !act && !deadOrOut)) skateTxt = ''; camera.position.add(d); orbit.target.add(d);
+      hud.textContent = 'NOW: ' + label + '\nCLIP: ' + nice(body.currentClip()) + (lastKey ? '\nLAST MOVE KEY: ' + lastKey : '') + skateTxt + '\nQ peek · SPACE slide · F dive · G breakout · H hit · K death · R reset';
     }
     const stepTrav = stepTravel;
     (window as unknown as { __trav: (d: number) => void }).__trav = (d: number) => { stepTrav(d); stepSandbox(sbOn ? Math.min(0.05, realDt) : 0); };
