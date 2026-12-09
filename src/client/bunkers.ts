@@ -70,10 +70,12 @@ function paint(g: THREE.BufferGeometry, fn: (x: number, y: number, z: number, ny
 }
 
 export const PALETTE = {
-  blue: new THREE.Color(0x2350c8),
-  red: new THREE.Color(0xc4283a),
-  black: new THREE.Color(0x15171c),
-  // team tint: home half leans warm, far half cool, so you always know which way you're facing
+  // black & white field: white bunkers trimmed black, black bunkers trimmed white
+  white: new THREE.Color(0xe9e9ea),
+  black: new THREE.Color(0x141517),
+  // old names, kept for the shapes below
+  get blue() { return this.white; },
+  get red() { return this.black; },
 };
 
 export function bunkerGeometry(b: Bunker): THREE.BufferGeometry {
@@ -92,13 +94,13 @@ export function bunkerGeometry(b: Bunker): THREE.BufferGeometry {
     case 'cube': case 'maya': {
       g = inflatable({ a: b.hx, b: b.h / 2, c: b.hz, e1: 0.2, e2: 0.22, noise: 0.006 });
       const top = b.h - 0.12;
-      paint(g, (_x, y, _z, ny) => (y > top && ny > 0.5 ? PALETTE.black : b.kind === 'maya' ? PALETTE.red : PALETTE.blue));
+      paint(g, (_x, y, _z, ny) => (y > top && ny > 0.5 ? (b.kind === 'maya' ? PALETTE.white : PALETTE.black) : b.kind === 'maya' ? PALETTE.black : PALETTE.white));
       break;
     }
     case 'brick': {
       g = inflatable({ a: b.hx, b: b.h / 2, c: b.hz, e1: 0.22, e2: 0.2, seams: [0.5], noise: 0.006 });
       const top = b.h - 0.1;
-      paint(g, (_x, y, _z, ny) => (y > top && ny > 0.5 ? PALETTE.black : PALETTE.red));
+      paint(g, (_x, y, _z, ny) => (y > top && ny > 0.5 ? PALETTE.white : PALETTE.black));
       break;
     }
     case 'log':

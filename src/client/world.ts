@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { bunkerGeometry } from './bunkers';
+import { addBunkerArt } from './bunkerart';
 import { addFieldPaint } from './fieldpaint';
 import { turfTextures, concreteTexture, netTexture } from './textures';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
@@ -137,6 +138,7 @@ export function buildWorld(renderer: THREE.WebGLRenderer, arenaId: ArenaId = 'wa
   const solids: THREE.Mesh[] = [];
   for (const b of BUNKERS) { const m = bunkerMesh(b); scene.add(m); solids.push(m); }
   addStartZones(scene);
+  addBunkerArt(scene, solids);
   addFieldPaint(scene, solids);
   addSpeakers(scene);
   const chrono = addRange(scene, solids);
