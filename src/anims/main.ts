@@ -872,6 +872,45 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     const mirBtn = el('button', { textContent: 'MIRROR L↔R: OFF', title: 'ON: click a hand, foot, shoulder or knee and its other side moves the opposite way', onclick: () => { mirrorOn = !mirrorOn; mirBtn.textContent = 'MIRROR L↔R: ' + (mirrorOn ? 'ON' : 'OFF'); mirBtn.classList.toggle('on', mirrorOn); if (editing === 'multi') letGo(); } }, mrow);
     el('button', { textContent: 'CLEAR SELECTION', onclick: () => letGo() }, mrow);
     el('div', { className: 'hint', textContent: 'MULTI: SHIFT-CLICK several dots on her, then drag the gizmo — they move or rotate together. Click one held dot again for MOVE ↔ ROTATE.' }, stBox);
+    // ---- UPPER BODY presets (spine, neck, head, shoulders): each starts from the clip pose, then adds its own twist / lean ----
+    const upBox = el('div', { className: 'move' }); upBox.dataset.tab = 'pose'; stBox.after(upBox);
+    el('div', { className: 'lbl', textContent: 'UPPER BODY PRESETS' }, upBox);
+    el('div', { className: 'hint', textContent: 'Each preset replaces your earlier upper-body edits (not hands or legs). Stack fine-tuning afterwards with the dots.' }, upBox);
+    const UPPER = ['Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'RightShoulder', 'LeftShoulder'];
+    type Spec = Record<string, [number, number, number]>; // per bone: pitch forward, turn left, lean right (radians)
+    const resetUpper = () => { for (const n of UPPER) body!.resetBone(n); };
+    const applyUpper = (spec: Spec) => {
+      resetUpper();
+      setTimeout(() => {
+        const up = new THREE.Vector3(0, 1, 0);
+        for (const [n, [pi, ya, ro]] of Object.entries(spec)) {
+          const b = body!.poseBones[n]; if (!b) continue;
+          const q = b.getWorldQuaternion(new THREE.Quaternion());
+          const d = new THREE.Quaternion().setFromAxisAngle(fwdV(), ro).multiply(new THREE.Quaternion().setFromAxisAngle(up, ya)).multiply(new THREE.Quaternion().setFromAxisAngle(leftV(), pi));
+          body!.boneRotated(n, d.multiply(q));
+        }
+      }, 90);
+    };
+    const R = (a: number) => (a * Math.PI) / 180;
+    const PRESETS: [string, Spec][] = [
+      ['CHEST UP · TALL', { Spine: [R(-3), 0, 0], Spine1: [R(-4), 0, 0], Spine2: [R(-4), 0, 0], Head: [R(2), 0, 0] }],
+      ['AIM · LEAN IN', { Spine: [R(5), 0, 0], Spine1: [R(6), 0, 0], Spine2: [R(6), 0, 0], Neck: [R(-4), 0, 0], Head: [R(-6), 0, 0] }],
+      ['TUCKED · HUNCHED', { Spine: [R(10), 0, 0], Spine1: [R(14), 0, 0], Spine2: [R(14), 0, 0], Neck: [R(6), 0, 0], Head: [R(4), 0, 0], RightShoulder: [0, 0, R(6)], LeftShoulder: [0, 0, R(-6)] }],
+      ['TWIST OPEN · LEFT', { Spine: [0, R(10), 0], Spine1: [0, R(14), 0], Spine2: [0, R(14), 0], Neck: [0, R(-6), 0], Head: [0, R(-10), 0] }],
+      ['TWIST OPEN · RIGHT', { Spine: [0, R(-10), 0], Spine1: [0, R(-14), 0], Spine2: [0, R(-14), 0], Neck: [0, R(6), 0], Head: [0, R(10), 0] }],
+      ['PEEK · LEAN LEFT', { Spine: [0, 0, R(-8)], Spine1: [0, 0, R(-10)], Spine2: [0, 0, R(-10)], Neck: [0, 0, R(8)], Head: [0, 0, R(10)] }],
+      ['PEEK · LEAN RIGHT', { Spine: [0, 0, R(8)], Spine1: [0, 0, R(10)], Spine2: [0, 0, R(10)], Neck: [0, 0, R(-8)], Head: [0, 0, R(-10)] }],
+      ['LOOK LEFT', { Neck: [0, R(20), 0], Head: [0, R(25), 0] }],
+      ['LOOK RIGHT', { Neck: [0, R(-20), 0], Head: [0, R(-25), 0] }],
+      ['CHIN DOWN', { Neck: [R(10), 0, 0], Head: [R(14), 0, 0] }],
+      ['CHIN UP', { Neck: [R(-8), 0, 0], Head: [R(-12), 0, 0] }],
+      ['SHOULDERS BACK', { RightShoulder: [0, R(-8), 0], LeftShoulder: [0, R(8), 0] }],
+    ];
+    const ug = el('div', { className: 'row2' }, upBox);
+    for (const [t, sp] of PRESETS) el('button', { textContent: t, onclick: () => applyUpper(sp) }, ug);
+    const ur = el('div', { className: 'row2' }, upBox);
+    el('button', { textContent: 'RESET UPPER BODY', className: 'on', title: 'spine, neck, head and shoulders back to the clip pose', onclick: resetUpper }, ur);
+    el('button', { textContent: 'RESET EVERYTHING', title: 'every joint edit, legs and hands back to the clip', onclick: () => { body!.resetBone(null); body!.resetLegs(); } }, ur);
     openTab(showTab);
   }
   body.play(moves.aim.clip, 0, moves.aim.speed);
