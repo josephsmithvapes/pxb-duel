@@ -10,7 +10,7 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { loadNewArms, swapArms } from '../client/armswap';
 import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type Anchor } from '../client/handrig';
-import { defaultPoses, loadSavedPoses, savePoses, poseFor, POSE_BUNKER_LABEL, HAND_ON_BUNKER, loadCoverCfg, saveCoverCfg, faceDist, faceShift, type GunPoses, type PoseAction } from '../client/gunposes';
+import { defaultPoses, loadSavedPoses, savePoses, poseFor, blendPose, POSE_BUNKER_LABEL, HAND_ON_BUNKER, loadCoverCfg, saveCoverCfg, faceDist, faceShift, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker, BunkerKind } from '../shared/field';
 import { COVER } from '../shared/cover';
@@ -346,6 +346,52 @@ $('copy').addEventListener('click', () => { navigator.clipboard?.writeText(json(
 $('download').addEventListener('click', () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json()], { type: 'application/json' })); a.download = 'anchors.json'; a.click();
 });
+
+// ---- EASY MODE: two poses (tucked, peeking), one save, one preview ----
+{
+  let playing = false;
+  const stateEl = $('easyState');
+  const setDirty = (d: boolean) => { stateEl.className = 'state ' + (d ? 'dirty' : 'ok'); stateEl.textContent = d ? '● UNSAVED CHANGES — press SAVE POSES' : '✓ SAVED (game uses it after a refresh)'; };
+  const click = (sel: string) => (document.querySelector(sel) as HTMLElement | null)?.click();
+  const hints = { tuck: 'TUCKED: you are behind the bunker, marker pulled in low so it stays hidden. Pose it where you want it.', peek: 'PEEKING: you are leaning out to shoot. Pose the marker as you want it when you fire.' };
+  const go = (st: 'tuck' | 'peek') => {
+    if (playing) return;
+    click('#bunkerSeg [data-b="any"]'); click('#playSeg [data-p="in"]'); click(st === 'tuck' ? '#actionSeg [data-a="tuck"]' : '#actionSeg [data-a="peekR"]');
+    document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => b.classList.toggle('on', b.dataset.step === st));
+    $('easyHint').textContent = hints[st];
+    click('#sideSeg [data-side="G"]'); document.querySelectorAll<HTMLButtonElement>('#whatSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === 'G'));
+  };
+  document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => b.addEventListener('click', () => go(b.dataset.step as 'tuck' | 'peek')));
+  document.querySelectorAll<HTMLButtonElement>('#whatSeg button').forEach((b) => b.addEventListener('click', () => {
+    click('#sideSeg [data-side="' + b.dataset.w + '"]'); document.querySelectorAll<HTMLButtonElement>('#whatSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  document.querySelectorAll<HTMLButtonElement>('#easyMode button').forEach((b) => b.addEventListener('click', () => {
+    click('#modeSeg [data-mode="' + b.dataset.m + '"]'); document.querySelectorAll<HTMLButtonElement>('#easyMode button').forEach((x) => x.classList.toggle('on', x === b));
+  }));
+  gizmo.addEventListener('objectChange', () => setDirty(true));
+  $('easySave').addEventListener('click', () => { click('#save'); setDirty(false); });
+  $('easyReset').addEventListener('click', () => { click('#resetPose'); setDirty(true); });
+  // watch the blend between the two poses, the way the game moves the marker
+  $('easyPlay').addEventListener('click', () => {
+    if (!rig || playing) return; playing = true;
+    const key = (a: string) => poses[a] ?? poseFor(poses, null, a as PoseAction), A = key('tuck'), B = key('peekR');
+    const keep = rig.gun.position.clone(), keepQ = rig.gun.quaternion.clone();
+    const SEQ: [number, number, number][] = [[0, 0, 0.6], [0, 1, 0.5], [1, 1, 0.9], [1, 0, 0.5], [0, 0, 0.4]]; // [from, to, seconds]
+    let i = 0, t0 = performance.now();
+    const ease = (x: number) => x * x * (3 - 2 * x);
+    const tick = () => {
+      if (!rig) { playing = false; return; }
+      const [f, to, d] = SEQ[i], u = Math.min(1, (performance.now() - t0) / 1000 / d);
+      const p = blendPose(f ? B : A, to ? B : A, f === to ? 0 : ease(u), (a) => a);
+      rig.gun.position.set(p.pos[0], p.pos[1], p.pos[2]); rig.gun.quaternion.set(...p.quat); rig.gun.updateMatrixWorld(true); freeHandSync(); rig.solve();
+      if (u >= 1) { i++; t0 = performance.now(); if (i >= SEQ.length) { playing = false; rig.gun.position.copy(keep); rig.gun.quaternion.copy(keepQ); rig.gun.updateMatrixWorld(true); freeHandSync(); rig.solve(); return; } }
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  // start in first person, tucked, moving the marker
+  setTimeout(() => { click('#viewSeg [data-view="fp"]'); go('tuck'); setDirty(false); }, 600);
+}
 
 function loop() {
   requestAnimationFrame(loop);

@@ -37,14 +37,32 @@
   #jointGrid button.on.set { color: var(--ink); }
   #status { font-family: 'Barlow', system-ui; font-size: 11px; color: var(--ally); min-height: 14px; margin-top: 6px; }
   a { color: var(--ally); }
+  .seg.big button { padding: 12px 4px; font-size: 15px; line-height: 1.2; } .seg.big button small { display: block; font: 500 10px 'Barlow', system-ui; letter-spacing: .04em; opacity: .75; margin-top: 2px; }
+  .state { font-weight: 800; letter-spacing: .1em; font-size: 12px; margin: 8px 0; padding: 6px 8px; border: 1px solid #ece8e133; } .state.ok { color: var(--ally); } .state.dirty { color: #ffd23f; border-color: #ffd23f; }
+  details#adv { margin-top: 14px; border-top: 1px solid #ece8e133; padding-top: 8px; } details#adv summary { cursor: pointer; font-size: 12px; letter-spacing: .14em; font-weight: 700; color: var(--dim); }
   @media (max-width: 700px) { #panel { width: 230px; padding: 10px; } }
 </style>
 </head>
 <body>
   <canvas id="c"></canvas>
   <div id="panel">
-    <h1>HAND ANCHORS</h1>
-    <div class="hint">RIGHT / LEFT: drag a hand anchor on the marker, the arm follows. MARKER: set the marker's pose at rest and for each peek. Saved settings are used by the game on this device.</div>
+    <h1>FIRST PERSON POSES</h1>
+    <div class="hint">Set how your marker and arms look when tucked and when peeking. Saved on this device; the game uses it.</div>
+    <div id="easy">
+      <h2>1 · WHICH POSE?</h2>
+      <div class="seg big" id="stepSeg"><button data-step="tuck" class="on">① TUCKED<small>behind the bunker</small></button><button data-step="peek">② PEEKING<small>out to shoot</small></button></div>
+      <div class="hint" id="easyHint"></div>
+      <h2>2 · MOVE IT</h2>
+      <div class="seg" id="whatSeg"><button class="G on" data-w="G">MARKER</button><button class="R" data-w="R">RIGHT HAND</button><button class="L" data-w="L">LEFT HAND</button></div>
+      <div class="seg" id="easyMode"><button class="on" data-m="translate">MOVE</button><button data-m="rotate">ROTATE</button></div>
+      <div class="hint">Drag the arrows on the yellow gizmo. The arms follow the marker. Peeking left is the mirror of this, automatic.</div>
+      <h2>3 · SAVE, THEN WATCH IT</h2>
+      <div class="btns"><button class="primary" id="easySave">SAVE POSES</button><button id="easyReset">RESET THIS POSE</button></div>
+      <div id="easyState" class="state ok">✓ NOTHING CHANGED</div>
+      <div class="btns"><button id="easyPlay">▶ PLAY TUCKED → PEEK → TUCKED</button></div>
+      <div class="hint">The game blends between the two for you.</div>
+    </div>
+    <details id="adv"><summary>ADVANCED (hands, fingers, other bunkers, look poses…)</summary>
     <div class="seg" id="sideSeg"><button class="R on" data-side="R">RIGHT</button><button class="L" data-side="L">LEFT</button><button class="G" data-side="G">MARKER</button></div>
     <div class="seg" id="modeSeg"><button class="on" data-mode="translate">MOVE</button><button data-mode="rotate">ROTATE</button></div>
     <div class="seg" id="viewSeg"><button class="on" data-view="orbit">ORBIT</button><button data-view="fp">FIRST PERSON</button></div>
@@ -83,6 +101,7 @@
     <div class="btns"><button class="primary" id="save">SAVE FOR GAME</button><button id="resetAll">RESET ALL</button></div>
     <div class="btns"><button id="copy">COPY JSON</button><button id="download">DOWNLOAD</button></div>
     <div id="status"></div>
+    </details>
     <div class="hint" style="margin-top:10px">Then open <a href="./">the game</a> — it picks up the saved anchors.</div>
   </div>
   <script type="module" src="/src/editor/main.ts"></script>
