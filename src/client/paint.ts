@@ -21,7 +21,7 @@ interface Ball { p: THREE.Vector3; v: THREE.Vector3; t: number; alive: boolean; 
 export interface HitTarget {
   /** returns distance along the segment (0..1) if hit, else null */
   testSegment(a: THREE.Vector3, b: THREE.Vector3, r: number): number | null;
-  onHit(point: THREE.Vector3, owner: number): void;
+  onHit(point: THREE.Vector3, owner: number, dir?: THREE.Vector3, color?: THREE.Color): void;
   /** balls fired by this owner pass through (no friendly fire on yourself) */
   team?: number;
 }
@@ -279,7 +279,7 @@ export class Paint {
       if (hitT) {
         const p = this.a.clone().lerp(this.b, bestT);
         this.lastHit = { p: p.clone(), v: ball.v.clone(), age: ball.t };
-        hitT.onHit(p, ball.owner);
+        hitT.onHit(p, ball.owner, ball.v.clone().normalize(), ball.color.clone());
         ball.alive = false;
       } else if (wh) {
         const normal = wh.face ? wh.face.normal.clone().transformDirection(wh.object.matrixWorld) : new THREE.Vector3(0, 1, 0);

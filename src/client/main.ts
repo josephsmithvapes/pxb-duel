@@ -116,6 +116,7 @@ let botWrap: WrapId = 'splatter'; try { const w = localStorage.getItem(BOT_WRAP_
 if (!kit.wrap) kit = { ...kit, wrap: 'blossom' };
 bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0, wrap: botWrap };
 paint.targets.push(bot);
+queueMicrotask(() => { bot.paintClock = () => replay.clock; });
 // you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
 let taken = 0;
 paint.targets.push({
@@ -126,8 +127,10 @@ paint.targets.push({
     const top = segmentCapsule(a, b, r, ex, ez, Math.min(0.85, ey - 0.6), ey + 0.12, 0.22);
     return legs === null ? top : top === null ? legs : Math.min(legs, top);
   },
-  onHit() {
-    if (round !== 'live') return;
+  onHit(p, _owner, dir, color) {
+    // paint on you (shows on your stand-in in the replay), bonus balls included
+    if (p && dir && color && started) replay.youHit(p, new THREE.Vector3(player.x, 0, player.z), player.yaw, dir, color);
+    if (round !== 'live' || pendingEnd) return; // bonus balls mark you, they don't count again
     taken++; $('taken').textContent = String(taken); sfx.hit(); endRound(false);
     // out: leave cover, hand up, walk to the nearest sideline
     youOut = Math.sign(player.x) || 1;
@@ -276,16 +279,23 @@ let round: Round = 'idle', countT = 0, wins = 0, losses = 0;
 const countEl = $('count'), roEl = $('roundOver');
 function startRound() {
   player = spawnPlayer(); bot.resetRound(player.z); bot.frozen = true;
-  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null;
+  roEl.style.display = 'none'; replay.reset(); replay.setKit(kit); youOut = null; pendingEnd = null;
   hopper = HOPPER_CAP; showHopper();
   round = 'countdown'; countT = 3.0; countEl.style.display = 'flex'; music.duck(true);
   if (!input.touchActive) canvas.requestPointerLock?.();
 }
+/** the hit counts now; the round closes once the loser's hand is up, so bonus balls can still land */
+let pendingEnd: { won: boolean; t: number } | null = null;
+const HAND_UP = 1.2;
 function endRound(won: boolean) {
-  if (round !== 'live') return;
-  round = 'over'; bot.frozen = true;
+  if (round !== 'live' || pendingEnd) return;
   if (won) wins++; else losses++;
   lastWon = won; replay.kill(won, paint.lastHit);
+  pendingEnd = { won, t: HAND_UP };
+}
+function closeRound() {
+  pendingEnd = null;
+  round = 'over'; bot.frozen = true;
 }
 function showRoundOver() {
   const won = lastWon;
@@ -591,10 +601,12 @@ function frame(now: number) {
   const i = input.read(dt);
   lastLook = { x: i.lookX, y: i.lookY };
   tickRound(dt);
+  if (pendingEnd && (pendingEnd.t -= dt) <= 0) closeRound();
   bot.hittable = round === 'live';
   if (started) {
     const live = round === 'live' || round === 'idle';
-    if (live) { heldLean = i.lean; heldPop = i.popUp; heldMoveX = i.moveX; heldMoveY = i.moveY; }
+    if (youOut !== null) { i.moveX = 0; i.moveY = 0; i.sprint = false; i.fire = false; i.mount = false; i.stance = false; i.lean = 0; i.popUp = 0; }
+    if (live && youOut === null) { heldLean = i.lean; heldPop = i.popUp; heldMoveX = i.moveX; heldMoveY = i.moveY; }
     if (!live) {
       // the winner holds the pose they got the kill in (peek, lean, over the top); otherwise hands off
       const hold = round === 'over' && lastWon && youOut === null;
@@ -672,7 +684,7 @@ function frame(now: number) {
   }
   puffs.update(dt);
   if (replay.playing) {
-    replay.update(dt, bot.group, bot.charRoot, camera);
+    replay.lastMarks = bot.paintMarks; replay.update(dt, bot.group, bot.charRoot, camera, bot.paintMarks);
     renderer.clear(); renderer.render(world.scene, camera);
     return;
   }

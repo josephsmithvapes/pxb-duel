@@ -55,7 +55,17 @@ export class Replay {
 
   setKit(k: Kit) { if (this.avatar) applyKit(this.avatar.root, k); }
 
-  reset() { this.snaps.length = 0; this.time = 0; this.recordUntil = Infinity; this.playing = false; }
+  /** recording clock (paint marks are stamped with it) */
+  get clock() { return this.time; }
+  /** hits on you (in your own frame: offset from your feet turned by your facing), for the stand-in's paint */
+  private youHits: { t: number; off: THREE.Vector3; dir: THREE.Vector3; color: THREE.Color; done: boolean }[] = [];
+  youHit(p: THREE.Vector3, at: THREE.Vector3, yaw: number, dir: THREE.Vector3, color: THREE.Color) {
+    const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -yaw);
+    this.youHits.push({ t: this.time, off: p.clone().sub(at).applyQuaternion(q), dir: dir.clone().applyQuaternion(q), color: color.clone(), done: false });
+    if (this.youHits.length > 8) this.youHits.shift();
+  }
+  reset() {
+    this.youHits = []; this.snaps.length = 0; this.time = 0; this.recordUntil = Infinity; this.playing = false; }
 
   /** her bones, found once */
   private bones(root: THREE.Object3D) {
@@ -76,7 +86,7 @@ export class Replay {
   /** the round just ended: record a little longer, then the caller starts playback */
   /** the kill: where the ball struck, its velocity there and how long it flew */
   private hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null;
-  private hitP = new THREE.Vector3(); private tFire = Infinity;
+  private hitP = new THREE.Vector3(); lastMarks: THREE.Object3D[] = []; private tFire = Infinity;
   /** the kill ball's path, found after the fact (time, position), oldest first */
   private path: { t: number; p: THREE.Vector3 }[] = [];
   kill(winnerIsYou: boolean, hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null) {
@@ -139,12 +149,14 @@ export class Replay {
     this.findPath();
     if (this.tFire < this.t0 + 0.6) this.t0 = Math.max(this.snaps[0].t, this.tFire - 0.8); // always see the shot leave
     this.tPlay = this.t0; this.prevBall.set(0, 0, 0); this.ballDir.set(0, 0, -1);
-    if (this.avatar) { this.avatar.root.visible = true; this.avatarClip = ''; }
+    if (this.avatar) { this.avatar.root.visible = true; this.avatarClip = ''; this.avatar.clearPaint(); }
+    for (const h of this.youHits) h.done = false;
     this.ballMesh.visible = true;
   }
 
   stop() {
     this.playing = false;
+    for (const m of this.lastMarks) m.visible = true;
     if (this.avatar) this.avatar.root.visible = false;
     this.ballMesh.visible = false; this.ballMesh.count = 0;
     this.recordUntil = Infinity;
@@ -152,7 +164,7 @@ export class Replay {
   }
 
   /** advance playback; poses her, you and the balls, and places the camera */
-  update(dt: number, botGroup: THREE.Object3D, botChar: THREE.Object3D | null, camera: THREE.PerspectiveCamera) {
+  update(dt: number, botGroup: THREE.Object3D, botChar: THREE.Object3D | null, camera: THREE.PerspectiveCamera, botMarks: THREE.Object3D[] = []) {
     if (!this.playing) return;
     // slow through the kill, quicker once they're walking off
     const inFlight = this.tPlay >= this.tFire - 0.05 && this.tPlay <= this.killT;
@@ -190,6 +202,11 @@ export class Replay {
       av.root.rotation.set(0, yaw + Math.PI, 0);
       if (a.you.clip.clip !== this.avatarClip) { this.avatarClip = a.you.clip.clip; av.play(a.you.clip.clip, 0.15, a.you.clip.speed); }
       av.raise = !!a.you.raise;
+      // her paint shows from when each ball landed; yours lands on the stand-in at the same moments
+      for (const m of botMarks) m.visible = this.tPlay >= (m.userData.t ?? 0);
+      av.root.updateMatrixWorld(true);
+      const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      for (const h of this.youHits) if (!h.done && this.tPlay >= h.t) { h.done = true; av.addPaint(av.root.position.clone().add(h.off.clone().applyQuaternion(q)), h.dir.clone().applyQuaternion(q), h.color); }
       // your lean tilts the upper body the same way (toward camera-right when positive)
       const lean = a.you.lean + (b.you.lean - a.you.lean) * k;
       av.update(dt * rate, 0, 0, lean, new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw)));

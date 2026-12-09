@@ -2,6 +2,7 @@
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
 import { segmentCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
+import { splatTextures, dripTexture } from './textures';
 import { BUNKERS, FIELD, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
 import { applyKit, MODELS, loadBotModel, type ModelId, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
@@ -269,6 +270,53 @@ export class BotBody {
   poseBones: Record<string, THREE.Bone> = {};
   /** hit: front-grip hand up (eased) */
   raise = false; private raiseW = 0;
+  /** paint on her from hits: up to 5, each stuck to the body part it hit, stretched the way the ball was going */
+  paintMarks: THREE.Mesh[] = [];
+  private static splatTex: THREE.Texture[] | null = null; private static dripTex: THREE.Texture | null = null;
+  addPaint(p: THREE.Vector3, dir: THREE.Vector3, color: THREE.Color, t = 0) {
+    BotBody.splatTex ??= splatTextures(4); BotBody.dripTex ??= dripTexture();
+    this.root.updateMatrixWorld(true);
+    // the body part: nearest bone segment to the hit
+    const segs: [string, string][] = [['Head', 'HeadTop_End'], ['Neck', 'Head'], ['Spine2', 'Neck'], ['Spine1', 'Spine2'], ['Spine', 'Spine1'], ['Hips', 'Spine'],
+      ['LeftArm', 'LeftForeArm'], ['LeftForeArm', 'LeftHand'], ['RightArm', 'RightForeArm'], ['RightForeArm', 'RightHand'],
+      ['LeftUpLeg', 'LeftLeg'], ['LeftLeg', 'LeftFoot'], ['RightUpLeg', 'RightLeg'], ['RightLeg', 'RightFoot']];
+    let best: { bone: THREE.Object3D; c: THREE.Vector3; d: number; rad: number } | null = null;
+    const RAD: Record<string, number> = { Head: 0.125, Neck: 0.08, Spine2: 0.2, Spine1: 0.19, Spine: 0.18, Hips: 0.19, LeftArm: 0.08, RightArm: 0.08, LeftForeArm: 0.07, RightForeArm: 0.07, LeftUpLeg: 0.125, RightUpLeg: 0.125, LeftLeg: 0.1, RightLeg: 0.1 };
+    for (const [a, b] of segs) {
+      const A = this.root.getObjectByName('mixamorig' + a), Bn = this.root.getObjectByName('mixamorig' + b); if (!A || !Bn) continue;
+      const pa = A.getWorldPosition(new THREE.Vector3()), pb = Bn.getWorldPosition(new THREE.Vector3()), ab = pb.clone().sub(pa);
+      const k = Math.max(0, Math.min(1, p.clone().sub(pa).dot(ab) / Math.max(1e-6, ab.lengthSq()))), c = pa.addScaledVector(ab, k);
+      const d = c.distanceTo(p) - (RAD[a] ?? 0.08); if (!best || d < best.d) best = { bone: A, c, d, rad: RAD[a] ?? 0.08 };
+    }
+    if (!best) return;
+    // on the surface of her kit at that body part (thickness includes the baggy jersey and pants)
+    const out = p.clone().sub(best.c); if (out.lengthSq() < 1e-8) out.copy(dir).negate(); out.normalize();
+    const at = best.c.clone().addScaledVector(out, best.rad);
+    // out of the body at the hit; size kept to how thick that part is (no edges in the air)
+    const n = at.clone().sub(best.c); if (n.lengthSq() < 1e-8) n.copy(dir).negate(); n.normalize();
+    const size = Math.min(0.11, Math.max(0.045, best.rad * 1.1)); // baggy kit: sit just proud of the body part
+    const y = dir.clone().addScaledVector(n, -dir.dot(n)); if (y.lengthSq() < 1e-6) y.set(0, 1, 0).addScaledVector(n, -n.y); y.normalize();
+    const x = new THREE.Vector3().crossVectors(y, n);
+    const mat = (tex: THREE.Texture) => new THREE.MeshStandardMaterial({ map: tex, color, roughness: 0.3, transparent: true, alphaTest: 0.04, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4 });
+    const mark = new THREE.Group();
+    // the impact: stretched along the way the ball was travelling
+    const sp = new THREE.Mesh(new THREE.PlaneGeometry(size, size * 1.7), mat(BotBody.splatTex[Math.floor(Math.random() * BotBody.splatTex.length)]));
+    mark.add(sp);
+    // and a short run down the body
+    const down = new THREE.Vector3(0, -1, 0).addScaledVector(n, n.y); if (down.lengthSq() > 0.05) {
+      down.normalize(); const len = 0.05 + Math.random() * 0.04;
+      const dr = new THREE.Mesh(new THREE.PlaneGeometry(size * 0.28, len), mat(BotBody.dripTex));
+      const lx = down.dot(x), ly = down.dot(y);
+      dr.position.set(lx * len * 0.5, ly * len * 0.5, 0.001); dr.rotation.z = Math.atan2(ly, lx) - Math.PI / 2 + Math.PI; mark.add(dr);
+    }
+    mark.position.copy(at).addScaledVector(n, 0.006);
+    mark.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, n));
+    mark.userData.t = t;
+    best.bone.attach(mark); // rides with that body part from now on
+    this.paintMarks.push(mark as unknown as THREE.Mesh);
+    while (this.paintMarks.length > 5) { const o = this.paintMarks.shift()!; o.removeFromParent(); }
+  }
+  clearPaint() { for (const o of this.paintMarks) o.removeFromParent(); this.paintMarks = []; }
   /** the clip's hips and feet this frame, before offsets (world) */
   animHips = new THREE.Vector3();
   private hipsPrev: THREE.Vector3 | null = null;
@@ -901,7 +949,7 @@ export class PeekBot implements HitTarget {
   roundMode = true;
   /** new round: alive, tucked behind her starting bunker */
   resetRound(oppZ: number) {
-    this.walkOff = null; if (this.char) this.char.raise = false;
+    this.walkOff = null; if (this.char) { this.char.raise = false; this.char.clearPaint(); }
     this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
     const toward = Math.sign(oppZ - this.home.z) || 1;
     this.takeCover(this.home, -toward);
@@ -956,6 +1004,8 @@ export class PeekBot implements HitTarget {
   get charRoot() { return this.char?.root ?? null; }
   /** clip playing now (for checks) */
   get clipNow() { return this.char?.currentClip() ?? ''; }
+  /** paint marks on her body */
+  get paintMarks(): THREE.Object3D[] { return this.char?.paintMarks ?? []; }
   /** what she's doing (for checks) */
   get runKind() { return this.run?.kind ?? (this.out ? 'peek' : 'tucked'); }
   /** which clip plays for each thing she does (set in Bot Setup) */
@@ -1150,7 +1200,7 @@ export class PeekBot implements HitTarget {
   lean = 0;
 
   testSegment(a: THREE.Vector3, b: THREE.Vector3, r: number) {
-    if (this.dead > 0) return null; // already down
+    if (this.dead > 0 && !this.walkOff) return null; // already down (bonus balls still land while she walks off)
     const p = this.group.position;
     const legs = segmentCapsule(a, b, r, p.x, p.z, 0.05, 0.85, 0.2);
     const top = segmentCapsule(a, b, r, p.x + this.lean * 0.32, p.z, 0.85, 1.75, 0.24);
@@ -1159,7 +1209,10 @@ export class PeekBot implements HitTarget {
 
   /** off between rounds (range / practice time) */
   hittable = true;
-  onHit() {
+  /** time stamp for paint marks (the replay shows each one from when it landed) */
+  paintClock = () => 0;
+  onHit(p?: THREE.Vector3, _owner?: number, dir?: THREE.Vector3, color?: THREE.Color) {
+    if (p && dir && color && this.char) this.char.addPaint(p, dir, color, this.paintClock());
     if (this.dead > 0 || !this.hittable) return;
     this.hits++; this.flash = 1; this.onHitCb?.();
     if (this.char && this.roundMode) {
