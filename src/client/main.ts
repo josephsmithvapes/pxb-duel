@@ -20,7 +20,7 @@ import * as THREE from 'three';
 import { loadKit, saveKit, otherTeam, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type TeamId, type DesignId, type PantsDesignId } from './kits';
 import { buildWorld, ARENAS, type ArenaId } from './world';
 import { Input } from './input';
-import { Paint, BALL, MuzzlePuffs, solveLaunch, segmentVsCapsule } from './paint';
+import { Paint, BALL, MuzzlePuffs, solveLaunch, segmentVsCapsule, gearTest, type GearPart } from './paint';
 import { PeekBot } from './bot';
 import { Viewmodel, DEFAULT_TUNE, type VMTune } from './viewmodel';
 import { newPlayer, stepPlayer, eyePosition, type PlayerInput } from '../shared/player';
@@ -161,6 +161,8 @@ if (!kit.wrap) kit = { ...kit, wrap: 'blossom' };
 bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0, wrap: botWrap };
 paint.targets.push(bot);
 queueMicrotask(() => { bot.avoidWalk = () => [{ x: player.x, z: player.z, r: 0.9 }]; bot.paintClock = () => replay.clock; replay.botStains = (t) => bot.stainsUpTo(t); });
+/** what the last ball that hit you landed on */
+let youPart: 'body' | GearPart = 'body';
 // you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
 let taken = 0;
 paint.targets.push({
@@ -177,11 +179,21 @@ paint.targets.push({
     ];
     let best: number | null = null;
     for (const [p0, p1, cr] of caps) { const t = segmentVsCapsule(a, b, r, p0, p1, cr); if (t !== null && (best === null || t < best)) best = t; }
+    // your marker and hopper, held out in front of you where you're looking
+    const fwd = new THREE.Vector3(-Math.sin(player.yaw) * Math.cos(player.pitch), Math.sin(player.pitch), -Math.cos(player.yaw) * Math.cos(player.pitch));
+    const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw)), up = new THREE.Vector3().crossVectors(right, fwd);
+    const o = new THREE.Vector3(ex, ey, ez).addScaledVector(right, 0.1).addScaledVector(up, -0.52).addScaledVector(fwd, 0.4);
+    const frame = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, fwd), up, fwd).setPosition(o);
+    const g = gearTest(a, b, r, frame);
+    youPart = g && (best === null || g.t < best) ? g.part : 'body';
+    if (g && (best === null || g.t < best)) best = g.t;
     return best;
   },
   onHit(p, _owner, dir, color) {
+    if (youPart === 'hopperBreak') { youPart = 'body'; if (round === 'live' || round === 'idle') goggleSpray(color); return; } // broke on your hopper's edge: not an out
+    const onGear = youPart === 'marker'; youPart = 'body'; // on your marker: out, no stain on you
     // paint on you (shows on your stand-in in the replay), bonus balls included
-    if (p && dir && color && started) replay.youHit(p, new THREE.Vector3(player.x, 0, player.z), player.yaw, dir, color);
+    if (!onGear && p && dir && color && started) replay.youHit(p, new THREE.Vector3(player.x, 0, player.z), player.yaw, dir, color);
     if (round !== 'live' || pendingEnd) return; // bonus balls mark you, they don't count again
     taken++; $('taken').textContent = String(taken); sfx.hit(); endRound(false);
     // out: leave cover, hand up, walk to the nearest sideline
@@ -343,7 +355,10 @@ const HAND_UP = 1.2;
 function endRound(won: boolean) {
   if (round !== 'live' || pendingEnd) return;
   if (won) wins++; else losses++;
-  lastWon = won; replay.kill(won, paint.lastHit);
+  // top of the head of whoever was hit (for the kill cam's spray off high hits)
+  let topY = eyePosition(player)[1] + 0.12;
+  if (won && bot.charRoot) { let hy = 0; bot.charRoot.traverse((o) => { if (/HeadTop_End$|^Head$/.test(o.name)) hy = Math.max(hy, o.getWorldPosition(new THREE.Vector3()).y); }); if (hy > 0) topY = hy; }
+  lastWon = won; replay.kill(won, paint.lastHit, topY);
   pendingEnd = { won, t: HAND_UP };
 }
 function closeRound() {
@@ -798,7 +813,7 @@ function frame(now: number) {
 requestAnimationFrame(frame);
 
 // expose for automated checks
-(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, input, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; }, startRound: () => startRound(), get youOut() { return youOut; } };
+(window as unknown as { __pxb: unknown }).__pxb = { camera, vm, bot, aids, dof, replay, BALL, setVelocity, input, fire: () => fireBall(), paint, get state() { return player; }, get round() { return round; }, startRound: () => startRound(), get youOut() { return youOut; }, get youPart() { return youPart; }, spray: () => goggleSpray() };
 
 
 // ---- bot vs bot (?botduel): two bots play rounds, a spectator camera films it ----
@@ -958,4 +973,31 @@ function closeMenuStage() {
     else if (e.key === 'g' || e.key === 'G') items[1].click();
     else if (e.key === 's' || e.key === 'S') items[2].click();
   });
+}
+
+// ---- paint on your goggles: a ball breaking on your hopper's edge sprays the lens; it fades away ----
+const flakeCv = document.createElement('canvas');
+flakeCv.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:3;opacity:0;transition:opacity 4s ease-in 1.2s';
+document.body.append(flakeCv);
+let flakeClear = 0;
+function goggleSpray(color?: THREE.Color) {
+  const W = flakeCv.width = Math.round(innerWidth * Math.min(2, devicePixelRatio)), H = flakeCv.height = Math.round(innerHeight * Math.min(2, devicePixelRatio));
+  const g = flakeCv.getContext('2d')!, c = (color ?? new THREE.Color(0xffd23a)).clone();
+  const css = (a: number, k = 1) => `rgba(${Math.round(c.r * 255 * k)},${Math.round(c.g * 255 * k)},${Math.round(c.b * 255 * k)},${a})`;
+  // from low on the side your hopper is, spraying up and across the lens
+  const ox = W * (0.62 + Math.random() * 0.12), oy = H * (0.95 + Math.random() * 0.1), U = Math.min(W, H);
+  for (let i = 0; i < 70; i++) {
+    const ang = -Math.PI / 2 + (Math.random() - 0.5) * 2.2, dist = Math.pow(Math.random(), 0.7) * U * 0.9;
+    const x = ox + Math.cos(ang) * dist * 1.2, y = oy + Math.sin(ang) * dist, rr = Math.max(1.5, (1 - dist / U) * U * 0.018 * (0.3 + Math.random()));
+    g.fillStyle = css(0.55 + Math.random() * 0.4, 0.8 + Math.random() * 0.3);
+    g.beginPath(); g.ellipse(x, y, rr * (1 + Math.random() * 0.8), rr, ang, 0, Math.PI * 2); g.fill();
+    if (rr > U * 0.008 && Math.random() < 0.5) { g.fillStyle = css(0.5); g.fillRect(x - rr * 0.15, y, rr * 0.3, rr * (2 + Math.random() * 5)); } // a little run
+  }
+  // a few larger smears near the hopper
+  for (let i = 0; i < 4; i++) { g.fillStyle = css(0.7, 0.9); g.beginPath(); g.ellipse(ox + (Math.random() - 0.5) * U * 0.25, oy - Math.random() * U * 0.25, U * (0.03 + Math.random() * 0.05), U * (0.02 + Math.random() * 0.03), Math.random() * 3, 0, Math.PI * 2); g.fill(); }
+  flakeCv.style.transition = 'none'; flakeCv.style.opacity = '1';
+  void flakeCv.offsetWidth; // apply that before fading out
+  flakeCv.style.transition = 'opacity 4s ease-in 1.2s'; flakeCv.style.opacity = '0';
+  clearTimeout(flakeClear); flakeClear = window.setTimeout(() => g.clearRect(0, 0, W, H), 5600);
+  sfx.hit?.();
 }

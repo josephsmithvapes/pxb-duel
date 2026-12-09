@@ -29,6 +29,38 @@ export class Replay {
   private avatar: BotBody | null = null;
   private avatarClip = '';
   private ballMesh: THREE.InstancedMesh;
+  // ---- spray off a high hit (kill cam) ----
+  private spray: THREE.InstancedMesh | null = null;
+  private drops: { p: THREE.Vector3; v: THREE.Vector3; s: number; life: number; age: number }[] = [];
+  private burst(at: THREE.Vector3, vel: THREE.Vector3) {
+    if (!this.spray) {
+      this.spray = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshStandardMaterial({ roughness: 0.3 }), 64);
+      this.spray.frustumCulled = false; this.spray.count = 0; this.ballMesh.parent?.add(this.spray);
+    }
+    { const mt = this.spray.material as THREE.MeshStandardMaterial; mt.color.copy(this.kcol); mt.emissive.copy(this.kcol).multiplyScalar(0.35); }
+    const d = vel.clone().normalize(), side = new THREE.Vector3().crossVectors(d, new THREE.Vector3(0, 1, 0)).normalize(), up = new THREE.Vector3(0, 1, 0);
+    this.drops = [];
+    for (let i = 0; i < 46; i++) {
+      // mostly on past the impact, fanned out and lifted; a few back off the shell
+      const fwd = Math.random() < 0.85 ? 1 : -0.4;
+      const v = d.clone().multiplyScalar(fwd * (1.5 + Math.random() * 4.5)).addScaledVector(side, (Math.random() - 0.5) * 3).addScaledVector(up, 0.6 + Math.random() * 2.2);
+      this.drops.push({ p: at.clone(), v, s: 0.004 + Math.random() * Math.random() * 0.016, life: 0.35 + Math.random() * 0.5, age: 0 });
+    }
+  }
+  private stepSpray(dt: number) {
+    if (!this.spray) return;
+    const m = new THREE.Matrix4(); let n = 0;
+    for (const dr of this.drops) {
+      dr.age += dt; if (dr.age > dr.life || dr.p.y < 0) continue;
+      dr.v.y -= 9.8 * dt; dr.v.multiplyScalar(1 - Math.min(0.5, dt * 1.2)); dr.p.addScaledVector(dr.v, dt);
+      const k = 1 - dr.age / dr.life, sp = dr.v.length();
+      // stretched a little along its way, shrinking as it goes
+      const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dr.v.clone().divideScalar(sp || 1));
+      m.compose(dr.p, q, new THREE.Vector3(dr.s * k, dr.s * k, dr.s * k * (1 + Math.min(3, sp * 0.4)))); this.spray.setMatrixAt(n++, m);
+    }
+    this.spray.count = n; this.spray.instanceMatrix.needsUpdate = true; this.spray.visible = n > 0;
+  }
+
   /** the kill ball, close up: a detailed glossy shell with its seam, spinning as it flies */
   private hero: THREE.Mesh;
   private spin = 0;
@@ -99,7 +131,10 @@ export class Replay {
   private hitP = new THREE.Vector3(); private tFire = Infinity;
   /** the kill ball's path, found after the fact (time, position), oldest first */
   private path: { t: number; p: THREE.Vector3 }[] = [];
-  kill(winnerIsYou: boolean, hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null) {
+  /** how high the one who was hit stood (top of the head) when it landed */
+  private topY = 1.7;
+  kill(winnerIsYou: boolean, hit: { p: THREE.Vector3; v: THREE.Vector3; age: number } | null = null, topY = 1.7) {
+    this.topY = topY;
     this.killT = this.time; this.winnerIsYou = winnerIsYou; this.recordUntil = this.time + AFTER;
     this.hit = hit ? { p: hit.p.clone(), v: hit.v.clone(), age: hit.age } : null; if (hit) this.hitP.copy(hit.p);
   }
@@ -172,6 +207,7 @@ export class Replay {
     this.botStains?.(Infinity);
     if (this.avatar) this.avatar.root.visible = false;
     this.ballMesh.visible = false; this.ballMesh.count = 0; this.hero.visible = false;
+    this.drops = []; if (this.spray) this.spray.visible = false;
     // keep this round as it is (so it can be played again / saved); the next round resets it
     this.recordUntil = this.time; this.played = true;
     this.onDone?.();
@@ -185,7 +221,11 @@ export class Replay {
     // slow through the kill, quicker once they're walking off
     const inFlight = this.tPlay >= this.tFire - 0.05 && this.tPlay <= this.killT;
     const rate = inFlight ? SLOW * 0.3 : this.tPlay > this.killT && this.tPlay < this.killT + 0.25 ? SLOW * 0.25 : this.tPlay > this.killT + 0.6 ? SLOW * 2 : SLOW;
+    const before = this.tPlay;
     this.tPlay += dt * rate;
+    // a hit up top (head, marker, shoulders): a little paint sprays on over and past it
+    if (this.hit && before < this.killT && this.tPlay >= this.killT && this.hit.p.y > this.topY - 0.45) this.burst(this.hit.p, this.hit.v);
+    this.stepSpray(Math.max(0, this.tPlay - before));
     // hold on the overhead shot for a moment once the recording runs out
     if (this.tPlay >= this.t1) { this.hold += dt; this.tPlay = this.t1 - 1e-4; if (this.hold > 1.2) { this.stop(); return; } }
     // frames either side

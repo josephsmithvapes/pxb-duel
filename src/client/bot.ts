@@ -1,7 +1,7 @@
 // Practice opponent: tucks behind a bunker and pops out to either side.
 // Greybox stand-in until the real bot (exposure-aware) and online play.
 import * as THREE from 'three';
-import { segmentCapsule, segmentVsCapsule, solveLaunch, type HitTarget, type Paint } from './paint';
+import { segmentCapsule, segmentVsCapsule, solveLaunch, gearTest, type GearPart, type HitTarget, type Paint } from './paint';
 import { BUNKERS, FIELD, planPath, exitGate, type Bunker } from '../shared/field';
 import { heights } from '../shared/cover';
 import { applyKit, makeStainable, MODELS, loadBotModel, type ModelId, DESIGNS, PANTS_DESIGNS, type Kit, type DesignId, type PantsDesignId } from './kits';
@@ -1355,6 +1355,11 @@ export class PeekBot implements HitTarget {
     if (this.char && this.caps.length) {
       let best: number | null = null;
       for (const c of this.caps) { const t = segmentVsCapsule(a, b, r, c.p0, c.p1, c.r); if (t !== null && (best === null || t < best)) best = t; }
+      // her marker and hopper
+      this.char.gun.updateMatrixWorld(true);
+      const g = gearTest(a, b, r, this.char.gun.matrixWorld);
+      this.lastPart = g && (best === null || g.t < best) ? g.part : 'body';
+      if (g && (best === null || g.t < best)) best = g.t;
       return best;
     }
     const p = this.group.position;
@@ -1367,7 +1372,12 @@ export class PeekBot implements HitTarget {
   hittable = true;
   /** time stamp for paint marks (the replay shows each one from when it landed) */
   paintClock = () => 0;
+  /** what the last ball that hit her landed on */
+  lastPart: 'body' | GearPart = 'body';
   onHit(p?: THREE.Vector3, _owner?: number, dir?: THREE.Vector3, color?: THREE.Color) {
+    if (this.lastPart === 'hopperBreak') { this.lastPart = 'body'; return; } // broke on the hopper's edge: sprays her goggles, not an out
+    const onGear = this.lastPart === 'marker'; this.lastPart = 'body';
+    if (onGear) { if (this.dead > 0 || !this.hittable) return; p = undefined; } // a break on the marker: out, no stain on her
     if (p && dir && color && this.char) this.char.addPaint(p, dir, color, this.paintClock());
     if (this.dead > 0 || !this.hittable) return;
     this.hits++; this.flash = 1; this.onHitCb?.();

@@ -482,3 +482,29 @@ export function segmentVsCapsule(a: THREE.Vector3, b: THREE.Vector3, r: number, 
   return s;
 }
 const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3();
+
+/**
+ * Hits on a marker and its hopper, in the marker's own frame (barrel along +z, hopper on top; see marker_tp.glb).
+ * Straight onto the marker or hopper: an out. Glancing off the hopper's edge: usually it bounces (nothing), and a
+ * small share break there, spraying the player's goggles (not an out).
+ */
+export type GearPart = 'marker' | 'hopperBreak';
+const GEAR = {
+  spine: [new THREE.Vector3(0, 0.17, -0.27), new THREE.Vector3(0, 0.17, 0.29), 0.03] as const,
+  hopper: [new THREE.Vector3(0, 0.305, -0.21), new THREE.Vector3(0, 0.305, -0.09), 0.085] as const,
+  breakShare: 0.22, graze: 0.42,
+};
+export function gearTest(a: THREE.Vector3, b: THREE.Vector3, r: number, frame: THREE.Matrix4): { t: number; part: GearPart } | null {
+  const s0 = GEAR.spine[0].clone().applyMatrix4(frame), s1 = GEAR.spine[1].clone().applyMatrix4(frame);
+  const h0 = GEAR.hopper[0].clone().applyMatrix4(frame), h1 = GEAR.hopper[1].clone().applyMatrix4(frame);
+  const tm = segmentVsCapsule(a, b, r, s0, s1, GEAR.spine[2]);
+  const th = segmentVsCapsule(a, b, r, h0, h1, GEAR.hopper[2]);
+  if (th !== null && (tm === null || th < tm)) {
+    // how square on: the ball's way against the hopper surface where it lands
+    const p = a.clone().lerp(b, th), ax = h1.clone().sub(h0), k = Math.max(0, Math.min(1, p.clone().sub(h0).dot(ax) / ax.lengthSq()));
+    const n = p.clone().sub(h0.clone().addScaledVector(ax, k)).normalize(), d = b.clone().sub(a).normalize();
+    if (Math.abs(d.dot(n)) < GEAR.graze) return Math.random() < GEAR.breakShare ? { t: th, part: 'hopperBreak' } : null;
+    return { t: th, part: 'marker' };
+  }
+  return tm === null ? null : { t: tm, part: 'marker' };
+}
