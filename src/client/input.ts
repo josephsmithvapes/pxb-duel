@@ -22,11 +22,11 @@ export class Input {
   private keys = new Set<string>();
   private mouseDX = 0; private mouseDY = 0; private mouseFire = false;
   private touchLookDX = 0; private touchLookDY = 0;
-  private stick = { id: -1, ox: 0, oy: 0, x: 0, y: 0 };
+  private stick: { id: number | null; ox: number; oy: number; x: number; y: number } = { id: null, ox: 0, oy: 0, x: 0, y: 0 };
   private stickT = 0;
-  private lookTouchId = -1; private lookLast = { x: 0, y: 0 };
-  private peek = { id: -1, ox: 0, oy: 0, lean: 0, up: 0 };
-  private fireTouch = -1; private fireLast = { x: 0, y: 0 };
+  private lookTouchId: number | null = null; private lookLast = { x: 0, y: 0 };
+  private peek: { id: number | null; ox: number; oy: number; lean: number; up: number } = { id: null, ox: 0, oy: 0, lean: 0, up: 0 };
+  private fireTouch: number | null = null; private fireLast = { x: 0, y: 0 };
   private stancePressed = false;
   private mountPressed = false;
   private lastSpace = 0;
@@ -36,7 +36,7 @@ export class Input {
   private fireLatch = false;
   /** for the on-screen debug readout (?debug) */
   dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '', stick: 0, look: 0, fire: 0, stale: 0, maxStick: 0, maxLook: 0, cancels: 0, stickFrames: 0, readMax: 0, stickEnds: 0, down: 0, touchFrames: 0, stickId: 0, stickLost: '' };
-  get dbgState() { return `stick ${this.stick.id >= 0 ? this.stick.x.toFixed(2) + ',' + this.stick.y.toFixed(2) : 'off'} look ${this.lookTouchId >= 0 ? 'on' : 'off'} fire ${this.fireTouch >= 0 ? 'ON' : 'off'}`; }
+  get dbgState() { return `stick ${this.stick.id !== null ? this.stick.x.toFixed(2) + ',' + this.stick.y.toFixed(2) : 'off'} look ${this.lookTouchId !== null ? 'on' : 'off'} fire ${this.fireTouch !== null ? 'ON' : 'off'}`; }
   sensitivity = 1;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -78,11 +78,11 @@ export class Input {
       document.body.classList.add('touch');
       // iOS can drop a touchend: release anything held by a finger that is no longer down
       const down = new Set(Array.from(e.touches).map((t) => t.identifier));
-      const gone = (id: number) => id >= 0 && !down.has(id);
-      if (gone(this.stick.id)) { this.stick.id = -1; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; this.dbg.stale++; }
-      if (gone(this.lookTouchId)) { this.lookTouchId = -1; this.dbg.stale++; }
-      if (gone(this.fireTouch)) { this.fireTouch = -1; fireEl.classList.remove('on'); this.dbg.stale++; }
-      if (gone(this.peek.id)) { this.peek.id = -1; this.peek.lean = 0; this.peek.up = 0; this.dbg.stale++; }
+      const gone = (id: number | null) => id !== null && !down.has(id);
+      if (gone(this.stick.id)) { this.stick.id = null; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; this.dbg.stale++; }
+      if (gone(this.lookTouchId)) { this.lookTouchId = null; this.dbg.stale++; }
+      if (gone(this.fireTouch)) { this.fireTouch = null; fireEl.classList.remove('on'); this.dbg.stale++; }
+      if (gone(this.peek.id)) { this.peek.id = null; this.peek.lean = 0; this.peek.up = 0; this.dbg.stale++; }
       for (const t of Array.from(e.changedTouches)) {
         const at = document.elementFromPoint(t.clientX, t.clientY);
         const hit = t.target as Element | null;
@@ -97,12 +97,12 @@ export class Input {
         }
         else if (el && (el === stanceEl || stanceEl.contains(el))) { this.stancePressed = true; }
         else if (el && (el === mountEl || mountEl.contains(el))) { this.mountPressed = true; mountEl.classList.add('on'); setTimeout(() => mountEl.classList.remove('on'), 140); }
-        else if (t.clientX < innerWidth * 0.45 && this.stick.id < 0) {
+        else if (t.clientX < innerWidth * 0.45 && this.stick.id === null) {
           this.dbg.stick++; this.dbg.stickId = t.identifier; this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
           stickEl.style.display = 'block'; this.stickT = performance.now();
           stickEl.style.left = t.clientX - 62 + 'px'; stickEl.style.top = t.clientY - 62 + 'px';
           knob.style.transform = 'translate(0px,0px)';
-        } else if (this.lookTouchId < 0) {
+        } else if (this.lookTouchId === null) {
           this.dbg.look++; this.lookTouchId = t.identifier; this.lookLast = { x: t.clientX, y: t.clientY };
         }
       }
@@ -137,10 +137,10 @@ export class Input {
       // let go wherever the touch ends (on a button too), so nothing stays held down
       const ui = isUI(e);
       for (const t of Array.from(e.changedTouches)) {
-        if (t.identifier === this.stick.id) { this.dbg.stickLost = e.type + '@' + Math.round(performance.now() - this.stickT) + 'ms'; this.stick.id = -1; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; }
-        if (t.identifier === this.lookTouchId) this.lookTouchId = -1;
-        if (t.identifier === this.fireTouch) { this.fireTouch = -1; fireEl.classList.remove('on'); }
-        if (t.identifier === this.peek.id) { this.peek.id = -1; this.peek.lean = 0; this.peek.up = 0; peekKnob.style.transform = 'translate(0px,0px)'; }
+        if (t.identifier === this.stick.id) { this.dbg.stickLost = e.type + '@' + Math.round(performance.now() - this.stickT) + 'ms'; this.stick.id = null; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; }
+        if (t.identifier === this.lookTouchId) this.lookTouchId = null;
+        if (t.identifier === this.fireTouch) { this.fireTouch = null; fireEl.classList.remove('on'); }
+        if (t.identifier === this.peek.id) { this.peek.id = null; this.peek.lean = 0; this.peek.up = 0; peekKnob.style.transform = 'translate(0px,0px)'; }
       }
       if (!ui) e.preventDefault();
     };
@@ -167,7 +167,7 @@ export class Input {
     let moveY = (k('KeyW') ? 1 : 0) - (k('KeyS') ? 1 : 0);
     let lookX = this.mouseDX * LOOK_MOUSE + this.touchLookDX * LOOK_TOUCH;
     let lookY = -(this.mouseDY * LOOK_MOUSE + this.touchLookDY * LOOK_TOUCH);
-    let fire = this.mouseFire || k('KeyF') || this.fireTouch >= 0 || this.fireLatch;
+    let fire = this.mouseFire || k('KeyF') || this.fireTouch !== null || this.fireLatch;
     this.fireLatch = false;
     let sprint = k('ShiftLeft') || k('ShiftRight');
     let lean = (k('KeyE') ? 1 : 0) - (k('KeyQ') ? 1 : 0);
@@ -176,11 +176,11 @@ export class Input {
     let mount = this.mountPressed;
 
     if (this.dbg.down > 0) this.dbg.touchFrames++;
-    if (this.stick.id >= 0) {
+    if (this.stick.id !== null) {
       moveX = this.stick.x; moveY = this.stick.y; this.dbg.stickFrames++; this.dbg.readMax = Math.max(this.dbg.readMax, Math.hypot(moveX, moveY));
       if (Math.hypot(moveX, moveY) > 0.92 && moveY > 0.5) sprint = true; // push stick to the edge to sprint
     }
-    if (this.peek.id >= 0) { lean = this.peek.lean; popUp = this.peek.up; }
+    if (this.peek.id !== null) { lean = this.peek.lean; popUp = this.peek.up; }
 
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     for (const p of pads) {
