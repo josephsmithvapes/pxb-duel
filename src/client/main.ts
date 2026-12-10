@@ -888,7 +888,7 @@ if (duel) {
   const camPos = new THREE.Vector3(18, 10, 0), camLook = new THREE.Vector3();
   let orbitA = 0, lastShot = -1, cut = true;
   // ---- observer tools: free camera, photo, record, slow-mo, hide the UI ----
-  type CamMode = 'free' | 'cuts' | 'red' | 'blue';
+  type CamMode = 'free' | 'cuts' | 'red' | 'blue' | 'side';
   let camMode: CamMode = duelParams.has('observe') ? 'free' : 'cuts', speedMul = 1, scaleIdx = 0, frozen = false, hideUi = false, photoReq = false, fov = camera.fov;
   const SCALES = [1, 0.5, 0.25, 0.1];
   const fp = { pos: new THREE.Vector3(12, 5, -8), yaw: 0, pitch: -0.2 }; // yaw: 0 looks down +z
@@ -900,14 +900,14 @@ if (duel) {
   const toast = document.createElement('div'); toast.style.cssText = 'position:fixed;left:50%;bottom:18%;transform:translateX(-50%);z-index:8;font:700 16px var(--font,system-ui);letter-spacing:.1em;color:#fff;background:#000b;padding:6px 14px;opacity:0;transition:opacity .3s;pointer-events:none';
   document.body.append(help, rec, toast);
   const say2 = (t: string) => { toast.textContent = t; toast.style.opacity = '1'; setTimeout(() => (toast.style.opacity = '0'), 1500); };
-  const showHelp = () => { help.textContent = 'OBSERVER · click view to look around\nWASD fly · E / Q up / down · SHIFT fast · WHEEL speed\nC camera: ' + camMode.toUpperCase() + ' (free / auto cuts / follow red / follow blue)\nP photo · V record · T slow-mo ' + SCALES[scaleIdx] + '× · F freeze' + (frozen ? ' (ON)' : '') + '\nZ / X zoom (fov ' + Math.round(fov) + ') · H hide UI · ESC leave'; };
+  const showHelp = () => { help.textContent = 'OBSERVER · click view to look around\nWASD fly · E / Q up / down · SHIFT fast · WHEEL speed\nC camera: ' + camMode.toUpperCase() + ' (free / auto cuts / follow red / follow blue / side close-up)\nP photo · V record · T slow-mo ' + SCALES[scaleIdx] + '× · F freeze' + (frozen ? ' (ON)' : '') + '\nZ / X zoom (fov ' + Math.round(fov) + ') · H hide UI · ESC leave'; };
   showHelp();
   let mr: MediaRecorder | null = null; const chunks: Blob[] = [];
   const save = (blob: Blob, name: string) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
   const stamp2 = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   addEventListener('keydown', (e) => {
     if (e.repeat) return; const k = e.key.toLowerCase(); ok.add(k === ' ' ? 'space' : k);
-    if (k === 'c') { const m: CamMode[] = ['free', 'cuts', 'red', 'blue']; camMode = m[(m.indexOf(camMode) + 1) % 4]; cut = true; if (camMode === 'free') { fp.pos.copy(camera.position); const d = new THREE.Vector3(); camera.getWorldDirection(d); fp.yaw = Math.atan2(d.x, d.z); fp.pitch = Math.asin(d.y); } say2('CAMERA: ' + camMode.toUpperCase()); }
+    if (k === 'c') { const m: CamMode[] = ['free', 'cuts', 'red', 'blue', 'side']; camMode = m[(m.indexOf(camMode) + 1) % m.length]; cut = true; if (camMode === 'free') { fp.pos.copy(camera.position); const d = new THREE.Vector3(); camera.getWorldDirection(d); fp.yaw = Math.atan2(d.x, d.z); fp.pitch = Math.asin(d.y); } say2('CAMERA: ' + camMode.toUpperCase()); }
     else if (k === 't') { scaleIdx = (scaleIdx + 1) % SCALES.length; say2('SPEED ' + SCALES[scaleIdx] + '×'); }
     else if (k === 'f') { frozen = !frozen; say2(frozen ? 'FROZEN' : 'RUNNING'); }
     else if (k === 'h') { hideUi = !hideUi; for (const n of [help, document.getElementById('duelBar')!, msg]) n.style.visibility = hideUi ? 'hidden' : 'visible'; }
@@ -967,6 +967,10 @@ if (duel) {
       fp.pos.y = Math.max(0.15, fp.pos.y);
       wantPos = fp.pos.clone(); wantLook = fp.pos.clone().add(fwd);
       camPos.copy(wantPos); camLook.copy(wantLook);
+    } else if (camMode === 'side') {
+      // broadcast close-up: beside red, at chest height, so you can read her body
+      const to = pb.clone().sub(pa).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x);
+      wantPos = pa.clone().addScaledVector(side, 3.2).addScaledVector(to, -1.2).setY(1.3); wantLook = pa.clone().setY(0.9);
     } else if (camMode === 'red' || camMode === 'blue') {
       const me = camMode === 'red' ? pa : pb, them = camMode === 'red' ? pb : pa, to = them.clone().sub(me).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x);
       wantPos = me.clone().addScaledVector(to, -2.6).addScaledVector(side, 0.9).setY(2.0); wantLook = me.clone().addScaledVector(to, 9).setY(1.0);
