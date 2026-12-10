@@ -64,6 +64,8 @@ export class HandRig {
   anchors!: Anchors;
   defaults!: Anchors;
   private arms = {} as Record<Side, Arm>;
+  /** new-arm bone axes vs the old arms': grips authored on one look the same on the other */
+  retarget: { hand: Record<Side, THREE.Quaternion>; finger: Map<string, THREE.Quaternion> } | null = null;
   curlSign: Record<Side, number> = { R: -1, L: -1 };
   /** a hand placed in eye space instead of on the marker (e.g. braced on the bunker), blended by w */
   /** mirrorW blends this hand's own finger shape (0) toward the other hand's shape mirrored (1), using mirrorAnchor's settings */
@@ -83,8 +85,9 @@ export class HandRig {
   handMirror = new THREE.Matrix4(); handMirrorInv = new THREE.Matrix4();
 
   /** Call after the hold pose has been applied once, so defaults match the current look. */
-  constructor(root: THREE.Object3D, swap?: { hints: Record<Side, THREE.Vector3>; holds: Record<Side, { pos: [number, number, number]; quat: [number, number, number, number] }> }) {
+  constructor(root: THREE.Object3D, swap?: { retarget?: { hand: Record<Side, THREE.Quaternion>; finger: Map<string, THREE.Quaternion> }; hints: Record<Side, THREE.Vector3>; holds: Record<Side, { pos: [number, number, number]; quat: [number, number, number, number] }> }) {
     const elbowHints = swap?.hints;
+    this.retarget = swap?.retarget ?? null;
     this.root = root;
     const find = (suffix: string) => {
       let hit: THREE.Bone | undefined;
@@ -266,7 +269,8 @@ export class HandRig {
       const E2 = arm.fore.getWorldPosition(new THREE.Vector3()), W2 = arm.hand.getWorldPosition(new THREE.Vector3());
       this.aim(arm.fore, E2, W2, Tc);
       // hand takes the anchor's rotation exactly
-      this.setWorldQuat(arm.hand, new THREE.Quaternion().setFromRotationMatrix(target));
+      const hq = new THREE.Quaternion().setFromRotationMatrix(target); if (this.retarget) hq.multiply(this.retarget.hand[side]);
+      this.setWorldQuat(arm.hand, hq);
       this.applyFingers(side);
     }
   }
@@ -280,7 +284,9 @@ export class HandRig {
       const j = a.joints?.[key] ?? [0, 0, 0];
       e.set(D((curlDeg + j[0]) * sgn), D(j[2]), D(j[1] * sgn), 'XYZ');
       const base = (a.open && arm.fingerBind.get(b)) || arm.fingerRest.get(b)!;
-      out.set(key, base.clone().multiply(new THREE.Quaternion().setFromEuler(e)));
+      let eq = new THREE.Quaternion().setFromEuler(e);
+      const C = this.retarget?.finger.get(side + ':' + key); if (C) eq = C.clone().multiply(eq).multiply(C.clone().invert()); // same bend in the new bone's own axes
+      out.set(key, base.clone().multiply(eq));
     };
     for (const f of ['Middle', 'Ring', 'Pinky']) arm.fingers[f].forEach((b, k) => rot(f + (k + 1), b, a.curl * [1, 1.1, 0.8][k]));
     arm.fingers.Index.forEach((b, k) => rot('Index' + (k + 1), b, a.index * [1, 1.1, 0.8][k]));

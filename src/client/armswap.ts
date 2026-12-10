@@ -31,7 +31,9 @@ const wp = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
 /** Replace the arms under `root` (hold pose already applied) with `arms`. Returns elbow hints (root space) and where each hand held the marker (marker space). */
 /** Where the new arms' shoulders sit: pulled down and back from the old hold so the open sleeve ends stay off screen. */
 export const ARMS_TUNE = { down: 0.28, back: 0.38, grow: 1.3, lift: 0.014, ...Object.fromEntries(new URLSearchParams(location.search).get('arms')?.split(',').map((v, i) => [['down', 'back', 'grow', 'lift'][i], parseFloat(v)]).filter(([k, v]) => k && Number.isFinite(v)) ?? []) } as { down: number; back: number; grow: number; lift: number };
-export interface SwapInfo { hints: Record<Side, THREE.Vector3>; holds: Record<Side, { pos: [number, number, number]; quat: [number, number, number, number] }> }
+/** How the new arms' bone axes differ from the old ones (bind pose), so a grip authored on one looks the same on the other. */
+export interface Retarget { hand: Record<Side, THREE.Quaternion>; finger: Map<string, THREE.Quaternion> }
+export interface SwapInfo { retarget?: Retarget; hints: Record<Side, THREE.Vector3>; holds: Record<Side, { pos: [number, number, number]; quat: [number, number, number, number] }> }
 export function swapArms(root: THREE.Object3D, arms: THREE.Object3D): SwapInfo {
   root.updateMatrixWorld(true);
   const N = { R: 'Right', L: 'Left' } as const;
@@ -76,6 +78,20 @@ export function swapArms(root: THREE.Object3D, arms: THREE.Object3D): SwapInfo {
     holds[s] = { pos: [p.x, p.y, p.z], quat: [q.x, q.y, q.z, q.w] };
   }
 
+  // bind-pose world rotation and position of the hand and finger bones (old skeleton now, new one once it is in)
+  const bindInfo = (rootObj: THREE.Object3D, names: string[]) => {
+    let sk: THREE.SkinnedMesh | undefined; rootObj.traverse((o) => { if (!sk && (o as THREE.SkinnedMesh).isSkinnedMesh) sk = o as THREE.SkinnedMesh; });
+    const out = new Map<string, { q: THREE.Quaternion; p: THREE.Vector3 }>(); if (!sk) return out;
+    for (const nm of names) {
+      const b = bone(rootObj, nm), i = sk.skeleton.bones.indexOf(b as THREE.Bone); if (i < 0) continue;
+      const q = new THREE.Quaternion(), p = new THREE.Vector3(); sk.skeleton.boneInverses[i].clone().invert().decompose(p, q, new THREE.Vector3()); out.set(nm, { q, p });
+    }
+    return out;
+  };
+  const FING = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'];
+  const RNAMES = ['Right', 'Left'].flatMap((pre) => [pre + 'Hand', ...FING.flatMap((f) => [1, 2, 3].map((n) => pre + 'Hand' + f + n))]);
+  const oldBind = bindInfo(root, RNAMES);
+
   // drop the old skeleton and its skin
   const oldRig = bone(root, 'RightArm'); let top: THREE.Object3D = oldRig; while (top.parent && top.parent !== root) top = top.parent;
   const skins: THREE.Object3D[] = [];
@@ -108,5 +124,27 @@ export function swapArms(root: THREE.Object3D, arms: THREE.Object3D): SwapInfo {
   holder.quaternion.copy(q); holder.scale.setScalar(k);
   holder.position.copy(oldMid).sub(newMid.multiplyScalar(k).applyQuaternion(q));
   holder.updateMatrixWorld(true);
-  return { hints, holds };
+  // The two assets are modelled in different orientations. Line the hands up by anatomy (wrist to knuckles, thumb to pinky), then
+  // express the grip's wrist turn and finger bends in the new bones' own axes so the same numbers make the same shape.
+  const newBind = bindInfo(arms, RNAMES), retarget: Retarget = { hand: {} as Record<Side, THREE.Quaternion>, finger: new Map() };
+  const frame = (m: Map<string, { q: THREE.Quaternion; p: THREE.Vector3 }>, pre: string, extra: THREE.Quaternion) => {
+    const h = m.get(pre + 'Hand'), mid = m.get(pre + 'HandMiddle1'), th = m.get(pre + 'HandThumb1'), pk = m.get(pre + 'HandPinky1');
+    if (!h || !mid || !th || !pk) return null;
+    const z = mid.p.clone().sub(h.p).normalize(), side = th.p.clone().sub(pk.p); side.sub(z.clone().multiplyScalar(side.dot(z))).normalize();
+    const y = z.clone().cross(side).normalize();
+    return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(side, y, z)).premultiply(extra);
+  };
+  for (const sd of ['R', 'L'] as Side[]) {
+    const pre = N[sd], Fo = frame(oldBind, pre, new THREE.Quaternion()), Fn = frame(newBind, pre, holder.quaternion);
+    const bo = oldBind.get(pre + 'Hand')?.q, bn = newBind.get(pre + 'Hand')?.q;
+    if (!Fo || !Fn || !bo || !bn) { retarget.hand[sd] = new THREE.Quaternion(); continue; }
+    const G = Fn.clone().multiply(Fo.clone().invert()); // old anatomy -> new anatomy, in the scene
+    const bnS = holder.quaternion.clone().multiply(bn); // the new bone's bind rotation as it sits in the scene
+    retarget.hand[sd] = bo.clone().invert().multiply(G.clone().invert()).multiply(bnS);
+    for (const f of FING) for (const n of [1, 2, 3]) {
+      const o = oldBind.get(pre + 'Hand' + f + n)?.q, nn = newBind.get(pre + 'Hand' + f + n)?.q; if (!o || !nn) continue;
+      retarget.finger.set(sd + ':' + f + n, holder.quaternion.clone().multiply(nn).invert().multiply(G).multiply(o));
+    }
+  }
+  return { hints, holds, retarget };
 }
