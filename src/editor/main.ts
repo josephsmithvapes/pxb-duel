@@ -530,16 +530,43 @@ $('download').addEventListener('click', () => {
   const stateEl = $('easyState');
   const setDirty = (d: boolean) => { stateEl.className = 'state ' + (d ? 'dirty' : 'ok'); stateEl.textContent = d ? '● UNSAVED CHANGES — press SAVE POSES' : '✓ SAVED (game uses it after a refresh)'; };
   const click = (sel: string) => (document.querySelector(sel) as HTMLElement | null)?.click();
-  const hints = { tuck: 'TUCKED: you are behind the bunker, marker pulled in low so it stays hidden. Pose it where you want it.', peek: 'PEEKING: you are leaning out to shoot. Pose the marker as you want it when you fire.' };
-  const go = (st: 'tuck' | 'peek') => {
+  type Step = 'rest' | 'tuck' | 'peek' | 'off';
+  const hints: Record<Step, string> = {
+    rest: '① STANDARD: you are in the open, running and aiming. Drag the marker to where it should sit on screen, hands on the grips. This is the view you see most of the time.',
+    tuck: '② TUCKED: you are behind the bunker (in it), marker pulled in low so it stays hidden. Pose it where you want it, then set the distance slider to how close your eye sits to the bunker.',
+    peek: '③ PEEKING: you are leaning out to shoot (right side; left is mirrored for you). Pose the marker as you want it when you fire.',
+    off: '④ OFF-BUNKER: you have stepped back from the bunker, a few steps off it. Pose READY (the low ready you stand in), then PEEKING (how you look out from back there).',
+  };
+  let offAct: 'tuck' | 'peekR' = 'tuck';
+  const ORDER: Step[] = ['rest', 'tuck', 'peek', 'off'];
+  const go = (st: Step) => {
     if (playing) return;
-    click('#bunkerSeg [data-b="any"]'); click('#playSeg [data-p="in"]'); click(st === 'tuck' ? '#actionSeg [data-a="tuck"]' : '#actionSeg [data-a="peekR"]');
+    click('#bunkerSeg [data-b="any"]'); click('#playSeg [data-p="' + (st === 'off' ? 'off' : 'in') + '"]');
+    click('#actionSeg [data-a="' + (st === 'rest' ? 'rest' : st === 'tuck' ? 'tuck' : st === 'peek' ? 'peekR' : offAct) + '"]');
     document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => b.classList.toggle('on', b.dataset.step === st));
+    $('offSeg').style.display = st === 'off' ? 'flex' : 'none';
     $('easyHint').textContent = hints[st];
     if (view === 'orbit' && rig) { const gp = rig.gun.getWorldPosition(new THREE.Vector3()); orbit.target.copy(gp); camera.position.copy(gp).add(new THREE.Vector3(1.5, 0.5, 1.2)); orbit.update(); }
     click('#sideSeg [data-side="G"]'); document.querySelectorAll<HTMLButtonElement>('#whatSeg button').forEach((b) => b.classList.toggle('on', b.dataset.w === 'G'));
   };
-  document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => b.addEventListener('click', () => go(b.dataset.step as 'tuck' | 'peek')));
+  const curStep = (): Step => (document.querySelector<HTMLButtonElement>('#stepSeg button.on')?.dataset.step as Step) ?? 'tuck';
+  document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => b.addEventListener('click', () => go(b.dataset.step as Step)));
+  document.querySelectorAll<HTMLButtonElement>('#offSeg button').forEach((b) => b.addEventListener('click', () => {
+    offAct = b.dataset.oa as typeof offAct; document.querySelectorAll('#offSeg button').forEach((x) => x.classList.toggle('on', x === b)); go('off');
+  }));
+  // save the poses so far, then move to the next view in the list
+  $('stepNext').addEventListener('click', () => { click('#save'); setDirty(false); const i = ORDER.indexOf(curStep()); if (i < ORDER.length - 1) go(ORDER[i + 1]); else status('All four views done. Press PLAY to watch tuck and peek.'); });
+  // a ✓ on every view you have posed
+  setInterval(() => {
+    const own = (k: string) => !!poses[k] && poses[k] !== defaults[k];
+    const done: Record<Step, boolean> = { rest: own('rest'), tuck: own('tuck'), peek: own('peekR'), off: own('off.tuck') || own('off.peekR') };
+    document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => { const st = b.dataset.step as Step; b.dataset.done = done[st] ? '1' : '0'; });
+  }, 500);
+  $('wipeViews').addEventListener('click', () => {
+    if (!confirm('Reset every marker pose, bunker distance and view setting to the original defaults? Your hand grip is kept.')) return;
+    for (const k of ['pxb.gunposes.v1', 'pxb.cover.v1', 'pxb.vmtune']) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
+    location.reload();
+  });
   document.querySelectorAll<HTMLButtonElement>('#whatSeg button').forEach((b) => b.addEventListener('click', () => {
     click('#sideSeg [data-side="' + b.dataset.w + '"]'); document.querySelectorAll<HTMLButtonElement>('#whatSeg button').forEach((x) => x.classList.toggle('on', x === b));
   }));
@@ -549,7 +576,7 @@ $('download').addEventListener('click', () => {
   gizmo.addEventListener('objectChange', () => setDirty(true));
   document.querySelectorAll<HTMLButtonElement>('#easyView button').forEach((b) => b.addEventListener('click', () => {
     click('#viewSeg [data-view="' + b.dataset.v + '"]'); document.querySelectorAll<HTMLButtonElement>('#easyView button').forEach((x) => x.classList.toggle('on', x === b));
-    if (b.dataset.v === 'orbit') go(document.querySelector<HTMLButtonElement>('#stepSeg button.on')?.dataset.step === 'peek' ? 'peek' : 'tuck');
+    if (b.dataset.v === 'orbit') go(curStep());
   }));
   $('easySave').addEventListener('click', () => { click('#save'); setDirty(false); });
   $('easyReset').addEventListener('click', () => { click('#resetPose'); setDirty(true); });
@@ -572,7 +599,7 @@ $('download').addEventListener('click', () => {
     tick();
   });
   // start in first person, tucked, moving the marker
-  setTimeout(() => { click('#viewSeg [data-view="fp"]'); go('tuck'); setDirty(false); }, 600);
+  setTimeout(() => { click('#viewSeg [data-view="fp"]'); go('rest'); setDirty(false); }, 600);
 }
 
 // ---- EASY MODE: drag straight on the picture, nudge pad, distance to bunker ----

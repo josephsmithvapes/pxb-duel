@@ -38,6 +38,7 @@
   #jPanel { display: grid; grid-template-columns: 46px 1fr 1fr 1fr; gap: 1px 4px; margin: 8px 0; font: 700 10px 'Barlow Condensed', system-ui; letter-spacing: .08em; align-items: center; }
   #jPanel .jh { color: var(--dim); text-align: center; padding-top: 4px; } #jPanel .jn { color: var(--bone); padding: 0 2px; cursor: pointer; } #jPanel .jn.set { color: var(--ally); } #jPanel .jn.on { background: var(--bone); color: var(--ink); }
   #jPanel input[type=range] { width: 100%; height: 16px; margin: 0; accent-color: var(--red); }
+  #stepSeg button[data-done="1"] { border-color: var(--ally); } #stepSeg button[data-done="1"]::after { content: ' ✓'; color: var(--ally); }
   #status { font-family: 'Barlow', system-ui; font-size: 11px; color: var(--ally); min-height: 14px; margin-top: 6px; }
   a { color: var(--ally); }
   .seg.big button { padding: 12px 4px; font-size: 15px; line-height: 1.2; } .seg.big button small { display: block; font: 500 10px 'Barlow', system-ui; letter-spacing: .04em; opacity: .75; margin-top: 2px; }
@@ -61,6 +62,31 @@
     <h1>FIRST PERSON POSES</h1>
     <div class="hint">Set how your marker and arms look when tucked and when peeking. Saved on this device; the game uses it.</div>
     <div id="easy">
+      <input type="file" id="gFile" accept="application/json" style="display:none" />
+      <h2>FOUR VIEWS · DO THEM IN ORDER</h2>
+      <div class="seg big" id="stepSeg" style="flex-wrap:wrap"><button data-step="rest" style="flex:1 1 45%">① STANDARD<small>in the open</small></button><button data-step="tuck" class="on" style="flex:1 1 45%">② TUCKED<small>in the bunker</small></button><button data-step="peek" style="flex:1 1 45%">③ PEEKING<small>out to shoot</small></button><button data-step="off" style="flex:1 1 45%">④ OFF-BUNKER<small>stepped back</small></button></div>
+      <div class="seg small" id="offSeg" style="display:none"><button data-oa="tuck" class="on">READY (TUCKED)</button><button data-oa="peekR">PEEKING</button></div>
+      <div class="btns"><button id="stepNext" class="primary">SAVE &amp; NEXT VIEW ▶</button></div>
+      <div class="hint" id="easyHint"></div>
+      <h2>MOVE IT</h2>
+      <div class="seg" id="whatSeg"><button class="G on" data-w="G">MARKER</button><button class="R" data-w="R">RIGHT HAND</button><button class="L" data-w="L">LEFT HAND</button></div>
+      <div class="seg" id="easyMode"><button class="on" data-m="translate">MOVE (W)</button><button data-m="rotate">ROTATE (E)</button></div>
+      <div class="seg" id="easyView"><button data-v="fp" class="on">👁 FIRST PERSON</button><button data-v="orbit">✋ SIDE VIEW</button></div>
+      <div class="hint">FIRST PERSON: just drag on the picture to slide it sideways and up/down; mouse wheel (or NEARER / FARTHER) moves it toward or away from you. Arrow pad = 1 cm nudges. SIDE VIEW: orbit and use the gizmo arrows. The arms follow the marker. Peeking left is the mirror of this, automatic.</div>
+      <div class="btns" id="nudge"></div>
+      <div class="bigsl">
+        <div class="bigsl-h"><span>EYE → BUNKER · TUCKED</span><b><span id="easyDistV">38</span> cm</b></div>
+        <input type="range" id="easyDist" min="6" max="100" step="1" value="38" />
+        <div class="btns"><button data-d="-10">−10</button><button data-d="-1">−1</button><button data-d="+1">+1</button><button data-d="+10">+10</button><button data-d="reset">38</button></div>
+      </div>
+      <div class="hint">Slide to move the bunker away from your eye (up to 100 cm) or in toward it. 38 = the normal gap. In SIDE VIEW the little orange box is your eye; its lines show what you can see. Smaller than 38 leans your head in when tucked; larger than 38 pushes the camera back from the bunker, in the game too once you save.</div>
+      <h2>SAVE, THEN WATCH IT</h2>
+      <div class="btns"><button class="primary" id="easySave">SAVE POSES</button><button id="easyReset">RESET THIS POSE</button></div>
+      <div class="btns"><button id="wipeViews">RESET ALL VIEWS (keeps your grip)</button></div>
+      <div id="easyState" class="state ok">✓ NOTHING CHANGED</div>
+      <div class="btns"><button id="easyPlay">▶ PLAY TUCKED → PEEK → TUCKED</button></div>
+      <div class="hint">The game blends between the two for you.</div>
+      <details id="gripBox" style="margin-top:12px;border-top:1px solid #ece8e133;padding-top:8px"><summary style="cursor:pointer;font-size:12px;letter-spacing:.14em;font-weight:700;color:var(--dim)">HANDS · GRIP · ELBOW · CAMERA (your grip work)</summary>
       <h2>HAND GRIP</h2>
       <div class="hint">Old hands, marker only. RESET HANDS opens both hands flat; the presets set the fingers (pinky and ring in the far slots, middle and index in the guard; off hand wraps the foregrip, thumb to the feedneck). Fine-tune in ADVANCED, then SAVE GRIP once.</div>
       <div class="btns"><button id="gResetHands" class="primary">RESET HANDS</button><button id="gCarry">CARRY GRIP</button><button id="gFore">FOREGRIP</button></div>
@@ -82,27 +108,7 @@
       <div class="seg" id="jSide"><button class="R on" data-s="R">RIGHT (CARRY)</button><button class="L" data-s="L">LEFT (FOREGRIP)</button></div>
       <div class="btns"><button id="jWrist">MOVE / TURN WRIST</button><button id="jMirror">COPY → OTHER HAND</button><button id="jZero">ZERO ALL</button></div>
       <div id="jPanel"></div>
-      <input type="file" id="gFile" accept="application/json" style="display:none" />
-      <h2>1 · WHICH POSE?</h2>
-      <div class="seg big" id="stepSeg"><button data-step="tuck" class="on">① TUCKED<small>behind the bunker</small></button><button data-step="peek">② PEEKING<small>out to shoot</small></button></div>
-      <div class="hint" id="easyHint"></div>
-      <h2>2 · MOVE IT</h2>
-      <div class="seg" id="whatSeg"><button class="G on" data-w="G">MARKER</button><button class="R" data-w="R">RIGHT HAND</button><button class="L" data-w="L">LEFT HAND</button></div>
-      <div class="seg" id="easyMode"><button class="on" data-m="translate">MOVE (W)</button><button data-m="rotate">ROTATE (E)</button></div>
-      <div class="seg" id="easyView"><button data-v="fp" class="on">👁 FIRST PERSON</button><button data-v="orbit">✋ SIDE VIEW</button></div>
-      <div class="hint">FIRST PERSON: just drag on the picture to slide it sideways and up/down; mouse wheel (or NEARER / FARTHER) moves it toward or away from you. Arrow pad = 1 cm nudges. SIDE VIEW: orbit and use the gizmo arrows. The arms follow the marker. Peeking left is the mirror of this, automatic.</div>
-      <div class="btns" id="nudge"></div>
-      <div class="bigsl">
-        <div class="bigsl-h"><span>EYE → BUNKER · TUCKED</span><b><span id="easyDistV">38</span> cm</b></div>
-        <input type="range" id="easyDist" min="6" max="100" step="1" value="38" />
-        <div class="btns"><button data-d="-10">−10</button><button data-d="-1">−1</button><button data-d="+1">+1</button><button data-d="+10">+10</button><button data-d="reset">38</button></div>
-      </div>
-      <div class="hint">Slide to move the bunker away from your eye (up to 100 cm) or in toward it. 38 = the normal gap. In SIDE VIEW the little orange box is your eye; its lines show what you can see. Smaller than 38 leans your head in when tucked; larger than 38 pushes the camera back from the bunker, in the game too once you save.</div>
-      <h2>3 · SAVE, THEN WATCH IT</h2>
-      <div class="btns"><button class="primary" id="easySave">SAVE POSES</button><button id="easyReset">RESET THIS POSE</button></div>
-      <div id="easyState" class="state ok">✓ NOTHING CHANGED</div>
-      <div class="btns"><button id="easyPlay">▶ PLAY TUCKED → PEEK → TUCKED</button></div>
-      <div class="hint">The game blends between the two for you.</div>
+      </details>
     </div>
     <details id="adv"><summary>ADVANCED (hands, fingers, other bunkers, look poses…)</summary>
     <div class="seg" id="sideSeg"><button class="R on" data-side="R">RIGHT</button><button class="L" data-side="L">LEFT</button><button class="G" data-side="G">MARKER</button></div>
