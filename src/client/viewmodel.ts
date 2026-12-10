@@ -7,7 +7,7 @@ import { loadNewArms, swapArms } from './armswap';
 import { HandRig, loadSavedAnchors, blendAnchor, type Anchors, type Anchor } from './handrig';
 import { defaultPoses, loadSavedPoses, poseFor, blendPose, mirrorAction, faceShift, DEFAULT_FACE_DIST, HAND_ON_BUNKER, type GunPoses, type GunPose, type PoseAction } from './gunposes';
 
-export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number; tilt: number }
+export interface VMTune { x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number; tilt: number; /** viewmodel camera fov in degrees; 0 = same as the game camera */ fov?: number }
 export const DEFAULT_TUNE: VMTune = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, scale: 1, tilt: 0 };
 
 export class Viewmodel {
@@ -19,6 +19,7 @@ export class Viewmodel {
   private inner = new THREE.Group();
   private mixer?: THREE.AnimationMixer;
   tune: VMTune = { ...DEFAULT_TUNE };
+  private baseFov = 62;
   loaded = false;
   rig?: HandRig;
   private gltfRoot?: THREE.Object3D;
@@ -30,7 +31,7 @@ export class Viewmodel {
   private barrel?: THREE.Object3D; private tipLocal = new THREE.Vector3(); private measured = false;
 
   constructor(fov: number, aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(fov, aspect, 0.01, 10);
+    this.camera = new THREE.PerspectiveCamera(fov, aspect, 0.01, 10); this.baseFov = fov;
     this.scene.add(new THREE.HemisphereLight(0xeef6ff, 0x302a28, 1.1));
     const key = new THREE.DirectionalLight(0xffe4d0, 2.2); key.position.set(-1, 2, 1); this.scene.add(key);
     this.scene.add(this.camera);
@@ -301,7 +302,8 @@ export class Viewmodel {
       try { this.rig = new HandRig(this.gltfRoot!, hints); this.rig.setAnchors(this.pendingAnchors); this.mixer = undefined; } // drop the clip without stop(): stop() would snap bones back to the T-pose
       catch (e) { console.warn('hand rig unavailable, keeping baked pose', e); }
     }
-    const t = this.tune;
+    const t = this.tune, wantFov = t.fov || this.baseFov;
+    if (this.camera.fov !== wantFov) { this.camera.fov = wantFov; this.camera.updateProjectionMatrix(); }
     this.pivot.position.set(t.x, t.y, t.z);
     this.pivot.rotation.set(THREE.MathUtils.degToRad(t.rx), THREE.MathUtils.degToRad(t.ry), THREE.MathUtils.degToRad(t.rz));
     this.pivot.scale.setScalar(t.scale);
