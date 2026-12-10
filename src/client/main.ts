@@ -879,7 +879,8 @@ if (duel) {
   let phase: 'count' | 'live' | 'over' = 'count', t = 0, roundN = 1, sA = 0, sB = 0, winner: PeekBot | null = null, loser: PeekBot | null = null;
   const reset = () => {
     paint.clearSplats();
-    bot.resetRound(spawnZ(1)); botA.resetRound(spawnZ(-1));
+    // switch ends every round: the field is a mirror image end to end, so for a right-handed player each end plays differently
+    { const e: 1 | -1 = roundN % 2 ? 1 : -1; bot.resetRound(spawnZ(e)); botA.resetRound(spawnZ(e === 1 ? -1 : 1)); }
     bot.frozen = botA.frozen = true; bot.hittable = botA.hittable = false;
     phase = 'count'; t = 3; winner = loser = null;
     document.getElementById('dR')!.textContent = 'BOT 1v1 · ROUND ' + roundN;

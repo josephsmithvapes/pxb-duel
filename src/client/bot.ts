@@ -1331,8 +1331,8 @@ export class BotBody {
 export type Difficulty = 'easy' | 'medium' | 'hard';
 export const DIFFICULTY: Record<Difficulty, { label: string; tucked: [number, number]; out: [number, number]; reaction: number; rof: number; spread: number; pushEvery: number; pushChance: number; runGun: boolean; flank: number; suppress: number }> = {
   easy: { label: 'EASY', tucked: [2.2, 3.8], out: [0.6, 1.0], reaction: 0.55, rof: 2.5, spread: 4.0, pushEvery: 6, pushChance: 0.25, runGun: false, flank: 0.1, suppress: 0 },
-  medium: { label: 'MEDIUM', tucked: [1.3, 2.6], out: [0.9, 1.5], reaction: 0.35, rof: 5, spread: 2.2, pushEvery: 4, pushChance: 0.5, runGun: false, flank: 0.25, suppress: 0 },
-  hard: { label: 'HARD', tucked: [0.6, 1.5], out: [1.2, 2.0], reaction: 0.18, rof: 9, spread: 1.1, pushEvery: 2, pushChance: 0.8, runGun: true, flank: 0.35, suppress: 0.45 },
+  medium: { label: 'MEDIUM', tucked: [1.3, 2.6], out: [0.6, 1.2], reaction: 0.35, rof: 5, spread: 2.2, pushEvery: 4, pushChance: 0.5, runGun: false, flank: 0.25, suppress: 0 },
+  hard: { label: 'HARD', tucked: [0.6, 1.5], out: [0.5, 1.0], reaction: 0.25, rof: 9, spread: 1.1, pushEvery: 2, pushChance: 0.8, runGun: true, flank: 0.35, suppress: 0.45 },
 };
 /** Which player she plays like this round (random each round): the three jobs on a speedball team, squeezed into a 1v1 */
 export type Role = 'front' | 'mid' | 'back';
@@ -1626,7 +1626,7 @@ export class PeekBot implements HitTarget {
     const push = (n: number) => Math.max(1, Math.round(n));
     if (this.role === 'front') return { ...b, tucked: sc(b.tucked, 0.6, 1.5), out: sc(b.out, 0.5, 0.55), reaction: b.reaction * 0.6, pushEvery: push(b.pushEvery * 0.6), pushChance: Math.min(1, b.pushChance + 0.15), flank: Math.min(0.6, b.flank * 1.5 + 0.1), suppress: b.suppress * 0.3 };
     if (this.role === 'mid') return { ...b, flank: b.flank * 0.6, suppress: Math.min(1, b.suppress * 1.4) };
-    if (this.roundT < 30) return { ...b, tucked: sc(b.tucked, 0.9), out: sc(b.out, 1.7), rof: b.rof * 1.15, spread: b.spread * 0.85, pushEvery: push(b.pushEvery * 3), pushChance: b.pushChance * 0.35, flank: b.flank * 0.3 };
+    if (this.roundT < 30) return { ...b, tucked: sc(b.tucked, 0.9), out: sc(b.out, 1.0), rof: b.rof * 1.15, spread: b.spread, pushEvery: push(b.pushEvery * 3), pushChance: b.pushChance * 0.35, flank: b.flank * 0.3 };
     return { ...b, out: sc(b.out, 0.9), rof: b.rof * 1.1, pushEvery: 2, pushChance: Math.min(1, b.pushChance + 0.15), flank: b.flank * 0.5, suppress: Math.min(1, b.suppress * 1.2) };
   }
   /** hard only: shoot-and-move. She steps out and hoses your bunker (`sup`), then sprints to the next one still firing at it (`supRun`), to keep you pinned */
@@ -1802,9 +1802,16 @@ export class PeekBot implements HitTarget {
       }
       const rate = this.out ? 1 / 0.15 : 1 / 0.1;
       const d = this.target - this.offset;
-      this.offset += Math.sign(d) * Math.min(Math.abs(d), Math.min(rate * this.peekDist, this.leg.peek) * dt); // her legs can't step faster than this sideways
+      // a snap (short push-off over planted feet) is quick; crossing behind the bunker to the other side is a
+      // shuffle at walking pace, so the walk clip actually plays instead of a blur of crossfades
+      const cross = Math.abs(this.target - this.plantX) > 0.48;
+      const vmax = cross ? Math.min(this.leg.peek, 2.2) : this.leg.peek;
+      this.offset += Math.sign(d) * Math.min(Math.abs(d), Math.min(rate * this.peekDist, vmax) * dt); // her legs can't step faster than this sideways
       this.group.position.set(this.cover.x + this.offset, 0, this.coverZ);
-      this.group.lookAt(faceX, 0, faceZ);
+      // shuffling across behind the bunker she squares up to it (a true side-step, so the legs match the travel);
+      // otherwise she faces the opponent
+      if (cross && Math.abs(d) > 0.05) this.turnYaw(Math.atan2(0, Math.sign(faceZ - this.coverZ) || 1), dt, 14);
+      else this.turnYaw(Math.atan2(faceX - this.group.position.x, faceZ - this.coverZ), dt, 14);
       if (this.sup && view) {
         // covering fire at his bunker while she's stepped out (not at him: he's tucked)
         if (Math.abs(this.target - this.offset) < this.peekDist * 0.5) { this.fireT -= dt; if (this.fireT <= 0) this.fireT = this.shoot(view, this.supAim) ? 1 / (D.rof * 1.1) : 0.05; }
