@@ -17,6 +17,14 @@ export interface Anchor {
   sign?: number; // which way 'curl' bends the fingers on this rig (+1 / -1)
   /** per-knuckle extra rotation in degrees: [bend, spread, twist], keyed like 'Index1'..'Thumb3' */
   joints?: Record<string, [number, number, number]>;
+  /** fingers start from the flat open bind pose instead of the hold pose */
+  open?: boolean;
+  /** elbow aim point in the rig root's space (the elbow swings toward it); default = the hold pose's elbow */
+  elbow?: [number, number, number];
+  /** shoulder offset from its hold position, in the rig root's space */
+  shoulder?: [number, number, number];
+  /** which grip this setup is for: one hand on the marker or two */
+  grip?: '1h' | '2h';
 }
 
 export const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'] as const;
@@ -37,6 +45,8 @@ interface Arm {
   pole: THREE.Vector3; // elbow hint in the rig root's space
   fingers: Record<string, THREE.Bone[]>;
   fingerRest: Map<THREE.Bone, THREE.Quaternion>;
+  fingerBind: Map<THREE.Bone, THREE.Quaternion>; // flat open hand (the skin's bind pose)
+  upperPos0: THREE.Vector3; shoulder0: THREE.Vector3; // shoulder rest, local and in the root's space
   restHand: THREE.Quaternion; restFore: THREE.Quaternion; restUpper: THREE.Quaternion;
 }
 
@@ -103,7 +113,8 @@ export class HandRig {
       const pole = e.clone().add(e.clone().sub(mid).multiplyScalar(1.5));
       const hint = elbowHints?.[side];
       this.arms[side] = {
-        upper, fore, hand, pole: hint ? hint.clone() : this.root.worldToLocal(pole), fingers, fingerRest,
+        upper, fore, hand, pole: hint ? hint.clone() : this.root.worldToLocal(pole), fingers, fingerRest, fingerBind: new Map(),
+        upperPos0: upper.position.clone(), shoulder0: this.root.worldToLocal(s.clone()),
         restHand: hand.quaternion.clone(), restFore: fore.quaternion.clone(), restUpper: upper.quaternion.clone(),
       };
       // anchor = the hand's current transform in marker space
@@ -122,6 +133,15 @@ export class HandRig {
     if (skinned) {
       const sk = skinned.skeleton;
       const bind = (b: THREE.Bone) => new THREE.Matrix4().extractRotation(sk.boneInverses[sk.bones.indexOf(b)].clone().invert());
+      // flat open hand: each finger bone's local rotation in the bind pose
+      const bindQ = (b: THREE.Bone) => { const q = new THREE.Quaternion(); sk.boneInverses[sk.bones.indexOf(b)].clone().invert().decompose(new THREE.Vector3(), q, new THREE.Vector3()); return q; };
+      for (const sd of ['R', 'L'] as Side[]) for (const f of FINGERS) {
+        let par: THREE.Bone = this.arms[sd].hand;
+        for (const b of this.arms[sd].fingers[f]) {
+          if (sk.bones.includes(b) && sk.bones.includes(par)) this.arms[sd].fingerBind.set(b, bindQ(par).invert().multiply(bindQ(b)));
+          par = b;
+        }
+      }
       const Rr = bind(this.arms.R.hand), Rl = bind(this.arms.L.hand);
       // the rig's own symmetry plane in bind space (it is not the x = 0 plane: the arms sit rotated)
       const bpos = (b: THREE.Bone) => new THREE.Vector3().setFromMatrixPosition(sk.boneInverses[sk.bones.indexOf(b)].clone().invert());
@@ -192,6 +212,11 @@ export class HandRig {
       const arm = this.arms[side], a = this.anchors[side];
       // start each frame from the hold pose so the solve never drifts
       arm.upper.quaternion.copy(arm.restUpper); arm.fore.quaternion.copy(arm.restFore); arm.hand.quaternion.copy(arm.restHand);
+      arm.upper.position.copy(arm.upperPos0);
+      if (a.shoulder && arm.upper.parent) {
+        arm.upper.parent.updateMatrixWorld(true);
+        arm.upper.position.copy(arm.upper.parent.worldToLocal(this.root.localToWorld(arm.shoulder0.clone().add(new THREE.Vector3(...a.shoulder)))));
+      }
       arm.upper.updateMatrixWorld(true);
       const fr = this.free[side];
       const fw = fr ? Math.max(0, Math.min(1, fr.w)) : 0;
@@ -216,7 +241,7 @@ export class HandRig {
       const d = Math.max(Math.abs(L1 - L2) + 1e-3, Math.min(L1 + L2 - 1e-3, toT.length()));
       const dir = toT.normalize();
       // left-handed hold: use the other arm's elbow hint, mirrored across the screen centre
-      const src = fr?.mirrorFrom && fr.mirrorFrom !== side && (fr.mirrorW ?? 1) > 0.5 ? this.arms[fr.mirrorFrom].pole.clone().multiply(new THREE.Vector3(-1, 1, 1)) : arm.pole.clone();
+      const src = fr?.mirrorFrom && fr.mirrorFrom !== side && (fr.mirrorW ?? 1) > 0.5 ? this.poleOf(fr.mirrorFrom).multiply(new THREE.Vector3(-1, 1, 1)) : this.poleOf(side);
       const pole = this.root.localToWorld(src).sub(S);
       pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
       const along = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
@@ -241,7 +266,8 @@ export class HandRig {
     const rot = (key: string, b: THREE.Bone, curlDeg: number) => {
       const j = a.joints?.[key] ?? [0, 0, 0];
       e.set(D((curlDeg + j[0]) * sgn), D(j[2]), D(j[1] * sgn), 'XYZ');
-      out.set(key, arm.fingerRest.get(b)!.clone().multiply(new THREE.Quaternion().setFromEuler(e)));
+      const base = (a.open && arm.fingerBind.get(b)) || arm.fingerRest.get(b)!;
+      out.set(key, base.clone().multiply(new THREE.Quaternion().setFromEuler(e)));
     };
     for (const f of ['Middle', 'Ring', 'Pinky']) arm.fingers[f].forEach((b, k) => rot(f + (k + 1), b, a.curl * [1, 1.1, 0.8][k]));
     arm.fingers.Index.forEach((b, k) => rot('Index' + (k + 1), b, a.index * [1, 1.1, 0.8][k]));
@@ -271,6 +297,11 @@ export class HandRig {
     for (const f of FINGERS) arm.fingers[f].forEach((b, k) => b.quaternion.copy(q.get(f + (k + 1))!));
     arm.hand.updateMatrixWorld(true);
   }
+
+  /** Elbow aim point (root space): the anchor's own, else the one from the hold pose. */
+  poleOf(side: Side): THREE.Vector3 { const e = this.anchors[side].elbow; return e ? new THREE.Vector3(...e) : this.arms[side].pole.clone(); }
+  /** Shoulder position in the hold pose (root space); anchors store an offset from it. */
+  shoulderRest(side: Side): THREE.Vector3 { return this.arms[side].shoulder0.clone(); }
 
   /** The bone for a knuckle key like 'Index2' (for highlighting in the editor). */
   joint(side: Side, key: string): THREE.Bone | undefined {

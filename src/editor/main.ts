@@ -9,7 +9,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { loadNewArms, swapArms } from '../client/armswap';
-import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, JOINT_KEYS, type Side, type Anchor } from '../client/handrig';
+import { HandRig, ANCHOR_KEY, loadSavedAnchors, saveAnchors, FINGER_NAMES, JOINT_KEYS, type Side, type Anchor } from '../client/handrig';
 import { defaultPoses, loadSavedPoses, savePoses, poseFor, blendPose, POSE_BUNKER_LABEL, HAND_ON_BUNKER, loadCoverCfg, saveCoverCfg, faceDist, faceShift, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker, BunkerKind } from '../shared/field';
@@ -62,6 +62,10 @@ const freeHandle = new THREE.Object3D(); // left hand on the bunker (eye space) 
 const rightCarry = new THREE.Object3D(); // right hand in look poses: drag it, the marker stays in the hand
 const gizmo = new TransformControls(camera, canvas);
 gizmo.setSize(0.8);
+const gizmo2 = new TransformControls(camera, canvas); // elbow / shoulder handles
+gizmo2.setSize(0.6); scene.add(gizmo2.getHelper());
+gizmo2.addEventListener('dragging-changed', (e) => { orbit.enabled = !(e as unknown as { value: boolean }).value; });
+let armEdit = false;
 scene.add(gizmo.getHelper());
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !(e as unknown as { value: boolean }).value; });
 gizmo.addEventListener('objectChange', () => {
@@ -142,7 +146,7 @@ function syncUI() {
   rightCarry.visible = look && editing === 'R';
   for (const s2 of ['R', 'L'] as Side[]) handles[s2].visible = editing !== 'G' && !look;
   freeHandle.visible = look && editing === 'L';
-  gizmo.attach(editing === 'G' ? rig.gun : editing === 'L' && look ? freeHandle : editing === 'R' && look ? rightCarry : handles[side]);
+  if (armEdit) gizmo.detach(); else gizmo.attach(editing === 'G' ? rig.gun : editing === 'L' && look ? freeHandle : editing === 'R' && look ? rightCarry : handles[side]);
   $('handCtx').textContent = editing === 'L' && look ? 'LEFT HAND ON THE BUNKER · ' + (poseBunker === 'any' ? 'ANY' : POSE_BUNKER_LABEL[poseBunker]) + ' · ' + (poseAction === 'tuck' ? 'TUCK' : poseAction.replace('look', 'LOOK ').replace('in', ' START').replace('out', ' OUT').toUpperCase()) : editing === 'L' ? 'LEFT HAND ON THE MARKER' : look ? 'RIGHT HAND, MARKER IN HAND · drag to press it into the bunker' : 'RIGHT HAND ON THE MARKER';
   $('lookHint').style.display = look ? 'block' : 'none';
   syncJoint(); syncPoseUI();
@@ -317,7 +321,7 @@ document.querySelectorAll<HTMLButtonElement>('#modeSeg button').forEach((b) => b
 }));
 document.querySelectorAll<HTMLButtonElement>('#viewSeg button').forEach((b) => b.addEventListener('click', () => {
   view = b.dataset.view as 'orbit' | 'fp';
-  gizmo.camera = view === 'fp' ? fpCam : camera;
+  gizmo.camera = gizmo2.camera = view === 'fp' ? fpCam : camera;
   orbit.enabled = view === 'orbit';
   document.querySelectorAll('#viewSeg button').forEach((x) => x.classList.toggle('on', x === b));
 }));
@@ -355,8 +359,10 @@ $('download').addEventListener('click', () => {
   const show = () => { freeHandSync(); rig?.solve(); syncUI(); };
   /** the carry hand: heel of the palm on the back strap; ring and pinky wrapped into the far slots; middle and index in the guard */
   const CARRY = { curl: 38, index: 14, thumb: 18 };
+  /** flat open fingers: no hold-pose curl, no joint offsets */
+  const openHand = (sd: Side) => { if (!rig) return; const a = rig.anchors[sd]; a.joints = {}; Object.assign(a, { curl: 0, index: 0, thumb: 0, open: true }); };
   const carry = () => {
-    if (!rig) return; const a = rig.anchors.R; clean(a); Object.assign(a, CARRY, { on: true });
+    if (!rig) return; const a = rig.anchors.R; clean(a); Object.assign(a, CARRY, { on: true, open: false });
     for (const f of ['Ring', 'Pinky']) { J(a, f + '1', [8, 0, 0]); J(a, f + '2', [10, 0, 0]); J(a, f + '3', [10, 0, 0]); }
     for (const n of [1, 2, 3]) J(a, 'Middle' + n, [-14 + n * 2, 0, 0]); // looser: sits in the guard, off the trigger
     J(a, 'Index1', [4, 0, 0]);
@@ -364,12 +370,12 @@ $('download').addEventListener('click', () => {
   };
   /** the off hand: four fingers round the front of the foregrip, thumb round the back by the feedneck */
   const fore = () => {
-    if (!rig) return; const a = rig.anchors.L; clean(a); Object.assign(a, { curl: 48, index: 46, thumb: 30, on: true });
+    if (!rig) return; const a = rig.anchors.L; clean(a); Object.assign(a, { curl: 48, index: 46, thumb: 30, on: true, open: false });
     J(a, 'Thumb1', [10, 8, 0]); J(a, 'Thumb2', [12, 0, 0]); J(a, 'Thumb3', [10, 0, 0]);
     show();
   };
   $('gResetHands').addEventListener('click', () => {
-    if (!rig) return; rig.setAnchors(null); readHandle('R'); readHandle('L');
+    if (!rig) return; rig.setAnchors(null); for (const sd of ['R', 'L'] as Side[]) openHand(sd); readHandle('R'); readHandle('L');
     click2('#bunkerSeg [data-b="any"]'); click2('#actionSeg [data-a="rest"]'); click2('#viewSeg [data-view="orbit"]');
     const gp = rig.gun.getWorldPosition(new THREE.Vector3()); orbit.target.copy(gp); camera.position.copy(gp).add(new THREE.Vector3(0.45, 0.14, 0.34)); orbit.update();
     show(); status('Hands reset to the bare hold');
@@ -401,6 +407,46 @@ $('download').addEventListener('click', () => {
     const f = (e.target as HTMLInputElement).files?.[0]; if (!f || !rig) return;
     try { const d = JSON.parse(await f.text()); rig.setAnchors(d.anchors); readHandle('R'); readHandle('L'); show(); status('Grip loaded'); } catch { status('That file is not a grip'); }
   });
+  // ---- grip type, open hand, elbow / shoulder handles ----
+  const GRIP_KEY = ANCHOR_KEY;
+  const gripNow = (): '1h' | '2h' => (rig && !rig.anchors.L.on ? '1h' : '2h');
+  const setGrip = (g: '1h' | '2h') => {
+    if (!rig) return; rig.anchors.L.on = g === '2h'; rig.anchors.R.grip = rig.anchors.L.grip = g;
+    freeHandSync(); rig.solve(); syncUI(); badge();
+  };
+  document.querySelectorAll<HTMLButtonElement>('#gType button').forEach((b) => b.addEventListener('click', () => setGrip(b.dataset.g as '1h' | '2h')));
+  function badge() {
+    if (!rig) return; const g = gripNow(), saved = localStorage.getItem(GRIP_KEY), same = saved === JSON.stringify(rig.anchors);
+    document.querySelectorAll<HTMLButtonElement>('#gType button').forEach((b) => b.classList.toggle('on', b.dataset.g === g));
+    const el = $('gBadge'); el.className = 'state ' + (same ? 'ok' : 'dirty');
+    el.textContent = (g === '2h' ? '✋✋ 2-HAND GRIP' : '✋ 1-HAND GRIP') + (same ? ' · SAVED DEFAULT' : ' · NOT SAVED AS DEFAULT');
+  }
+  setInterval(badge, 500);
+  $('gDefault').addEventListener('click', () => { if (!rig) return; rig.anchors.R.grip = rig.anchors.L.grip = gripNow(); saveAnchors(rig.anchors); badge(); status('Saved: the game opens with the ' + gripNow().toUpperCase() + ' grip'); });
+  $('gOpen').addEventListener('click', () => { openHand(gs); rig?.solve(); jmark(); });
+  const aim = new THREE.Object3D(), shoulderH = new THREE.Object3D();
+  let armKind: 'elbow' | 'shoulder' | null = null;
+  const placeArm = () => {
+    if (!rig) return;
+    if (!aim.parent) { rig.root.add(aim, shoulderH); aim.add(mark(0xffd23f)); shoulderH.add(mark(0xb084ff)); }
+    aim.position.copy(rig.poleOf(gs)); shoulderH.position.copy(rig.shoulderRest(gs)).add(new THREE.Vector3(...(rig.anchors[gs].shoulder ?? [0, 0, 0])));
+  };
+  const pickArm = (k: 'elbow' | 'shoulder' | null) => {
+    armKind = k; armEdit = !!k; placeArm();
+    document.querySelectorAll<HTMLButtonElement>('#armSeg button[data-a]').forEach((b) => b.classList.toggle('on', b.dataset.a === k));
+    aim.visible = k === 'elbow'; shoulderH.visible = k === 'shoulder';
+    if (k) { gizmo.detach(); gizmo2.attach(k === 'elbow' ? aim : shoulderH); gizmo2.setMode('translate'); } else gizmo2.detach();
+  };
+  document.querySelectorAll<HTMLButtonElement>('#armSeg button[data-a]').forEach((b) => b.addEventListener('click', () => pickArm(armKind === b.dataset.a ? null : b.dataset.a as 'elbow' | 'shoulder')));
+  gizmo2.addEventListener('objectChange', () => {
+    if (!rig || !armKind) return; const a = rig.anchors[gs];
+    if (armKind === 'elbow') a.elbow = [aim.position.x, aim.position.y, aim.position.z];
+    else { const r = rig.shoulderRest(gs); a.shoulder = [shoulderH.position.x - r.x, shoulderH.position.y - r.y, shoulderH.position.z - r.z]; }
+    rig.solve();
+  });
+  $('armReset').addEventListener('click', () => { if (!rig) return; delete rig.anchors[gs].elbow; delete rig.anchors[gs].shoulder; rig.solve(); placeArm(); });
+  document.querySelectorAll<HTMLButtonElement>('#jSide button').forEach((b) => b.addEventListener('click', () => { gs = b.dataset.s as Side; placeArm(); }));
+  for (const id of ['sideSeg', 'whatSeg']) $(id).addEventListener('click', () => { if (armKind) { armKind = null; armEdit = false; document.querySelectorAll('#armSeg button').forEach((x) => x.classList.remove('on')); aim.visible = shoulderH.visible = false; gizmo2.detach(); } }, true);
   // ---- every finger joint: bend / spread / twist, either hand ----
   let gs: Side = 'R', gj = 'Index1';
   const panel = $('jPanel'), sliders: Record<string, HTMLInputElement[]> = {}, names: Record<string, HTMLElement> = {};
@@ -408,31 +454,31 @@ $('download').addEventListener('click', () => {
   for (const t of ['', 'BEND', 'SPREAD', 'TWIST']) { const d = document.createElement('span'); d.className = 'jh'; d.textContent = t; panel.append(d); }
   for (const k of JOINT_KEYS) {
     const n = document.createElement('span'); n.className = 'jn'; n.textContent = k.slice(0, -1).toUpperCase().slice(0, 3) + ' ' + k.slice(-1); names[k] = n; panel.append(n);
-    n.addEventListener('click', () => { gj = k; mark(); });
+    n.addEventListener('click', () => { gj = k; jmark(); });
     sliders[k] = RANGE.map(([lo, hi], ax) => {
       const r = document.createElement('input'); r.type = 'range'; r.min = String(lo); r.max = String(hi); r.step = '1'; r.value = '0'; r.title = k;
       r.addEventListener('input', () => {
         if (!rig) return; gj = k; const a = rig.anchors[gs]; a.joints = a.joints ?? {};
         const v = [...(a.joints[k] ?? [0, 0, 0])] as [number, number, number]; v[ax] = +r.value;
         if (!v[0] && !v[1] && !v[2]) delete a.joints[k]; else a.joints[k] = v;
-        rig.solve(); mark();
+        rig.solve(); jmark();
       });
       r.addEventListener('dblclick', () => { r.value = '0'; r.dispatchEvent(new Event('input')); });
       panel.append(r); return r;
     });
   }
-  function mark() {
+  function jmark() {
     if (!rig) return; const j = rig.anchors[gs].joints ?? {};
     for (const k of JOINT_KEYS) { const v = j[k] ?? [0, 0, 0]; sliders[k].forEach((r, i) => { if (document.activeElement !== r) r.value = String(v[i]); }); names[k].classList.toggle('set', !!j[k]); names[k].classList.toggle('on', k === gj); }
     const bone = rig.joint(gs, gj); if (bone) { bone.add(jointDot); jointDot.position.set(0, 0, 0); }
   }
   document.querySelectorAll<HTMLButtonElement>('#jSide button').forEach((b) => b.addEventListener('click', () => {
-    gs = b.dataset.s as Side; document.querySelectorAll('#jSide button').forEach((x) => x.classList.toggle('on', x === b)); mark();
+    gs = b.dataset.s as Side; document.querySelectorAll('#jSide button').forEach((x) => x.classList.toggle('on', x === b)); jmark();
   }));
-  $('jZero').addEventListener('click', () => { if (!rig) return; rig.anchors[gs].joints = {}; rig.solve(); mark(); });
+  $('jZero').addEventListener('click', () => { if (!rig) return; rig.anchors[gs].joints = {}; rig.solve(); jmark(); });
   $('jMirror').addEventListener('click', () => { if (!rig) return; const o: Side = gs === 'R' ? 'L' : 'R'; rig.anchors[o].joints = structuredClone(rig.anchors[gs].joints ?? {}); rig.solve(); status('Joints copied to the ' + (o === 'R' ? 'right' : 'left') + ' hand'); });
   $('jWrist').addEventListener('click', () => { click2('#viewSeg [data-view="orbit"]'); click2('#sideSeg [data-side="' + gs + '"]'); click2('#whatSeg [data-w="' + gs + '"]'); status('Drag the ' + (gs === 'R' ? 'red' : 'teal') + ' wrist marker; ROTATE to turn it'); });
-  setInterval(() => { if (document.activeElement && panel.contains(document.activeElement)) return; mark(); }, 500);
+  setInterval(() => { if (document.activeElement && panel.contains(document.activeElement)) return; jmark(); }, 500);
   (window as unknown as { __grip: unknown }).__grip = { carry, fore };
 }
 

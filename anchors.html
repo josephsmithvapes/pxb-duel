@@ -62,9 +62,16 @@
     <div class="hint">Set how your marker and arms look when tucked and when peeking. Saved on this device; the game uses it.</div>
     <div id="easy">
       <h2>HAND GRIP</h2>
-      <div class="hint">Old hands, marker only. RESET clears both hands; the presets set the fingers (pinky and ring in the far slots, middle and index in the guard; off hand wraps the foregrip, thumb to the feedneck). Fine-tune in ADVANCED, then SAVE GRIP once.</div>
+      <div class="hint">Old hands, marker only. RESET HANDS opens both hands flat; the presets set the fingers (pinky and ring in the far slots, middle and index in the guard; off hand wraps the foregrip, thumb to the feedneck). Fine-tune in ADVANCED, then SAVE GRIP once.</div>
       <div class="btns"><button id="gResetHands" class="primary">RESET HANDS</button><button id="gCarry">CARRY GRIP</button><button id="gFore">FOREGRIP</button></div>
       <div class="btns"><button id="gWalk">▶ TRIGGER WALK</button><button id="gSave">SAVE GRIP</button><button id="gLoad">LOAD…</button></div>
+      <h2>GRIP TYPE</h2>
+      <div class="seg" id="gType"><button data-g="2h" class="on">2-HAND GRIP</button><button data-g="1h">1-HAND GRIP</button></div>
+      <div id="gBadge" class="state ok">2H GRIP</div>
+      <div class="btns"><button id="gDefault" class="primary">SAVE AS DEFAULT</button><button id="gOpen">OPEN THIS HAND</button></div>
+      <h2>ELBOW &amp; SHOULDER</h2>
+      <div class="hint">Pick a handle, then drag its arrows. ELBOW AIM: the elbow swings toward this point. SHOULDER: slides the whole shoulder; the arm still reaches the wrist. Uses the hand chosen below.</div>
+      <div class="seg" id="armSeg"><button data-a="elbow">ELBOW AIM</button><button data-a="shoulder">SHOULDER</button><button id="armReset">RESET ARM</button></div>
       <h2>EVERY FINGER JOINT</h2>
       <div class="hint">All 15 knuckles, both hands. Per joint: BEND curls it, SPREAD fans it sideways, TWIST rolls it. Double-click a slider to zero it. The yellow dot marks the joint you touched. WRIST moves and turns the whole hand on the marker.</div>
       <div class="seg" id="jSide"><button class="R on" data-s="R">RIGHT (CARRY)</button><button class="L" data-s="L">LEFT (FOREGRIP)</button></div>
