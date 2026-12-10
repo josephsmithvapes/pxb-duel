@@ -33,8 +33,9 @@
     --font-body: 'Barlow', system-ui, sans-serif;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--ink); touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: var(--font); color: var(--bone); }
-  canvas { display: block; width: 100vw; height: 100vh; }
+  /* pinned: nothing for the browser to scroll (Chrome on iPhone collapses its toolbar by scrolling the page, which eats the touch) */
+  html, body { position: fixed; inset: 0; overscroll-behavior: none; margin: 0; height: 100%; overflow: hidden; background: var(--ink); touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; font-family: var(--font); color: var(--bone); }
+  canvas { display: block; width: 100%; height: 100%; }
   .clip { clip-path: polygon(0 0, calc(100% - var(--cut)) 0, 100% var(--cut), 100% 100%, var(--cut) 100%, 0 calc(100% - var(--cut))); }
 
   /* ---------- HUD ---------- */

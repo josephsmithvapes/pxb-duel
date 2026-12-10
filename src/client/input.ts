@@ -23,6 +23,7 @@ export class Input {
   private mouseDX = 0; private mouseDY = 0; private mouseFire = false;
   private touchLookDX = 0; private touchLookDY = 0;
   private stick = { id: -1, ox: 0, oy: 0, x: 0, y: 0 };
+  private stickT = 0;
   private lookTouchId = -1; private lookLast = { x: 0, y: 0 };
   private peek = { id: -1, ox: 0, oy: 0, lean: 0, up: 0 };
   private fireTouch = -1; private fireLast = { x: 0, y: 0 };
@@ -34,7 +35,7 @@ export class Input {
   touchActive = false;
   private fireLatch = false;
   /** for the on-screen debug readout (?debug) */
-  dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '', stick: 0, look: 0, fire: 0, stale: 0, maxStick: 0, maxLook: 0, cancels: 0, stickFrames: 0, readMax: 0, stickEnds: 0 };
+  dbg = { starts: 0, moves: 0, ends: 0, ui: 0, last: '', stick: 0, look: 0, fire: 0, stale: 0, maxStick: 0, maxLook: 0, cancels: 0, stickFrames: 0, readMax: 0, stickEnds: 0, down: 0, touchFrames: 0, stickId: 0, stickLost: '' };
   get dbgState() { return `stick ${this.stick.id >= 0 ? this.stick.x.toFixed(2) + ',' + this.stick.y.toFixed(2) : 'off'} look ${this.lookTouchId >= 0 ? 'on' : 'off'} fire ${this.fireTouch >= 0 ? 'ON' : 'off'}`; }
   sensitivity = 1;
 
@@ -71,7 +72,7 @@ export class Input {
     };
     if (matchMedia('(pointer: coarse)').matches) { this.touchActive = true; document.body.classList.add('touch'); }
     const onStart = (e: TouchEvent) => {
-      this.dbg.starts++; this.dbg.last = (e.target as HTMLElement)?.id || (e.target as HTMLElement)?.tagName || '?';
+      this.dbg.down = e.touches.length; this.dbg.starts++; this.dbg.last = (e.target as HTMLElement)?.id || (e.target as HTMLElement)?.tagName || '?';
       if (isUI(e)) { this.dbg.ui++; return; }
       this.touchActive = true;
       document.body.classList.add('touch');
@@ -97,8 +98,8 @@ export class Input {
         else if (el && (el === stanceEl || stanceEl.contains(el))) { this.stancePressed = true; }
         else if (el && (el === mountEl || mountEl.contains(el))) { this.mountPressed = true; mountEl.classList.add('on'); setTimeout(() => mountEl.classList.remove('on'), 140); }
         else if (t.clientX < innerWidth * 0.45 && this.stick.id < 0) {
-          this.dbg.stick++; this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
-          stickEl.style.display = 'block';
+          this.dbg.stick++; this.dbg.stickId = t.identifier; this.stick = { id: t.identifier, ox: t.clientX, oy: t.clientY, x: 0, y: 0 };
+          stickEl.style.display = 'block'; this.stickT = performance.now();
           stickEl.style.left = t.clientX - 62 + 'px'; stickEl.style.top = t.clientY - 62 + 'px';
           knob.style.transform = 'translate(0px,0px)';
         } else if (this.lookTouchId < 0) {
@@ -108,7 +109,7 @@ export class Input {
       e.preventDefault();
     };
     const onMove = (e: TouchEvent) => {
-      this.dbg.moves++;
+      this.dbg.moves++; this.dbg.down = e.touches.length;
       if (isUI(e)) return;
       for (const t of Array.from(e.changedTouches)) {
         if (t.identifier === this.stick.id) {
@@ -131,12 +132,12 @@ export class Input {
       e.preventDefault();
     };
     const onEnd = (e: TouchEvent) => {
-      this.dbg.ends++; if (e.type === 'touchcancel') this.dbg.cancels++;
+      this.dbg.ends++; this.dbg.down = e.touches.length; if (e.type === 'touchcancel') this.dbg.cancels++;
       for (const t of Array.from(e.changedTouches)) if (t.identifier === this.stick.id) this.dbg.stickEnds++;
       // let go wherever the touch ends (on a button too), so nothing stays held down
       const ui = isUI(e);
       for (const t of Array.from(e.changedTouches)) {
-        if (t.identifier === this.stick.id) { this.stick.id = -1; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; }
+        if (t.identifier === this.stick.id) { this.dbg.stickLost = e.type + '@' + Math.round(performance.now() - this.stickT) + 'ms'; this.stick.id = -1; this.stick.x = this.stick.y = 0; stickEl.style.display = 'none'; }
         if (t.identifier === this.lookTouchId) this.lookTouchId = -1;
         if (t.identifier === this.fireTouch) { this.fireTouch = -1; fireEl.classList.remove('on'); }
         if (t.identifier === this.peek.id) { this.peek.id = -1; this.peek.lean = 0; this.peek.up = 0; peekKnob.style.transform = 'translate(0px,0px)'; }
@@ -174,6 +175,7 @@ export class Input {
     let stance = this.stancePressed;
     let mount = this.mountPressed;
 
+    if (this.dbg.down > 0) this.dbg.touchFrames++;
     if (this.stick.id >= 0) {
       moveX = this.stick.x; moveY = this.stick.y; this.dbg.stickFrames++; this.dbg.readMax = Math.max(this.dbg.readMax, Math.hypot(moveX, moveY));
       if (Math.hypot(moveX, moveY) > 0.92 && moveY > 0.5) sprint = true; // push stick to the edge to sprint
