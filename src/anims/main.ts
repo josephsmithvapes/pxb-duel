@@ -8,8 +8,8 @@ import { TransformControls } from 'three/examples/jsm/controls/TransformControls
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { applyKit, loadKit, MODELS, loadBotModel, BOT_MODEL_KEY, WRAPS, type WrapId, type ModelId, TEAMS, DESIGNS, PANTS_DESIGNS, COMBOS, type Kit, type TeamId, type DesignId, type PantsDesignId } from '../client/kits';
 import { bunkerGeometry } from '../client/bunkers';
-import type { Bunker } from '../shared/field';
-import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, loadLeg, saveLeg, slidePlan, slidePos, type SlidePlan, STRIDE, STRIDE_DIR, STRIDE_KEY, loadStride, saveStride, STANCES, STANCE_LABEL, STANCE_CLIPS, type PeekStance, type BotState } from '../client/bot';
+import { BUNKERS, type Bunker } from '../shared/field';
+import { BotBody, BOT_STATES, BOT_MOVES_KEY, POSE_BONES, FINGER_JOINTS, loadBotMoves, BOT_PACK_KEY, BOT_LEVEL_KEY, saveTrims, saveGripSet, loadAutoMirror, saveAutoMirror, savePoses, loadTrans, saveTrans, loadLeg, saveLeg, slidePlan, slidePos, type SlidePlan, STRIDE, STRIDE_DIR, STRIDE_KEY, loadStride, saveStride, STANCES, STANCE_LABEL, STANCE_CLIPS, stanceOptions, peekClipName, loadPeekAliases, savePeekAliases, type PeekStance, type BotState } from '../client/bot';
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setSize(innerWidth, innerHeight);
@@ -1010,10 +1010,12 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     // ================= EASY: two poses, one save, one watch =================
     const E = (t: string, props: Record<string, unknown> = {}, parent?: HTMLElement) => { const e = el(t, props, parent); if (!parent) e.dataset.tab = 'easy'; return e; };
     E('div', { className: 'hint', textContent: 'SET HER TWO POSES. Pick one, pose her, SAVE. The game blends between them for you.' });
+    const bunkerBox = E('div', { className: 'bunkerBox' });
     const stepRow = E('div', { className: 'row2' });
     type Step = 'tucked' | 'aim' | 'head';
     let step: Step = 'tucked';
     let stn: PeekStance = 'stand';
+    let bsel: Bunker | null = null; // a bunker picked: poses are for that bunker alone
     // the four ways to peek (standing, crouched, prone, tip-toe); left is these mirrored automatically
     const stnRow = E('div', { className: 'row2' });
     const stnBtn = {} as Record<PeekStance, HTMLButtonElement>;
@@ -1024,27 +1026,34 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       head: el('button', { textContent: '③ HEAD ONLY PEEK (INTEL / BAIT)', onclick: () => goStep('head') }, stepRow),
     };
     const stepHint = E('div', { className: 'hint' });
-    const stepClip = (st: Step) => (stn === 'stand' && st !== 'head' ? moves[st].clip : STANCE_CLIPS[stn][st === 'aim' ? 'peek' : st]);
+    const genericClip = (st: Step) => (stn === 'stand' && st !== 'head' ? moves[st].clip : STANCE_CLIPS[stn][st === 'aim' ? 'peek' : st]);
+    const slotClip = (st: Step) => (bsel ? peekClipName(bsel, stn, st === 'aim' ? 'peek' : st) : null);
+    const stepClip = (st: Step) => slotClip(st) ?? genericClip(st);
     const stepSpeed = (st: Step) => (stn === 'stand' && st !== 'head' ? moves[st].speed : 1);
     function goStep(st: Step) {
       step = st; testTok++; sb(false); letGo(); body!.raise = false;
+      ensureSlot(st); showBunker();
       body!.play(stepClip(st), 0, stepSpeed(st)); setPaused(true); body!.seek(body!.trimOf(stepClip(st))[0]);
       showPoses = false; showBtn.textContent = 'SHOW POSES: OFF'; showBtn.classList.remove('on');
-      orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); orbit.update();
+      if (bsel) { orbit.target.set(0, 0.95, 0.55); camera.position.set(3.1, 1.45, 1.6); } else { orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); }
+      orbit.update();
       for (const k of ['tucked', 'aim', 'head'] as const) stepBtn[k].classList.toggle('on', k === st);
       for (const k of STANCES) stnBtn[k].classList.toggle('on', k === stn);
       refreshStep();
     }
     function refreshStep() {
+      paintBunkers();
       const c = stepClip(step).replace(/~M$/, ''), has = !!body!.poses.clips[c]?.hold;
-      stepHint.textContent = STANCE_LABEL[stn] + ' · ' + (step === 'tucked' ? 'TUCKED: hunkered behind the bunker, marker in. ' : step === 'aim' ? 'PEEKING: leaned out, aiming. ' : 'HEAD ONLY: just the head (and a shoulder) out, body hidden, no shooting. ') + (stn === 'stand' ? '' : 'Feet go as wide as the bunker face allows in the game. ') + 'Clip: ' + nice(c) + (has ? ' · YOUR POSE IS SAVED' : ' · no pose saved yet (plain clip)') + '\nMove her with the dots (click a dot; click again = move/rotate). Shift-click picks several. The helpers below do whole-body things.';
+      stepHint.textContent = (bsel ? bName(bsel) + ' · ' : 'GENERAL POSES (every bunker without its own) · ') + STANCE_LABEL[stn] + ' · ' + (step === 'tucked' ? 'TUCKED: hunkered behind the bunker, marker in. ' : step === 'aim' ? 'PEEKING: leaned out, aiming. ' : 'HEAD ONLY: just the head (and a shoulder) out, body hidden, no shooting. ') + (stn === 'stand' ? '' : 'Feet go as wide as the bunker face allows in the game. ') + 'Clip: ' + nice(c) + (has ? ' · YOUR POSE IS SAVED' : ' · no pose saved yet (plain clip)') + '\nMove her with the dots (click a dot; click again = move/rotate). Shift-click picks several. The helpers below do whole-body things.';
       stepHint.style.whiteSpace = 'pre-line';
     }
     const saveRow = E('div', { className: 'row2' });
-    el('button', { textContent: 'SAVE THIS POSE', className: 'on', onclick: (e: MouseEvent) => {
-      const c = body!.holdCurrent(STANCE_LABEL[stn] + ' ' + (step === 'head' ? 'HEAD PEEK' : BOT_STATES[step].label.replace(/ \(.*/, '')) + ' pose'); body!.gripSet.clips[body!.currentClip()] = body!.gripData(); // arms: marker and hands for this clip
-      savePoses(body!.poses); saveGripSet(body!.gripSet); saveEverything(); refreshStep(); flash(e.target as HTMLButtonElement, 'SAVED ' + nice(c).slice(0, 12));
-    } }, saveRow);
+    const doSave = (btn?: HTMLButtonElement) => {
+      const c = body!.holdCurrent((bsel ? bName(bsel).split(' · ')[0] + ' ' : '') + STANCE_LABEL[stn] + ' ' + (step === 'head' ? 'HEAD PEEK' : BOT_STATES[step].label.replace(/ \(.*/, '')) + ' pose'); body!.gripSet.clips[body!.currentClip()] = body!.gripData(); // arms: marker and hands for this clip
+      savePoses(body!.poses); saveGripSet(body!.gripSet); saveEverything(); refreshStep(); if (btn) flash(btn, 'SAVED ' + nice(c).slice(0, 12));
+    };
+    const saveBtn = el('button', { textContent: 'SAVE THIS POSE', className: 'on', onclick: (e: MouseEvent) => doSave(e.target as HTMLButtonElement) }, saveRow);
+    void saveBtn;
     el('button', { textContent: 'CLEAR THIS POSE', title: 'go back to the plain animation clip', onclick: () => { body!.clearHold(stepClip(step)); body!.resetBone(null); body!.resetLegs(); savePoses(body!.poses); refreshStep(); markSaved(); } }, saveRow);
     const watch = E('div', { className: 'row2' });
     el('button', { textContent: '▶ WATCH TUCKED ⇄ PEEKING', className: 'on', title: 'she goes tucked → peeking → tucked using your two poses and the blends from TRANSITIONS', onclick: () => {
@@ -1062,6 +1071,89 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
     for (const b of [stBox, upBox]) { b.dataset.tab = 'easy'; list.append(b); }
     // edits mark the pose as unsaved
     gizmo.addEventListener('objectChange', () => { if (showTab === 'easy') { saveSt.className = 'dirty'; saveSt.textContent = '● UNSAVED POSE — press SAVE THIS POSE'; } });
+    // ================= PER-BUNKER PEEKS: pose every stance x step for each bunker, and step through them =================
+    const fieldBunkers = BUNKERS.filter((b) => !b.practice).sort((a, b) => b.z - a.z || a.x - b.x);
+    const bName = (b: Bunker) => {
+      const same = fieldBunkers.filter((o) => o.kind === b.kind && Math.sign(o.z) === Math.sign(b.z)), side = b.z > 0.5 ? 'A' : b.z < -0.5 ? 'B' : 'MID';
+      return `${b.kind.toUpperCase()} ${side}${same.length > 1 ? same.indexOf(b) + 1 : ''} · x${b.x.toFixed(1)} z${b.z.toFixed(1)} · ${b.h.toFixed(2)}m`;
+    };
+    const STEPS: Step[] = ['tucked', 'aim', 'head'], STEP_LBL: Record<Step, string> = { tucked: 'TUCKED', aim: 'PEEK', head: 'HEAD' };
+    type Slot = { b: Bunker; st: PeekStance; step: Step };
+    /** the stances the bot can really show on a bunker (tip-toe on a low one is just standing, so it's a stand slot) */
+    const slotsOf = (b: Bunker): Slot[] => {
+      const seen = new Set<PeekStance>(); for (const [x] of stanceOptions(b.h)) seen.add(x === 'tiptoe' && b.h < 1.3 ? 'stand' : x);
+      return STANCES.filter((x) => seen.has(x)).flatMap((st) => STEPS.map((step) => ({ b, st, step })));
+    };
+    const ALL = fieldBunkers.flatMap(slotsOf);
+    const nameOf = (sl: Slot) => peekClipName(sl.b, sl.st, sl.step === 'aim' ? 'peek' : sl.step);
+    const posed = (sl: Slot) => !!body!.poses.clips[nameOf(sl)]?.hold;
+    const curIdx = () => ALL.findIndex((x) => x.b === bsel && x.st === stn && x.step === step);
+    /** make this slot's own copy of the clip the first time it's opened */
+    function makeAlias(nm: string, src: string) {
+      if (body!.hasClip(nm)) return;
+      body!.aliasClip(nm, src); const t = loadPeekAliases(); t[nm] = src; savePeekAliases(t);
+    }
+    function ensureSlot(st: Step) { const nm = slotClip(st); if (nm) makeAlias(nm, genericClip(st).replace(/~M$/, '')); }
+    // a see-through stand-in for the bunker, where it is next to her in the game (she's behind it, at the edge she peeks from)
+    const standIn = new THREE.Group(); scene.add(standIn);
+    function showBunker() {
+      standIn.clear(); standIn.visible = !!bsel; if (!bsel) return;
+      const b = bsel, m = new THREE.Mesh(bunkerGeometry({ ...b, x: 0, z: 0 }), new THREE.MeshStandardMaterial({ vertexColors: true, transparent: true, opacity: 0.38, depthWrite: false, roughness: 0.6 }));
+      const off = step === 'tucked' ? 0 : (b.hx - 0.05) * (step === 'head' ? 0.45 : 1);
+      m.position.set(off, 0, b.hz + 0.45);
+      standIn.add(m);
+      const top = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.004), new THREE.MeshBasicMaterial({ color: 0xffd23a, side: THREE.DoubleSide })); // a gold line at the bunker's top height beside her
+      top.position.set(0.5, b.h, 0); standIn.add(top);
+    }
+    const bsRow1 = el('div', { className: 'row2' }, bunkerBox);
+    const bsSel = el('select', {}, bsRow1) as HTMLSelectElement; bsSel.style.cssText = 'flex:1;min-width:0';
+    el('option', { value: '-1', textContent: '— GENERAL (any bunker without its own) —' }, bsSel);
+    fieldBunkers.forEach((b, i) => el('option', { value: String(i), textContent: bName(b) }, bsSel));
+    const bsProg = el('div', { className: 'hint' }, bunkerBox);
+    const grid = el('div', {}, bunkerBox); grid.style.cssText = 'display:grid;grid-template-columns:70px repeat(3,1fr);gap:3px;margin:4px 0';
+    function paintBunkers() {
+      bsSel.value = bsel ? String(fieldBunkers.indexOf(bsel)) : '-1';
+      const done = ALL.filter(posed).length, mine = bsel ? slotsOf(bsel) : [], mineDone = mine.filter(posed).length;
+      bsProg.textContent = `EVERY BUNKER, ALL ITS PEEKS: ${done} of ${ALL.length} posed` + (bsel ? ` · this bunker ${mineDone} of ${mine.length}` : '') + '\nPick a bunker, then work through its stances. Left-side peeks are these mirrored. Slots without a pose use the general pose.';
+      bsProg.style.whiteSpace = 'pre-line';
+      grid.replaceChildren();
+      if (!bsel) return;
+      for (const st of STANCES) {
+        const row = mine.filter((x) => x.st === st); if (!row.length) continue;
+        el('div', { textContent: STANCE_LABEL[st] }, grid).style.cssText = 'font-size:10px;align-self:center;opacity:.8';
+        for (const sl of row) { const bt = el('button', { textContent: STEP_LBL[sl.step] + (posed(sl) ? ' ●' : ' ○'), onclick: () => go(sl) }, grid); bt.style.cssText = 'padding:3px 2px;font-size:11px'; if (sl.st === stn && sl.step === step) bt.classList.add('on'); if (posed(sl)) bt.style.color = '#6dff9a'; }
+      }
+    }
+    function go(sl: Slot) { bsel = sl.b; stn = sl.st; goStep(sl.step); }
+    const nextSlot = (d: number) => { const i = curIdx(); go(ALL[(i < 0 ? (d > 0 ? 0 : ALL.length - 1) : (i + d + ALL.length) % ALL.length)]); };
+    const nextBunker = (d: number) => { const i = bsel ? fieldBunkers.indexOf(bsel) : -1, b = fieldBunkers[(i < 0 ? (d > 0 ? 0 : fieldBunkers.length - 1) : (i + d + fieldBunkers.length) % fieldBunkers.length)]; go(slotsOf(b)[0]); };
+    const nextUnposed = (btn?: HTMLButtonElement) => { const i = curIdx(); for (let k = 1; k <= ALL.length; k++) { const sl = ALL[((i < 0 ? -1 : i) + k) % ALL.length]; if (!posed(sl)) { go(sl); return; } } if (btn) flash(btn, 'ALL POSED ✓'); };
+    bsSel.onchange = () => { const v = +bsSel.value; if (v < 0) { bsel = null; goStep(step); } else go(slotsOf(fieldBunkers[v])[0]); };
+    const bsRow2 = el('div', { className: 'row2' }, bunkerBox);
+    el('button', { textContent: '⏮ BUNKER', title: 'previous bunker', onclick: () => nextBunker(-1) }, bsRow2);
+    el('button', { textContent: '◀ SLOT  ( , )', onclick: () => nextSlot(-1) }, bsRow2);
+    el('button', { textContent: 'SLOT ▶  ( . )', onclick: () => nextSlot(1) }, bsRow2);
+    el('button', { textContent: 'BUNKER ⏭', title: 'next bunker', onclick: () => nextBunker(1) }, bsRow2);
+    const bsRow3 = el('div', { className: 'row2' }, bunkerBox);
+    el('button', { textContent: 'SAVE & NEXT UNPOSED  ( N )', className: 'on', title: 'saves this pose, then jumps to the next peek (any bunker) that has none', onclick: (e: MouseEvent) => { doSave(); nextUnposed(e.target as HTMLButtonElement); } }, bsRow3);
+    const bsRow4 = el('div', { className: 'row2' }, bunkerBox);
+    el('button', { textContent: 'START FROM GENERAL POSE', title: 'copy the general pose for this stance into this slot, then adjust it', onclick: (e: MouseEvent) => {
+      if (!bsel) return; const nm = slotClip(step)!, g0 = genericClip(step).replace(/~M$/, '');
+      const ok = body!.copyPose(g0, nm); goStep(step); flash(e.target as HTMLButtonElement, ok ? 'COPIED' : 'NO GENERAL POSE');
+    } }, bsRow4);
+    el('button', { textContent: 'COPY BUNKER → OTHER SIDE', title: 'the same bunker on the opposite half of the field gets copies of all of this bunker\'s saved peeks', onclick: (e: MouseEvent) => {
+      if (!bsel) return; const o = fieldBunkers.find((q) => q !== bsel && q.kind === bsel!.kind && Math.abs(q.x - bsel!.x) < 0.05 && Math.abs(q.z + bsel!.z) < 0.05);
+      if (!o) { flash(e.target as HTMLButtonElement, 'NO TWIN BUNKER'); return; }
+      let n = 0; for (const sl of slotsOf(bsel)) {
+        if (!posed(sl)) continue; const from = nameOf(sl), to = nameOf({ ...sl, b: o }), src = (loadPeekAliases()[from] ?? genericClip(sl.step).replace(/~M$/, ''));
+        makeAlias(to, src); if (body!.copyPose(from, to)) n++;
+      }
+      savePoses(body!.poses); saveGripSet(body!.gripSet); saveEverything(); paintBunkers(); flash(e.target as HTMLButtonElement, `COPIED ${n} TO ${bName(o).split(' · ')[0]}`);
+    } }, bsRow4);
+    addEventListener('keydown', (e) => {
+      const t = (e.target as HTMLElement).tagName; if (t === 'INPUT' || t === 'SELECT' || e.ctrlKey || e.metaKey || e.altKey || showTab !== 'easy' || sbOn) return;
+      if (e.key === ',') nextSlot(-1); else if (e.key === '.') nextSlot(1); else if (e.key.toLowerCase() === 'n') nextUnposed();
+    });
     goStep('tucked');
     openTab(showTab);
   }

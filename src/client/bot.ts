@@ -136,6 +136,17 @@ export const STANCE_ALIASES: [string, string][] = [
   // head-only peeks (intel / bait): head and a shoulder out, nothing else
   ['stance_stand_head', 'idle_aiming'], ['stance_crouch_head', 'idle_crouching_aiming'], ['stance_prone_head', 'idle_crouching_aiming'], ['stance_tiptoe_head', 'idle_aiming'],
 ];
+/**
+ * Peeks are unique to each bunker: the editor can pose every stance x (tucked | peeking | head-only) for any one bunker.
+ * Each is its own copy of the stance's clip, named by bunker, so it carries its own saved pose; the game uses it when it has one
+ * and falls back to the stance's general pose when it doesn't. `pxb.bunkerpeek.v1` lists the copies (name -> clip it was copied from).
+ */
+export type PeekStep = 'tucked' | 'peek' | 'head';
+export const PEEK_ALIAS_KEY = 'pxb.bunkerpeek.v1';
+export const bunkerKey = (b: Bunker) => `${b.kind}@${b.x.toFixed(1)},${b.z.toFixed(1)}`;
+export const peekClipName = (b: Bunker, st: PeekStance, step: PeekStep) => `pk|${bunkerKey(b)}|${st}|${step}`;
+export function loadPeekAliases(): Record<string, string> { try { return JSON.parse(localStorage.getItem(PEEK_ALIAS_KEY) || '{}'); } catch { return {}; } }
+export function savePeekAliases(o: Record<string, string>) { try { localStorage.setItem(PEEK_ALIAS_KEY, JSON.stringify(o)); } catch { /* ignore */ } }
 /** per stance: widest foot spread (m, between feet), hips dropped (m), eye height (m, 0 = from the bunker) */
 export const STANCE_LEGS: Record<PeekStance, { w: number; drop: number; eye: number }> = {
   stand: { w: 0.85, drop: 0, eye: 0 }, crouch: { w: 0.75, drop: 0, eye: 1.0 }, prone: { w: 0.35, drop: 0.36, eye: 0.5 }, tiptoe: { w: 0.24, drop: 0, eye: 0 },
@@ -298,6 +309,7 @@ export class BotBody {
     this.mixer = new THREE.AnimationMixer(char);
     for (const c of gltf.animations) { this.clips.set(c.name, c); this.actions.set(c.name, this.mixer.clipAction(c)); }
     for (const [n, f] of STANCE_ALIASES) this.aliasClip(n, f);
+    this.syncPeekAliases();
     for (const n of ['death_from_the_front', 'death_from_front_headshot', 'death_from_the_back']) {
       const a = this.actions.get(n); if (a) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
     }
@@ -555,6 +567,18 @@ export class BotBody {
   aliasClip(name: string, from: string) {
     const src = this.clips.get(from); if (!src || this.clips.has(name)) return;
     const c = src.clone(); c.name = name; this.clips.set(name, c); this.actions.set(name, this.mixer.clipAction(c));
+  }
+  /** the per-bunker peek copies listed in storage (see peekClipName) */
+  syncPeekAliases() { for (const [n, f] of Object.entries(loadPeekAliases())) this.aliasClip(n, f); }
+  /** this per-bunker clip exists and has a pose saved on it */
+  hasPeekPose(n: string) { return this.clips.has(n) && !!this.poses.clips[n]?.hold; }
+  /** editor: start one clip from another's saved pose and marker grip */
+  copyPose(from: string, to: string) {
+    const id = this.poses.clips[from]?.hold, P = id ? this.poses.lib[id] : undefined;
+    if (P) { this.poses.lib['hold#' + to] = JSON.parse(JSON.stringify(P)); this.poses.clips[to] = { ...(this.poses.clips[to] ?? {}), hold: 'hold#' + to }; }
+    if (this.gripSet.clips[from]) this.gripSet.clips[to] = cloneGrip(this.gripSet.clips[from]);
+    this.easeQ.clear(); this.easeHips = null;
+    return !!P;
   }
   /** feet pushed out sideways (m each, left foot / right foot) and hips lowered (m): wide stance, prone */
   footSpread = { L: 0, R: 0 }; hipDrop = 0;
@@ -1360,9 +1384,19 @@ export class PeekBot implements HitTarget {
   private get visStance(): PeekStance { return this.stance === 'tiptoe' && this.cover && this.cover.h < 1.3 ? 'stand' : this.stance; }
   private stanceMoves() {
     const v = this.visStance;
-    if (v === 'stand') return { tucked: this.moves.tucked, peek: this.moves.aim, head: { clip: STANCE_CLIPS.stand.head, speed: 1 }, L: this.moves.strafeL, R: this.moves.strafeR };
-    const c = STANCE_CLIPS[v], mk = (clip: string) => ({ clip, speed: 1 }), low = v === 'crouch' || v === 'prone';
-    return { tucked: mk(c.tucked), peek: mk(c.peek), head: mk(c.head), L: low ? mk('walk_crouching_left') : this.moves.strafeL, R: low ? mk('walk_crouching_right') : this.moves.strafeR };
+    type M = { clip: string; speed: number; fade?: number; key?: string };
+    let o: { tucked: M; peek: M; head: M; L: M; R: M };
+    if (v === 'stand') o = { tucked: this.moves.tucked, peek: this.moves.aim, head: { clip: STANCE_CLIPS.stand.head, speed: 1 }, L: this.moves.strafeL, R: this.moves.strafeR };
+    else {
+      const c = STANCE_CLIPS[v], mk = (clip: string) => ({ clip, speed: 1 }), low = v === 'crouch' || v === 'prone';
+      o = { tucked: mk(c.tucked), peek: mk(c.peek), head: mk(c.head), L: low ? mk('walk_crouching_left') : this.moves.strafeL, R: low ? mk('walk_crouching_right') : this.moves.strafeR };
+    }
+    // this bunker's own pose for this stance, where one has been made in the editor
+    if (this.char && this.cover) for (const k of ['tucked', 'peek', 'head'] as const) {
+      const n = peekClipName(this.cover, v, k);
+      if (this.char.hasPeekPose(n)) o[k] = { ...o[k], clip: n };
+    }
+    return o;
   }
   /** feet as wide as the stance wants, but never past the edge of the bunker face she's using */
   private applyLegs(dt: number, facingSign: number) {
