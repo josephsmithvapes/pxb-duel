@@ -86,11 +86,11 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   strafeL: { label: 'STEP OUT LEFT', clip: 'walk_left', speed: 1 },
   strafeR: { label: 'STEP OUT RIGHT', clip: 'walk_right', speed: 1 },
   run: { label: 'RUN TO NEXT BUNKER', clip: 'm_run_fast_2_inplace', speed: 1 },
-  slide: { label: 'SLIDE INTO A CLOSE BUNKER', clip: 'm_hip_slide', speed: 1 },
+  slide: { label: 'SLIDE INTO A CLOSE BUNKER', clip: 'm_slide_light', speed: 1 },
   dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
   breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1, then: 'aim' },
-  breakRunL: { label: 'BREAKOUT RUN LEFT (CROUCHED, SHOOTING)', clip: 'walk_crouching_left', speed: 1.6 },
-  breakRunR: { label: 'BREAKOUT RUN RIGHT (CROUCHED, SHOOTING)', clip: 'walk_crouching_right', speed: 1.6 },
+  breakRunL: { label: 'BREAKOUT RUN LEFT (SHOOTING)', clip: 'run_left', speed: 1 },
+  breakRunR: { label: 'BREAKOUT RUN RIGHT (SHOOTING)', clip: 'run_right', speed: 1 },
   out: { label: 'HIT: HAND UP, WALK OFF', clip: 'walk_forward', speed: 1 },
   death: { label: 'DEATH (PRACTICE, NO ROUNDS)', clip: 'death_from_the_front', speed: 1 },
 };
@@ -101,7 +101,8 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
 export const STRIDE: Record<string, number> = {
   walk_left: 3.36, walk_right: 3.37, walk_forward: 3.35, walk_backward: 3.38,
   walk_crouching_left: 3.61, walk_crouching_right: 3.92, walk_crouching_forward: 3.27,
-  m_run_fast_2_inplace: 6.91, m_Running: 4.74, m_Walking: 1.51,
+  m_run_fast_2_inplace: 8.29, m_Running: 5.53, m_Walking: 1.51,
+  run_forward: 9.36, run_left: 8.96, run_right: 9.2, run_backward: 8.7, sprint_forward: 11.8,
 };
 /** per-clip stride speed / direction measured in the editor (MEASURE), layered over the table above */
 export const STRIDE_KEY = 'pxb.stride.v1';
@@ -114,6 +115,7 @@ export const STRIDE_DIR: Record<string, [number, number]> = {
   walk_left: [1, 0], walk_right: [-1, 0], walk_forward: [0, 1], walk_backward: [0, -1],
   walk_crouching_left: [1, 0], walk_crouching_right: [-1, 0], walk_crouching_forward: [0, 1],
   m_run_fast_2_inplace: [0, 1], m_Running: [0, 1], m_Walking: [0, 1],
+  run_forward: [0, 1], run_left: [1, 0], run_right: [-1, 0], run_backward: [0, -1], sprint_forward: [0, 1],
 };
 /**
  * How a player peeks a bunker: standing, crouched, prone or on tip-toe, to either side (left = the right-hand version mirrored),
@@ -155,6 +157,7 @@ export const STANCE_LEGS: Record<PeekStance, { w: number; drop: number; eye: num
 export function stanceOptions(h: number): [PeekStance, number][] {
   if (h >= 1.3) return [['stand', 0.5], ['crouch', 0.3], ['tiptoe', 0.2]];
   if (h >= 0.75) return [['crouch', 0.45], ['tiptoe', 0.35], ['prone', 0.2]];
+  if (h < 0.85) return [['prone', 1]]; // a lay-down: anything but prone is out in the open
   return [['prone', 0.45], ['crouch', 0.35], ['tiptoe', 0.2]];
 }
 /**
@@ -168,7 +171,7 @@ export interface LegCfg {
   /** ground speeds (m/s): sprint between bunkers, the flank run, the crouched breakout run, the sideways peek step cap, and the walk-off after a hit (0 = at the clip's own pace) */
   sprint: number; flank: number; breakout: number; peek: number; walkoff: number;
 }
-export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6, sprint: 6.5, flank: 4.5, breakout: 4.2, peek: 4.2, walkoff: 0 };
+export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6, sprint: 6.5, flank: 5.5, breakout: 6.0, peek: 4.2, walkoff: 0 };
 export function loadLeg(): LegCfg { try { return { ...LEG_DEFAULT, ...JSON.parse(localStorage.getItem(BOT_LEG_KEY) || '{}') }; } catch { return { ...LEG_DEFAULT }; } }
 export function saveLeg(c: LegCfg) { try { localStorage.setItem(BOT_LEG_KEY, JSON.stringify(c)); } catch { /* ignore */ } }
 export interface SlidePlan { sd: number; V: number; ra: number; ts: number; T: number; v0: number; Ts: number; dur: number }
@@ -197,7 +200,9 @@ export type BotMoves = Record<BotState, { clip: string; speed: number; fade?: nu
 /** start and end point (seconds) of each clip, set in Bot Setup; the game plays only that stretch */
 export const BOT_TRIM_KEY = 'pxb.bottrim.v1';
 export type Trims = Record<string, [number, number]>;
-export function loadTrims(): Trims { try { return JSON.parse(localStorage.getItem(BOT_TRIM_KEY) || '{}'); } catch { return {}; } }
+/** the part of each long take that is the move itself (from the clips' hip height): used where Bot Setup hasn't set one */
+export const DEFAULT_TRIMS: Trims = { m_slide_light: [0.12, 1.05], m_slide_right: [0.12, 1.15], m_hip_slide: [1.8, 3.1], m_breakout_to_snake: [3.1, 4.8], m_slide_fall: [1.4, 3.6] };
+export function loadTrims(): Trims { try { return { ...DEFAULT_TRIMS, ...JSON.parse(localStorage.getItem(BOT_TRIM_KEY) || '{}') }; } catch { return { ...DEFAULT_TRIMS }; } }
 export function saveTrims(t: Trims) { try { localStorage.setItem(BOT_TRIM_KEY, JSON.stringify(t)); } catch { /* ignore */ } }
 /** peeks to her left play the right-side moves mirrored (marker switches hands, like first person) */
 export const BOT_MIRROR_KEY = 'pxb.botmirror.v1';
@@ -582,6 +587,8 @@ export class BotBody {
   }
   /** feet pushed out sideways (m each, left foot / right foot) and hips lowered (m): wide stance, prone */
   footSpread = { L: 0, R: 0 }; hipDrop = 0;
+  /** both feet moved sideways (her left +), so they stay planted while her hips shift out for a snap */
+  footShift = 0;
   hasClip(n: string) { return this.clips.has(this.base(n)); }
   hasOwnGrip(clip: string) { return !!this.gripSet.clips[clip]; }
   /** level the marker on two-handed clips that have no grip of their own yet (Bot Setup toggle) */
@@ -1114,7 +1121,7 @@ export class BotBody {
     const g = this.g, A = g.anchor, O = A === 'R' ? 'L' : 'R';
     // hips moved off the clip (lower = deeper knee bend); feet stay put, legs bend to reach
     const rootQ = this.root.getWorldQuaternion(new THREE.Quaternion());
-    const hasLegs = !!(g.hips && g.hips.some((v) => Math.abs(v) > 1e-4)) || !!(g.feet && [...g.feet.R, ...g.feet.L].some((v) => Math.abs(v) > 1e-4)) || this.hipDrop > 1e-3 || this.footSpread.L > 1e-3 || this.footSpread.R > 1e-3;
+    const hasLegs = !!(g.hips && g.hips.some((v) => Math.abs(v) > 1e-4)) || !!(g.feet && [...g.feet.R, ...g.feet.L].some((v) => Math.abs(v) > 1e-4)) || this.hipDrop > 1e-3 || this.footSpread.L > 1e-3 || this.footSpread.R > 1e-3 || Math.abs(this.footShift) > 1e-3;
     if (hasLegs && hipsB && hipsB.parent) {
       if (g.hips || this.hipDrop > 1e-3) {
         const hv = g.hips ? [...g.hips] : [0, 0, 0]; hv[1] -= this.hipDrop;
@@ -1140,7 +1147,7 @@ export class BotBody {
         if (!u || !k || !f) continue;
         const off = g.feet?.[sd]; const P = this.animFoot[sd].pos.clone();
         if (off) P.add(new THREE.Vector3().fromArray(off).applyQuaternion(rootQ));
-        P.add(new THREE.Vector3(sd === 'L' ? this.footSpread.L : -this.footSpread.R, 0, 0).applyQuaternion(rootQ));
+        P.add(new THREE.Vector3((sd === 'L' ? this.footSpread.L : -this.footSpread.R) + this.footShift, 0, 0).applyQuaternion(rootQ));
         this.touch(u); this.touch(k); this.touch(f);
         // knee points the way it does in the clip (forward-ish)
         const knee = k.getWorldPosition(new THREE.Vector3()).addScaledVector(fwd, 0.4);
@@ -1291,6 +1298,14 @@ export class PeekBot implements HitTarget {
   /** advancing to the next bunker */
   private run: { from: THREE.Vector3; to: THREE.Vector3; t: number; dur: number; next: Bunker; then?: THREE.Vector3; kind?: 'run' | 'slide' | 'dive' | 'breakout' | 'flank'; side?: 'L' | 'R'; path?: { to: THREE.Vector3; kind: 'flank' | 'dive' | 'slide' | 'run' }[]; sl?: SlidePlan } | null = null;
   /** how long a move's clip lasts at its speed, start to end point */
+  /** the swing off the start box at GO: torso round onto the opponent and gone (it takes almost no time) */
+  /** the side she last shot from (+1 / -1): she sits tucked tight to that edge */
+  private lastSide = 1;
+  /** where her feet are planted (same units as offset): a short snap shifts the hips over them */
+  private plantX = 0;
+  private tuckAt() { return this.lastSide * Math.max(0, this.peekDist - 0.38); }
+  private pickSide() { const s = Math.random() < 0.7 ? this.lastSide : -this.lastSide; this.lastSide = s; return s; }
+  private breakLen() { return Math.min(0.3, this.moveLen('breakout')); }
   private moveLen(k: BotState) { if (!this.char) return 0.8; const m = this.moves[k], [a, b] = this.char.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); }
   /** round start: out in the open on the side of her brick facing you, until GO */
   private startPos: THREE.Vector3 | null = null;
@@ -1349,7 +1364,7 @@ export class PeekBot implements HitTarget {
     this.cover = b;
     this.peekDist = Math.max(0.2, b.hx - 0.05);
     this.coverZ = b.z + awaySign * (b.hz + 0.45);
-    this.offset = 0; this.target = 0; this.out = false; this.headPeek = false; this.stance = this.pickStance(b);
+    this.offset = 0; this.target = 0; this.plantX = 0; this.out = false; this.headPeek = false; this.stance = this.pickStance(b);
     this.group.position.set(b.x, 0, this.coverZ);
   }
   private char: BotBody | null = null;
@@ -1430,9 +1445,13 @@ export class PeekBot implements HitTarget {
   private runPlan(r: { from: THREE.Vector3; to: THREE.Vector3 }, faceX: number, faceZ: number) {
     const p = this.group.position, wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
     const ao = Math.atan2(faceX - p.x, faceZ - p.z), ar = Math.atan2(r.to.x - r.from.x, r.to.z - r.from.z), d = wrap(ar - ao), ad = Math.abs(d);
-    if (ad < 0.87) return { mv: { clip: 'walk_crouching_forward', speed: 1, key: 'breakRunL' }, yaw: ao + d * 0.8 };
-    if (ad > 2.27) return { mv: { clip: 'walk_backward', speed: 1, key: 'breakRunR' }, yaw: ao + wrap(d - Math.sign(d) * Math.PI) * 0.8 };
-    return { mv: { ...this.moves[d > 0 ? 'breakRunL' : 'breakRunR'], key: d > 0 ? 'breakRunL' : 'breakRunR' }, yaw: ao + wrap(d - Math.sign(d) * Math.PI / 2) * 0.75 };
+    const fast = true; // off the line and between bunkers it's a run (the walk clips are for shuffling behind cover)
+    if (ad < 0.87) return { mv: { clip: fast ? 'm_run_fast_2_inplace' : 'walk_crouching_forward', speed: 1, key: 'breakRunF' }, yaw: ar };
+    if (ad > 2.27) return { mv: { clip: fast ? 'run_backward' : 'walk_backward', speed: 1, key: 'breakRunB' }, yaw: wrap(ar + Math.PI) };
+    const side = d > 0 ? 'breakRunL' : 'breakRunR';
+    const m = this.moves[side], slow = d > 0 ? 'walk_crouching_left' : 'walk_crouching_right';
+    // her left is +90 degrees from where she faces: a run to her left faces 90 degrees clockwise of the run
+    return { mv: { ...(fast ? m : { clip: slow, speed: 1 }), key: side }, yaw: wrap(ar - Math.sign(d) * Math.PI / 2) };
   }
   /** turn her body toward a point at a human rate instead of snapping */
   private turnTo(x: number, z: number, dt: number, rate = 11) {
@@ -1477,7 +1496,7 @@ export class PeekBot implements HitTarget {
     if ((w2.z - p.z) * fwd < 4) return false; // already up the field
     // finish in the bunker nearest the end of the run on that side, if there is one
     let best: Bunker | null = null, bd = 7;
-    for (const b of BUNKERS) { if (b.practice) continue; const d = Math.hypot(b.x - w2.x, b.z - w2.z); if (d < bd && Math.sign(b.x) === side) { bd = d; best = b; } }
+    for (const b of BUNKERS) { if (b.practice || b.kind === 'tube') continue; const d = Math.hypot(b.x - w2.x, b.z - w2.z); if (d < bd && Math.sign(b.x) === side) { bd = d; best = b; } }
     const fin = best ?? this.cover;
     const end = this.legTo(w2, fin, faceZ);
     this.run = { from: p.clone(), to: w1, t: 0, dur: p.distanceTo(w1) / 5, next: fin, kind: 'flank', path: [{ to: w2, kind: 'flank' }, { to: end.to, kind: end.kind }] };
@@ -1487,7 +1506,7 @@ export class PeekBot implements HitTarget {
   /** where she breaks to at GO: a bunker on her own half, not the start brick, a few to ~14 m off the line */
   private breakoutBunker(from: THREE.Vector3, oppZ: number): Bunker {
     const fwd = Math.sign(oppZ - from.z) || 1;
-    const opts = BUNKERS.filter((b) => !b.practice && b !== this.home && b.z * fwd < -1 && (b.z - from.z) * fwd > -1.5)
+    const opts = BUNKERS.filter((b) => !b.practice && b.kind !== 'tube' && b !== this.home && b.z * fwd < -1 && (b.z - from.z) * fwd > -1.5)
       .map((b) => ({ b, d: Math.hypot(b.x - from.x, b.z - from.z) })).filter((o) => o.d > 3 && o.d < 14);
     if (!opts.length || (this.role === 'back' && Math.random() < 0.4)) return this.home; // back players mostly hold the back
     // closer bunkers a bit more likely, but mix it up; front players want the wide, forward ones, mid the centre, back the rear
@@ -1501,7 +1520,7 @@ export class PeekBot implements HitTarget {
     let best: Bunker | null = null, bd = 1e9;
     for (const b of BUNKERS) {
       const dz = (b.z - this.cover.z) * fwd;
-      if (b.practice || dz < 1.5 || dz > 11 || b.z * fwd > 1.0) continue;
+      if (b.practice || b.kind === 'tube' || dz < 1.5 || dz > 11 || b.z * fwd > 1.0) continue;
       const d = Math.hypot(b.x - this.cover.x, dz) + (this.role === 'front' ? -0.15 * Math.abs(b.x) : this.role === 'mid' ? 0.2 * Math.abs(b.x) : 0);
       if (d < bd) { bd = d; best = b; }
     }
@@ -1606,16 +1625,16 @@ export class PeekBot implements HitTarget {
       // which way she runs, as she faces her opponent: to her left or her right
       const f = new THREE.Vector3(faceX - sp.x, 0, faceZ - sp.z).normalize(), left = new THREE.Vector3(0, 1, 0).cross(f);
       const lat = to.clone().sub(sp).dot(left);
-      this.run = { from: sp.clone(), to, t: 0, dur: this.moveLen('breakout') + Math.max(0.3, dist / this.leg.breakout), next: nb, kind: 'breakout', side: lat >= 0 ? 'L' : 'R' };
+      this.run = { from: sp.clone(), to, t: 0, dur: this.breakLen() + Math.max(0.3, dist / this.leg.breakout), next: nb, kind: 'breakout', side: lat >= 0 ? 'L' : 'R' };
     } else if (this.run) {
       // pushing up: sprint to the next bunker (hard bots shoot on the move)
       const r = this.run; r.t += dt;
       const k = Math.min(1, r.t / r.dur);
       // the breakout clip is a standing getaway (no steps): she holds her spot through it, then accelerates into the run
-      const bt = r.kind === 'breakout' ? this.moveLen('breakout') : 0;
+      const bt = r.kind === 'breakout' ? this.breakLen() : 0;
       const total = r.from.distanceTo(r.to);
       this.group.position.lerpVectors(r.from, r.to, r.sl && total > 1e-3 ? Math.min(1, slidePos(r.sl, r.t) / total) : PeekBot.prof(Math.max(0, r.t - bt), r.dur - bt));
-      const shootingRun = r.kind === 'breakout' && r.t >= this.moveLen('breakout');
+      const shootingRun = r.kind === 'breakout' && r.t >= this.breakLen();
       const supFire = this.supRun && !!view && r.kind !== 'flank' && !shootingRun && !(r.sl && r.t >= r.sl.ts);
       if (shootingRun) {
         // crouched run to the side, square to her opponent, shooting as she goes
@@ -1643,21 +1662,21 @@ export class PeekBot implements HitTarget {
         this.takeCover(r.next, -(Math.sign(faceZ - r.next.z) || 1)); this.run = null; this.supRun = false; this.timer = rnd(D.tucked) * 0.6;
         // what the move ends in (Bot Setup): straight out aiming, or tucked in
         const endMove = this.moves[(r.kind === 'flank' ? 'dive' : r.kind ?? 'run') as BotState];
-        if (endMove?.then === 'aim') { this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist; this.out = true; this.timer = rnd(D.out); this.outFor = 0; this.fireT = D.reaction; }
+        if (endMove?.then === 'aim') { this.target = this.pickSide() * this.peekDist; this.out = true; this.timer = rnd(D.out); this.outFor = 0; this.fireT = D.reaction; }
       }
     } else {
       if (this.sup) {
         const sp = this.sup; sp.t -= dt;
-        this.target = sp.side * this.peekDist; this.out = true; this.headPeek = false; this.timer = 1;
+        this.lastSide = sp.side; this.target = sp.side * this.peekDist; this.out = true; this.headPeek = false; this.timer = 1;
         if (sp.t <= 0) {
           this.sup = null;
           if (sp.nb) { this.run = this.legTo(this.group.position.clone(), sp.nb, faceZ); this.supRun = true; this.fireT = 0; }
-          else { this.target = 0; this.out = false; this.timer = rnd(D.tucked); this.peeks++; this.stance = this.pickStance(this.cover); }
+          else { this.target = this.tuckAt(); this.out = false; this.timer = rnd(D.tucked); this.peeks++; this.stance = this.pickStance(this.cover); }
         }
       } else this.timer -= dt;
       if (!this.sup && this.timer <= 0) {
         if (this.out) {
-          this.target = 0; this.out = false; this.headPeek = false; this.timer = rnd(D.tucked); this.peeks++; this.stance = this.pickStance(this.cover);
+          this.target = this.tuckAt(); this.out = false; this.headPeek = false; this.timer = rnd(D.tucked); this.peeks++; this.stance = this.pickStance(this.cover);
           // after a few peeks, maybe push up to a closer bunker
           if (this.peeks >= D.pushEvery && Math.random() < D.pushChance) {
             const nb = Math.random() < D.flank ? null : this.nextBunker(faceZ);
@@ -1675,7 +1694,7 @@ export class PeekBot implements HitTarget {
           if (this.role === 'back' && view && Math.random() < D.suppress * 0.6) this.sup = { t: 1.8 + Math.random() * 1.2, nb: null, side: Math.random() < 0.5 ? -1 : 1 };
           else {
           this.headPeek = Math.random() < (this.difficulty === 'hard' ? 0.22 : 0.1) * (this.role === 'front' ? 0.6 : this.role === 'mid' ? 1.6 : 0.8);
-          this.target = (Math.random() < 0.5 ? -1 : 1) * this.peekDist * (this.headPeek ? 0.45 : 1); this.out = true;
+          { const sd = this.pickSide(); this.target = sd * (this.headPeek ? Math.max(this.peekDist * 0.45, this.peekDist - 0.22) : this.peekDist); } this.out = true;
           this.timer = this.headPeek ? 0.5 + Math.random() * 0.5 : rnd(D.out); this.outFor = 0; this.fireT = D.reaction;
           }
         }
@@ -1707,7 +1726,7 @@ export class PeekBot implements HitTarget {
     }
     if (this.char) {
       const r0 = this.run;
-      const aiming = this.dead <= 0 && !this.frozen && view && ((this.out && !r0) || (r0 && (r0.kind === 'flank' || (r0.kind === 'breakout' && r0.t >= this.moveLen('breakout')))));
+      const aiming = this.dead <= 0 && !this.frozen && view && ((this.out && !r0) || (r0 && (r0.kind === 'flank' || (r0.kind === 'breakout' && r0.t >= this.breakLen()))));
       this.char.aimAt = (this.supAim && view && this.dead <= 0 && (this.sup || (this.run && !(this.run.sl && this.run.t >= this.run.sl.ts)))) ? this.supAim.clone() : aiming && view ? view.eye.clone().add(new THREE.Vector3(0, -0.15, 0)) : null;
       if (this.dead <= 0) {
         let mv: { clip: string; speed: number; fade?: number; key?: string }, once = false;
@@ -1715,7 +1734,7 @@ export class PeekBot implements HitTarget {
           // breakout at GO plays its clip over the whole leg; a dive into a far bunker runs first and
           // blends into the dive so it lands as she arrives
           const r = this.run;
-          if (r.kind === 'breakout' && r.t < this.moveLen('breakout')) { mv = this.moves.breakout; once = true; }
+          if (r.kind === 'breakout' && r.t < this.breakLen()) { mv = this.moves.breakout; once = true; }
           else if (r.kind === 'breakout') mv = this.plan?.mv ?? this.moves[r.side === 'L' ? 'breakRunL' : 'breakRunR'];
           else if (r.kind === 'flank') mv = this.plan?.mv ?? this.moves.breakRunL;
           else if (r.sl && r.t >= r.sl.ts) {
@@ -1735,7 +1754,13 @@ export class PeekBot implements HitTarget {
           const mirrored = this.autoMirror && (this.out || moving) && herLeft;
           const flip = (c: string) => (c.endsWith('~M') ? c.slice(0, -2) : c + '~M');
           const sm = this.stanceMoves();
-          if (moving) {
+          const snap = moving && Math.abs(this.target - this.plantX) <= 0.48;
+          if (snap) {
+            // a snap: hips push out over planted feet, upper body already in the pose she's going to
+            const pk = this.out ? (this.headPeek ? sm.head : sm.peek) : sm.tucked, key = this.out ? 'aim' : 'tucked';
+            mv = mirrored ? { clip: flip(pk.clip), speed: pk.speed, key } : { ...pk, key };
+          } else if (moving) {
+            this.plantX = this.offset;
             const L = dirX > 0, nat = L ? sm.L : sm.R, opp = L ? sm.R : sm.L, k = L ? 'strafeL' : 'strafeR';
             mv = mirrored ? { clip: flip(opp.clip), speed: opp.speed, key: k } : { ...nat, key: k };
           } else if (this.out) { const pk = this.headPeek ? sm.head : sm.peek; mv = mirrored ? { clip: flip(pk.clip), speed: pk.speed, key: 'aim' } : { ...pk, key: 'aim' }; }
@@ -1768,6 +1793,12 @@ export class PeekBot implements HitTarget {
         }
       }
       this.applyLegs(dt, facingSign);
+      // planted feet: held where they were through a snap, then they shuffle back under her
+      if (!this.run && this.dead <= 0 && this.cover) {
+        if (Math.abs(this.target - this.offset) <= 0.03) this.plantX += (this.offset - this.plantX) * Math.min(1, dt * 4);
+        const sh = Math.max(-0.45, Math.min(0.45, (this.plantX - this.offset) * facingSign));
+        this.char.footShift = sh;
+      } else { this.plantX = this.offset; this.char.footShift = 0; }
       this.lean += ((this.out && this.dead <= 0 && !this.run ? Math.sign(this.target) * (this.headPeek ? 1.6 : 1) : 0) - this.lean) * Math.min(1, dt * 12);
       this.char.update(dt, this.flinch, this.flash, this.lean, new THREE.Vector3(1, 0, 0));
       this.caps = this.char.hitCapsules();
