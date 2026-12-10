@@ -38,8 +38,6 @@
   #jPanel { display: grid; grid-template-columns: 46px 1fr 1fr 1fr; gap: 1px 4px; margin: 8px 0; font: 700 10px 'Barlow Condensed', system-ui; letter-spacing: .08em; align-items: center; }
   #jPanel .jh { color: var(--dim); text-align: center; padding-top: 4px; } #jPanel .jn { color: var(--bone); padding: 0 2px; cursor: pointer; } #jPanel .jn.set { color: var(--ally); } #jPanel .jn.on { background: var(--bone); color: var(--ink); }
   #jPanel input[type=range] { width: 100%; height: 16px; margin: 0; accent-color: var(--red); }
-  #xh { position: fixed; left: 50%; top: 50%; width: 18px; height: 18px; margin: -9px 0 0 -9px; border: 1px solid #fff; border-radius: 50%; opacity: .75; pointer-events: none; display: none; }
-  #frame { position: fixed; border: 2px solid #ffd23f; pointer-events: none; display: none; }
   #status { font-family: 'Barlow', system-ui; font-size: 11px; color: var(--ally); min-height: 14px; margin-top: 6px; }
   a { color: var(--ally); }
   .seg.big button { padding: 12px 4px; font-size: 15px; line-height: 1.2; } .seg.big button small { display: block; font: 500 10px 'Barlow', system-ui; letter-spacing: .04em; opacity: .75; margin-top: 2px; }
@@ -58,7 +56,7 @@
 </style>
 </head>
 <body>
-  <canvas id="c"></canvas><div id="frame"></div><div id="xh"></div>
+  <canvas id="c"></canvas>
   <div id="panel">
     <h1>FIRST PERSON POSES</h1>
     <div class="hint">Set how your marker and arms look when tucked and when peeking. Saved on this device; the game uses it.</div>
@@ -72,11 +70,6 @@
       <div class="btns"><button data-cam="R">RIGHT HAND</button><button data-cam="L">LEFT HAND</button><button data-cam="both">BOTH</button><button data-cam="gun">WHOLE GUN</button></div>
       <div class="btns"><button data-cv="sideR">SIDE R</button><button data-cv="sideL">SIDE L</button><button data-cv="top">UNDER</button><button data-cv="front">FRONT</button><button data-cv="back">BACK</button></div>
       <div class="btns"><button id="camIn">ZOOM IN</button><button id="camOut">ZOOM OUT</button><button id="camFp">👁 GAME VIEW</button></div>
-      <h2>GAME VIEW CAMERA</h2>
-      <div class="hint">Where the camera sits against the arms and gun, as the game shows them. Works in GAME VIEW; the same settings are in the game's tuning panel and save to the same place. FOV changes only the arms-and-gun camera, not the world.</div>
-      <div id="vmBox"></div>
-      <div class="seg" id="frameSeg"><button data-f="0" class="on">NO FRAME</button><button data-f="1.778">16:9</button><button data-f="2.165">PHONE 19.5:9</button></div>
-      <div class="btns"><button id="vmSave" class="primary">SAVE VIEW</button><button id="vmReset">RESET VIEW</button></div>
       <h2>GRIP TYPE</h2>
       <div class="seg" id="gType"><button data-g="2h" class="on">2-HAND GRIP</button><button data-g="1h">1-HAND GRIP</button></div>
       <div id="gBadge" class="state ok">2H GRIP</div>

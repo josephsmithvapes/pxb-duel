@@ -66,8 +66,6 @@ const gizmo2 = new TransformControls(camera, canvas); // elbow / shoulder handle
 gizmo2.setSize(0.6); scene.add(gizmo2.getHelper());
 gizmo2.addEventListener('dragging-changed', (e) => { orbit.enabled = !(e as unknown as { value: boolean }).value; });
 let armEdit = false;
-/** the game-screen-shaped area the first-person view renders into (null = the whole window) */
-let fpRect: { x: number; y: number; w: number; h: number } | null = null;
 scene.add(gizmo.getHelper());
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !(e as unknown as { value: boolean }).value; });
 gizmo.addEventListener('objectChange', () => {
@@ -435,46 +433,6 @@ $('download').addEventListener('click', () => {
     if (k === 'f') { camTarget = 'both'; camGo(); } else if (k === 'u') { camDir = new THREE.Vector3(...DIRS.top).normalize(); camGo(); } else if (k === 'v') { camDir = new THREE.Vector3(...DIRS.sideR).normalize(); camGo(); }
     else if (k === '=' || k === '+') zoom(0.8); else if (k === '-') zoom(1.25);
   });
-  // ---- game view camera: the viewmodel tune (x y z rx ry rz scale + fov), shown through the first-person camera ----
-  const TUNE_KEY = 'pxb.vmtune', BASE_FOV = 62;
-  const TUNE0 = { x: 0, y: 0, z: 0, rx: 0, ry: 0, rz: 0, scale: 1, tilt: 0, fov: 0 };
-  let tune: Record<string, number> = { ...TUNE0 };
-  try { const s = localStorage.getItem(TUNE_KEY); if (s) tune = { ...TUNE0, ...JSON.parse(s) }; } catch { /* storage unavailable */ }
-  const applyView = () => {
-    // the game puts the arms and gun at pivot P in front of the camera; the editor keeps them still and moves the camera by P^-1
-    const D = THREE.MathUtils.degToRad, P = new THREE.Matrix4().compose(new THREE.Vector3(tune.x, tune.y, tune.z), new THREE.Quaternion().setFromEuler(new THREE.Euler(D(tune.rx), D(tune.ry), D(tune.rz))), new THREE.Vector3(1, 1, 1) .multiplyScalar(tune.scale || 1));
-    P.invert().decompose(fpCam.position, fpCam.quaternion, fpCam.scale);
-    fpCam.fov = tune.fov || BASE_FOV; fpCam.updateProjectionMatrix(); fpCam.updateMatrixWorld(true);
-  };
-  const VROWS: [string, string, number, number, number][] = [
-    ['x', 'LEFT / RIGHT', -0.3, 0.3, 0.005], ['y', 'DOWN / UP', -0.3, 0.3, 0.005], ['z', 'FURTHER / CLOSER', -0.4, 0.3, 0.005],
-    ['rx', 'BARREL DOWN / UP', -20, 20, 0.5], ['ry', 'ANGLE OUT / IN', -25, 25, 0.5], ['rz', 'CANT', -30, 30, 0.5], ['scale', 'SCALE', 0.5, 1.5, 0.01], ['fov', 'FOV (0 = GAME)', 0, 100, 1],
-  ];
-  const vsl: Record<string, HTMLInputElement> = {}, vval: Record<string, HTMLElement> = {};
-  for (const [k, label, min, max, step] of VROWS) {
-    const l = document.createElement('label'), nm = document.createElement('span'), v = document.createElement('span'); nm.textContent = label; v.className = 'v';
-    const r = document.createElement('input'); r.type = 'range'; r.min = String(min); r.max = String(max); r.step = String(step);
-    r.addEventListener('input', () => { tune[k] = parseFloat(r.value); v.textContent = r.value; applyView(); });
-    r.addEventListener('dblclick', () => { r.value = String(TUNE0[k as keyof typeof TUNE0]); r.dispatchEvent(new Event('input')); });
-    l.append(nm, v, r); $('vmBox').append(l); vsl[k] = r; vval[k] = v;
-  }
-  const vmSync = () => { for (const [k] of VROWS) { vsl[k].value = String(tune[k] ?? 0); vval[k].textContent = vsl[k].value; } applyView(); };
-  vmSync();
-  $('vmSave').addEventListener('click', () => { try { localStorage.setItem(TUNE_KEY, JSON.stringify(tune)); status('Saved: the game uses this view'); } catch { status('Could not save on this device'); } });
-  $('vmReset').addEventListener('click', () => { tune = { ...TUNE0 }; vmSync(); });
-  // guides: a crosshair and a screen-shaped frame, so the layout can be judged against the real game screen
-  const xh = $('xh'), frame = $('frame');
-  const guides = () => {
-    const fp = view === 'fp', w = innerWidth;
-    const f = parseFloat(document.querySelector<HTMLButtonElement>('#frameSeg button.on')?.dataset.f ?? '0');
-    if (!fp || !f) { frame.style.display = 'none'; fpRect = null; xh.style.display = fp ? 'block' : 'none'; xh.style.left = '50%'; xh.style.top = '50%'; return; }
-    let fw = w, fh = w / f; if (fh > innerHeight) { fh = innerHeight; fw = fh * f; }
-    fpRect = { x: (w - fw) / 2, y: (innerHeight - fh) / 2, w: fw, h: fh };
-    Object.assign(frame.style, { display: 'block', width: fw + 'px', height: fh + 'px', left: fpRect.x + 'px', top: fpRect.y + 'px' });
-    xh.style.display = 'block'; xh.style.left = fpRect.x + fw / 2 + 'px'; xh.style.top = fpRect.y + fh / 2 + 'px';
-  };
-  document.querySelectorAll<HTMLButtonElement>('#frameSeg button').forEach((b) => b.addEventListener('click', () => { document.querySelectorAll('#frameSeg button').forEach((x) => x.classList.toggle('on', x === b)); guides(); }));
-  setInterval(guides, 300);
   // ---- grip type, open hand, elbow / shoulder handles ----
   const GRIP_KEY = ANCHOR_KEY;
   const gripNow = (): '1h' | '2h' => (rig && !rig.anchors.L.on ? '1h' : '2h');
@@ -676,14 +634,7 @@ $('download').addEventListener('click', () => {
 function loop() {
   requestAnimationFrame(loop);
   orbit.update();
-  if (view === 'fp') {
-    const W = innerWidth, H = innerHeight;
-    renderer.setScissorTest(false); renderer.setViewport(0, 0, W, H); renderer.clear();
-    const r = fpRect ?? { x: 0, y: 0, w: W, h: H };
-    const a = r.w / r.h; if (Math.abs(fpCam.aspect - a) > 1e-4) { fpCam.aspect = a; fpCam.updateProjectionMatrix(); }
-    renderer.setScissorTest(true); renderer.setViewport(r.x, H - r.y - r.h, r.w, r.h); renderer.setScissor(r.x, H - r.y - r.h, r.w, r.h);
-    renderer.render(scene, fpCam); renderer.setScissorTest(false); renderer.setViewport(0, 0, W, H);
-  } else renderer.render(scene, camera);
+  renderer.render(scene, view === 'fp' ? fpCam : camera);
 }
 loop();
 (window as unknown as { __ed: unknown }).__ed = { get rig() { return rig; }, handles, gizmo, orbit, camera, get poses() { return poses; } };
