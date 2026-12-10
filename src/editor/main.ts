@@ -9,6 +9,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { loadNewArms, swapArms } from '../client/armswap';
+import presets from '../client/pose-presets.json';
 import { HandRig, ANCHOR_KEY, loadSavedAnchors, saveAnchors, FINGER_NAMES, JOINT_KEYS, type Side, type Anchor } from '../client/handrig';
 import { defaultPoses, loadSavedPoses, savePoses, poseFor, blendPose, POSE_BUNKER_LABEL, HAND_ON_BUNKER, loadCoverCfg, saveCoverCfg, faceDist, faceShift, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
@@ -562,6 +563,11 @@ $('download').addEventListener('click', () => {
     const done: Record<Step, boolean> = { rest: own('rest'), tuck: own('tuck'), peek: own('peekR'), off: own('off.tuck') || own('off.peekR') };
     document.querySelectorAll<HTMLButtonElement>('#stepSeg button').forEach((b) => { const st = b.dataset.step as Step; b.dataset.done = done[st] ? '1' : '0'; });
   }, 500);
+  for (const [id, p] of Object.entries(presets as unknown as Record<string, { label: string; poses: GunPoses }>)) {
+    const b = document.createElement('button'); b.textContent = id + ' · ' + p.label; if (id === 'D') b.className = 'primary';
+    b.addEventListener('click', () => { try { localStorage.setItem('pxb.gunposes.v1', JSON.stringify(p.poses)); localStorage.removeItem('pxb.cover.v1'); } catch { /* ignore */ } location.reload(); });
+    $('presetBtns').appendChild(b);
+  }
   $('wipeViews').addEventListener('click', () => {
     if (!confirm('Reset every marker pose, bunker distance and view setting to the original defaults? Your hand grip is kept.')) return;
     for (const k of ['pxb.gunposes.v1', 'pxb.cover.v1', 'pxb.vmtune']) { try { localStorage.removeItem(k); } catch { /* ignore */ } }
