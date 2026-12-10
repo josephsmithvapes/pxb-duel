@@ -407,6 +407,32 @@ $('download').addEventListener('click', () => {
     const f = (e.target as HTMLInputElement).files?.[0]; if (!f || !rig) return;
     try { const d = JSON.parse(await f.text()); rig.setAnchors(d.anchors); readHandle('R'); readHandle('L'); show(); status('Grip loaded'); } catch { status('That file is not a grip'); }
   });
+  // ---- camera: free orbit anywhere, frame a hand, standard angles ----
+  orbit.listenToKeyEvents(window); orbit.keyPanSpeed = 14; orbit.screenSpacePanning = true; orbit.minDistance = 0.05; orbit.maxDistance = 20;
+  let camTarget: 'R' | 'L' | 'both' | 'gun' = 'both', camDir = new THREE.Vector3(1, 0.3, 1).normalize();
+  const camFree = () => { click2('#viewSeg [data-view="orbit"]'); document.querySelectorAll<HTMLButtonElement>('#easyView button').forEach((x) => x.classList.toggle('on', x.dataset.v === 'orbit')); };
+  const camGo = (dist?: number) => {
+    if (!rig) return; camFree(); rig.root.updateMatrixWorld(true);
+    const wp = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
+    const hand = (sd: Side) => wp(rig!.joint(sd, 'Middle1')!);
+    const t = camTarget === 'gun' ? wp(rig.gun) : camTarget === 'both' ? hand('R').add(hand('L')).multiplyScalar(0.5) : hand(camTarget);
+    const d = dist ?? (camTarget === 'gun' ? 1.1 : camTarget === 'both' ? 0.75 : 0.42);
+    const gq = rig.gun.getWorldQuaternion(new THREE.Quaternion());
+    orbit.target.copy(t); camera.position.copy(t).addScaledVector(camDir.clone().applyQuaternion(gq), d); orbit.update();
+  };
+  document.querySelectorAll<HTMLButtonElement>('[data-cam]').forEach((b) => b.addEventListener('click', () => { camTarget = b.dataset.cam as typeof camTarget; camGo(); }));
+  // gun axes: x along the barrel, y up, z across ('top' looks up from underneath: the hopper hides the hands from above)
+  const DIRS: Record<string, [number, number, number]> = { sideR: [0, 0.08, 1], sideL: [0, 0.08, -1], top: [0.001, -1, 0], front: [1, 0.05, 0], back: [-1, 0.05, 0] };
+  document.querySelectorAll<HTMLButtonElement>('[data-cv]').forEach((b) => b.addEventListener('click', () => { camDir = new THREE.Vector3(...DIRS[b.dataset.cv!]).normalize(); camGo(); }));
+  const zoom = (f: number) => { camFree(); camera.position.sub(orbit.target).multiplyScalar(f).add(orbit.target); orbit.update(); };
+  $('camIn').addEventListener('click', () => zoom(0.75)); $('camOut').addEventListener('click', () => zoom(1.33));
+  $('camFp').addEventListener('click', () => click2('#viewSeg [data-view="fp"]'));
+  addEventListener('keydown', (ev) => {
+    const t = ev.target as HTMLElement; if (ev.ctrlKey || ev.metaKey || ev.altKey || /INPUT|TEXTAREA|SELECT/.test(t.tagName)) return;
+    const k = ev.key.toLowerCase();
+    if (k === 'f') { camTarget = 'both'; camGo(); } else if (k === 'u') { camDir = new THREE.Vector3(...DIRS.top).normalize(); camGo(); } else if (k === 'v') { camDir = new THREE.Vector3(...DIRS.sideR).normalize(); camGo(); }
+    else if (k === '=' || k === '+') zoom(0.8); else if (k === '-') zoom(1.25);
+  });
   // ---- grip type, open hand, elbow / shoulder handles ----
   const GRIP_KEY = ANCHOR_KEY;
   const gripNow = (): '1h' | '2h' => (rig && !rig.anchors.L.on ? '1h' : '2h');
