@@ -149,6 +149,8 @@ export type PeekStance = 'stand' | 'crouch' | 'prone' | 'tiptoe';
 export const STANCES: PeekStance[] = ['stand', 'crouch', 'prone', 'tiptoe'];
 export const STANCE_LABEL: Record<PeekStance, string> = { stand: 'STANDING', crouch: 'CROUCHED', prone: 'PRONE', tiptoe: 'TIP-TOE' };
 /** the clip each stance poses (prone and tip-toe are their own copies of a base clip, so each gets its own saved pose) */
+/** head height (m) in each tucked pose, measured in play */
+const TUCK_HEAD: Record<string, number> = { idle: 1.66, stance_tiptoe_tucked: 1.57, idle_crouching: 1.16, stance_prone_tucked: 0.5 };
 export const STANCE_CLIPS: Record<PeekStance, { tucked: string; peek: string; head: string }> = {
   stand: { tucked: 'idle', peek: 'idle_aiming', head: 'stance_stand_head' },
   crouch: { tucked: 'idle_crouching', peek: 'idle_crouching_aiming', head: 'stance_crouch_head' },
@@ -1480,6 +1482,11 @@ export class PeekBot implements HitTarget {
       const n = peekClipName(this.cover, v, k);
       if (this.char.hasPeekPose(n)) o[k] = { ...o[k], clip: n };
     }
+    // tucked has to mean hidden: if this stance's tuck would show her head over the bunker she ducks down between
+    // snaps and rises into the stance to shoot (unless the editor gave this bunker its own tuck)
+    const own = this.char && this.cover && this.char.hasPeekPose(peekClipName(this.cover, v, 'tucked'));
+    if (this.cover && !own && (TUCK_HEAD[o.tucked.clip] ?? 0) > this.cover.h - 0.1 && v !== 'prone')
+      o.tucked = { clip: STANCE_CLIPS.crouch.tucked, speed: 1 };
     return o;
   }
   /** feet as wide as the stance wants, but never past the edge of the bunker face she's using */
@@ -1495,6 +1502,8 @@ export class PeekBot implements HitTarget {
       tl = Math.min(want, room(facingSign)); tr = Math.min(want, room(-facingSign)); td = P.drop;
       // a squat snap (pro footage, 10:57): out of a crouch she drops deep, feet wider, gun up
       if (this.squat && this.out && this.visStance === 'crouch') { td += 0.14; tl += 0.08; tr += 0.08; }
+      // tucked behind something lower than a crouch (the 1 m start brick): sink the hips until the head is under the top
+      if (!this.out && this.visStance !== 'prone') td = Math.max(td, Math.min(0.3, TUCK_HEAD.idle_crouching - (this.cover.h - 0.1)));
     }
     const k = Math.min(1, dt * 9);
     this.legs.L += (tl - this.legs.L) * k; this.legs.R += (tr - this.legs.R) * k; this.legs.drop += (td - this.legs.drop) * k;
