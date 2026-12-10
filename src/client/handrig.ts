@@ -4,6 +4,7 @@
 // has an anchor on the marker (position + rotation of the wrist, in marker space) and the
 // arms reach it with two-bone IK every frame. Animations then only move the marker or the
 // anchors, and the hands stay exactly on the grips.
+import defaultGrip from './grip-default.json';
 import * as THREE from 'three';
 
 export type Side = 'R' | 'L';
@@ -33,8 +34,11 @@ export type Anchors = Record<Side, Anchor>;
 
 export const ANCHOR_KEY = 'pxb.anchors.v1';
 
+/** The committed default grip (grip-default.json, exported from the anchors editor): used on any device that has no grip saved of its own. */
+const DEFAULT_GRIP = (defaultGrip as unknown as { anchors: Anchors }).anchors;
 export function loadSavedAnchors(): Anchors | null {
-  try { const s = localStorage.getItem(ANCHOR_KEY); return s ? JSON.parse(s) : null; } catch { return null; }
+  try { const s = localStorage.getItem(ANCHOR_KEY); if (s) return JSON.parse(s); } catch { /* storage unavailable */ }
+  return structuredClone(DEFAULT_GRIP);
 }
 export function saveAnchors(a: Anchors) { try { localStorage.setItem(ANCHOR_KEY, JSON.stringify(a)); } catch { /* storage unavailable */ } }
 
