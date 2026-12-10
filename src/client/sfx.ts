@@ -27,6 +27,18 @@ export class Sfx {
   /** a paintball hitting a bunker: a short wet slap on foam plus a soft low thud; v 0..1 is how close/loud */
   splat(v: number) { const f = 0.8 + Math.random() * 0.4; this.burst(1100 * f, 0.9, 0.045, 0.3 * v); this.burst(2600 * f, 1.5, 0.02, 0.1 * v); this.burst(160 * f, 0.7, 0.07, 0.35 * v, 'lowpass'); }
   breakNear(amount: number) { this.burst(2400, 2, 0.06, 0.25 * amount + 0.05); }
+  /** a ball skipping off a plastic hopper: a hollow, springy "tock" with a quick rattle after it. v 0..1 is how close */
+  hopper(v: number) {
+    const c = this.ctx; if (!c) return;
+    const g0 = 0.05 + 0.16 * Math.max(0, Math.min(1, v));
+    for (const [dt, f0, f1, gm] of [[0, 1500, 620, 1], [0.045, 1100, 520, 0.55]] as const) {
+      const o = c.createOscillator(), g = c.createGain(); o.type = 'triangle';
+      const t0 = c.currentTime + dt; o.frequency.setValueAtTime(f0, t0); o.frequency.exponentialRampToValueAtTime(f1, t0 + 0.09);
+      g.gain.setValueAtTime(g0 * gm, t0); g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.11);
+      o.connect(g).connect(c.destination); o.start(t0); o.stop(t0 + 0.12);
+    }
+    this.burst(4200, 4, 0.02, g0 * 1.2);
+  }
   hit() { this.burst(600, 3, 0.18, 0.5); this.burst(3000, 4, 0.12, 0.2); }
   /** countdown beep and the GO horn */
   private tone(freq: number, dur: number, gain: number) {

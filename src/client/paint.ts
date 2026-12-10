@@ -508,7 +508,7 @@ const _v1 = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vect
  * Straight onto the marker or hopper: an out. Glancing off the hopper's edge: usually it bounces (nothing), and a
  * small share break there, spraying the player's goggles (not an out).
  */
-export type GearPart = 'marker' | 'hopperBreak';
+export type GearPart = 'marker' | 'hopperBreak' | 'hopperBounce';
 const GEAR = {
   spine: [new THREE.Vector3(0, 0.17, -0.27), new THREE.Vector3(0, 0.17, 0.29), 0.03] as const,
   hopper: [new THREE.Vector3(0, 0.305, -0.21), new THREE.Vector3(0, 0.305, -0.09), 0.085] as const,
@@ -523,7 +523,7 @@ export function gearTest(a: THREE.Vector3, b: THREE.Vector3, r: number, frame: T
     // how square on: the ball's way against the hopper surface where it lands
     const p = a.clone().lerp(b, th), ax = h1.clone().sub(h0), k = Math.max(0, Math.min(1, p.clone().sub(h0).dot(ax) / ax.lengthSq()));
     const n = p.clone().sub(h0.clone().addScaledVector(ax, k)).normalize(), d = b.clone().sub(a).normalize();
-    if (Math.abs(d.dot(n)) < GEAR.graze) return Math.random() < GEAR.breakShare ? { t: th, part: 'hopperBreak' } : null;
+    if (Math.abs(d.dot(n)) < GEAR.graze) return { t: th, part: Math.random() < GEAR.breakShare ? 'hopperBreak' : 'hopperBounce' }; // a bounce is not a hit: callers play its sound and let the ball carry on
     return { t: th, part: 'marker' };
   }
   return tm === null ? null : { t: tm, part: 'marker' };

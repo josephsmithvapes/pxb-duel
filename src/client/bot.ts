@@ -1750,6 +1750,8 @@ export class PeekBot implements HitTarget {
   /** -1..1 upper-body lean toward world +x */
   lean = 0;
 
+  /** a ball skipped off her hopper (from where it was fired, where it touched) */
+  onGearBounce?: (from: THREE.Vector3, at: THREE.Vector3) => void;
   testSegment(a: THREE.Vector3, b: THREE.Vector3, r: number) {
     if (this.dead > 0 && !this.walkOff) return null; // already down (bonus balls still land while she walks off)
     if (this.char && this.caps.length) {
@@ -1757,7 +1759,8 @@ export class PeekBot implements HitTarget {
       for (const c of this.caps) { const t = segmentVsCapsule(a, b, r, c.p0, c.p1, c.r); if (t !== null && (best === null || t < best)) best = t; }
       // her marker and hopper
       this.char.gun.updateMatrixWorld(true);
-      const g = gearTest(a, b, r, this.char.gun.matrixWorld);
+      let g = gearTest(a, b, r, this.char.gun.matrixWorld);
+      if (g && g.part === 'hopperBounce') { this.onGearBounce?.(a, a.clone().lerp(b, g.t)); g = null; } // skipped off her hopper: a sound, no hit
       if (best !== null && !(g && g.t < best)) {
         // the capsules are only roughly her: confirm against her real surface (a ball through a gap misses)
         const len = a.distanceTo(b), S = this.char.surfaceHit(a, b, a.clone().lerp(b, best));

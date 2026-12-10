@@ -166,7 +166,15 @@ let botWrap: WrapId = 'splatter'; try { const w = localStorage.getItem(BOT_WRAP_
 if (!kit.wrap) kit = { ...kit, wrap: 'blossom' };
 bot.kit = { team: otherTeam(kit.team), design: 'chevron', number: (kit.number + 11) % 100, pants: 'bolt', combo: 0, wrap: botWrap };
 paint.targets.push(bot);
+bot.onGearBounce = hopperTock;
 queueMicrotask(() => { bot.avoidWalk = () => [{ x: player.x, z: player.z, r: 0.9 }]; bot.paintClock = () => replay.clock; replay.botStains = (t) => bot.stainsUpTo(t); });
+/** a ball skipping off a hopper (yours or hers): its own sound, louder the closer it is; nothing if a bunker was in the way */
+const tockRay = new THREE.Raycaster(); let lastTock = 0;
+function hopperTock(from: THREE.Vector3, at: THREE.Vector3) {
+  const d = at.clone().sub(from), len = d.length(); if (len > 1e-4) { tockRay.set(from, d.normalize()); tockRay.far = len; if (tockRay.intersectObjects(world.solids, false).length) return; }
+  const now = performance.now(); if (now - lastTock < 70) return; lastTock = now;
+  sfx.hopper(1 - Math.min(1, at.distanceTo(camera.position) / 12));
+}
 /** what the last ball that hit you landed on */
 let youPart: 'body' | GearPart = 'body';
 // you: the bot's paint can hit you (legs at your feet, torso and head follow your eye when you lean)
@@ -180,8 +188,9 @@ paint.targets.push({
     const hip = Math.min(0.9, Math.max(0.35, ey - 0.5));
     const caps: [THREE.Vector3, THREE.Vector3, number][] = [
       [new THREE.Vector3(player.x, 0.08, player.z), new THREE.Vector3(player.x, hip, player.z), 0.17],
-      [new THREE.Vector3(player.x, hip, player.z), new THREE.Vector3(ex, ey - 0.2, ez), 0.2],
-      [new THREE.Vector3(ex, ey - 0.06, ez), new THREE.Vector3(ex, ey + 0.1, ez), 0.13],
+      [new THREE.Vector3(player.x, hip, player.z), new THREE.Vector3(ex, ey - 0.22, ez), 0.18],
+      // head: the top of it is about 10 cm above your eyes (it used to reach 23 cm up, so paint skimming over the top of your bunker hit you)
+      [new THREE.Vector3(ex, ey - 0.1, ez), new THREE.Vector3(ex, ey - 0.01, ez), 0.1],
     ];
     let best: number | null = null;
     for (const [p0, p1, cr] of caps) { const t = segmentVsCapsule(a, b, r, p0, p1, cr); if (t !== null && (best === null || t < best)) best = t; }
@@ -190,7 +199,8 @@ paint.targets.push({
     const right = new THREE.Vector3(Math.cos(player.yaw), 0, -Math.sin(player.yaw)), up = new THREE.Vector3().crossVectors(right, fwd);
     const o = new THREE.Vector3(ex, ey, ez).addScaledVector(right, 0.1).addScaledVector(up, -0.52).addScaledVector(fwd, 0.4);
     const frame = new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(up, fwd), up, fwd).setPosition(o);
-    const g = gearTest(a, b, r, frame);
+    let g = gearTest(a, b, r, frame);
+    if (g && g.part === 'hopperBounce') { hopperTock(a, a.clone().lerp(b, g.t)); g = null; } // skipped off your hopper: a sound, not a hit
     youPart = g && (best === null || g.t < best) ? g.part : 'body';
     if (g && (best === null || g.t < best)) best = g.t;
     return best;
