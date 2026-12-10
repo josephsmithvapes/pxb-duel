@@ -9,7 +9,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { loadNewArms, swapArms } from '../client/armswap';
-import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, type Side, type Anchor } from '../client/handrig';
+import { HandRig, loadSavedAnchors, saveAnchors, FINGER_NAMES, JOINT_KEYS, type Side, type Anchor } from '../client/handrig';
 import { defaultPoses, loadSavedPoses, savePoses, poseFor, blendPose, POSE_BUNKER_LABEL, HAND_ON_BUNKER, loadCoverCfg, saveCoverCfg, faceDist, faceShift, type GunPoses, type PoseAction } from '../client/gunposes';
 import { bunkerGeometry } from '../client/bunkers';
 import type { Bunker, BunkerKind } from '../shared/field';
@@ -401,6 +401,38 @@ $('download').addEventListener('click', () => {
     const f = (e.target as HTMLInputElement).files?.[0]; if (!f || !rig) return;
     try { const d = JSON.parse(await f.text()); rig.setAnchors(d.anchors); readHandle('R'); readHandle('L'); show(); status('Grip loaded'); } catch { status('That file is not a grip'); }
   });
+  // ---- every finger joint: bend / spread / twist, either hand ----
+  let gs: Side = 'R', gj = 'Index1';
+  const panel = $('jPanel'), sliders: Record<string, HTMLInputElement[]> = {}, names: Record<string, HTMLElement> = {};
+  const RANGE = [[-120, 120], [-60, 60], [-90, 90]];
+  for (const t of ['', 'BEND', 'SPREAD', 'TWIST']) { const d = document.createElement('span'); d.className = 'jh'; d.textContent = t; panel.append(d); }
+  for (const k of JOINT_KEYS) {
+    const n = document.createElement('span'); n.className = 'jn'; n.textContent = k.slice(0, -1).toUpperCase().slice(0, 3) + ' ' + k.slice(-1); names[k] = n; panel.append(n);
+    n.addEventListener('click', () => { gj = k; mark(); });
+    sliders[k] = RANGE.map(([lo, hi], ax) => {
+      const r = document.createElement('input'); r.type = 'range'; r.min = String(lo); r.max = String(hi); r.step = '1'; r.value = '0'; r.title = k;
+      r.addEventListener('input', () => {
+        if (!rig) return; gj = k; const a = rig.anchors[gs]; a.joints = a.joints ?? {};
+        const v = [...(a.joints[k] ?? [0, 0, 0])] as [number, number, number]; v[ax] = +r.value;
+        if (!v[0] && !v[1] && !v[2]) delete a.joints[k]; else a.joints[k] = v;
+        rig.solve(); mark();
+      });
+      r.addEventListener('dblclick', () => { r.value = '0'; r.dispatchEvent(new Event('input')); });
+      panel.append(r); return r;
+    });
+  }
+  function mark() {
+    if (!rig) return; const j = rig.anchors[gs].joints ?? {};
+    for (const k of JOINT_KEYS) { const v = j[k] ?? [0, 0, 0]; sliders[k].forEach((r, i) => { if (document.activeElement !== r) r.value = String(v[i]); }); names[k].classList.toggle('set', !!j[k]); names[k].classList.toggle('on', k === gj); }
+    const bone = rig.joint(gs, gj); if (bone) { bone.add(jointDot); jointDot.position.set(0, 0, 0); }
+  }
+  document.querySelectorAll<HTMLButtonElement>('#jSide button').forEach((b) => b.addEventListener('click', () => {
+    gs = b.dataset.s as Side; document.querySelectorAll('#jSide button').forEach((x) => x.classList.toggle('on', x === b)); mark();
+  }));
+  $('jZero').addEventListener('click', () => { if (!rig) return; rig.anchors[gs].joints = {}; rig.solve(); mark(); });
+  $('jMirror').addEventListener('click', () => { if (!rig) return; const o: Side = gs === 'R' ? 'L' : 'R'; rig.anchors[o].joints = structuredClone(rig.anchors[gs].joints ?? {}); rig.solve(); status('Joints copied to the ' + (o === 'R' ? 'right' : 'left') + ' hand'); });
+  $('jWrist').addEventListener('click', () => { click2('#viewSeg [data-view="orbit"]'); click2('#sideSeg [data-side="' + gs + '"]'); click2('#whatSeg [data-w="' + gs + '"]'); status('Drag the ' + (gs === 'R' ? 'red' : 'teal') + ' wrist marker; ROTATE to turn it'); });
+  setInterval(() => { if (document.activeElement && panel.contains(document.activeElement)) return; mark(); }, 500);
   (window as unknown as { __grip: unknown }).__grip = { carry, fore };
 }
 

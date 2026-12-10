@@ -35,6 +35,9 @@
   #jointGrid button.on { background: var(--bone); color: var(--ink); }
   #jointGrid button.set { border-color: var(--ally); color: var(--ally); }
   #jointGrid button.on.set { color: var(--ink); }
+  #jPanel { display: grid; grid-template-columns: 46px 1fr 1fr 1fr; gap: 1px 4px; margin: 8px 0; font: 700 10px 'Barlow Condensed', system-ui; letter-spacing: .08em; align-items: center; }
+  #jPanel .jh { color: var(--dim); text-align: center; padding-top: 4px; } #jPanel .jn { color: var(--bone); padding: 0 2px; cursor: pointer; } #jPanel .jn.set { color: var(--ally); } #jPanel .jn.on { background: var(--bone); color: var(--ink); }
+  #jPanel input[type=range] { width: 100%; height: 16px; margin: 0; accent-color: var(--red); }
   #status { font-family: 'Barlow', system-ui; font-size: 11px; color: var(--ally); min-height: 14px; margin-top: 6px; }
   a { color: var(--ally); }
   .seg.big button { padding: 12px 4px; font-size: 15px; line-height: 1.2; } .seg.big button small { display: block; font: 500 10px 'Barlow', system-ui; letter-spacing: .04em; opacity: .75; margin-top: 2px; }
@@ -62,6 +65,11 @@
       <div class="hint">Old hands, marker only. RESET clears both hands; the presets set the fingers (pinky and ring in the far slots, middle and index in the guard; off hand wraps the foregrip, thumb to the feedneck). Fine-tune in ADVANCED, then SAVE GRIP once.</div>
       <div class="btns"><button id="gResetHands" class="primary">RESET HANDS</button><button id="gCarry">CARRY GRIP</button><button id="gFore">FOREGRIP</button></div>
       <div class="btns"><button id="gWalk">▶ TRIGGER WALK</button><button id="gSave">SAVE GRIP</button><button id="gLoad">LOAD…</button></div>
+      <h2>EVERY FINGER JOINT</h2>
+      <div class="hint">All 15 knuckles, both hands. Per joint: BEND curls it, SPREAD fans it sideways, TWIST rolls it. Double-click a slider to zero it. The yellow dot marks the joint you touched. WRIST moves and turns the whole hand on the marker.</div>
+      <div class="seg" id="jSide"><button class="R on" data-s="R">RIGHT (CARRY)</button><button class="L" data-s="L">LEFT (FOREGRIP)</button></div>
+      <div class="btns"><button id="jWrist">MOVE / TURN WRIST</button><button id="jMirror">COPY → OTHER HAND</button><button id="jZero">ZERO ALL</button></div>
+      <div id="jPanel"></div>
       <input type="file" id="gFile" accept="application/json" style="display:none" />
       <h2>1 · WHICH POSE?</h2>
       <div class="seg big" id="stepSeg"><button data-step="tuck" class="on">① TUCKED<small>behind the bunker</small></button><button data-step="peek">② PEEKING<small>out to shoot</small></button></div>
