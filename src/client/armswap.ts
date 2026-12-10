@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { Side } from './handrig';
+import { handScale } from './standard';
 
 export const NEW_ARMS_URL = 'models/new_arms.glb';
 
@@ -30,7 +31,7 @@ const wp = (o: THREE.Object3D) => o.getWorldPosition(new THREE.Vector3());
 
 /** Replace the arms under `root` (hold pose already applied) with `arms`. Returns elbow hints (root space) and where each hand held the marker (marker space). */
 /** Where the new arms' shoulders sit: pulled down and back from the old hold so the open sleeve ends stay off screen. */
-export const ARMS_TUNE = { down: 0.28, back: 0.38, grow: 1.3, lift: 0.014, ...Object.fromEntries(new URLSearchParams(location.search).get('arms')?.split(',').map((v, i) => [['down', 'back', 'grow', 'lift'][i], parseFloat(v)]).filter(([k, v]) => k && Number.isFinite(v)) ?? []) } as { down: number; back: number; grow: number; lift: number };
+export const ARMS_TUNE = { down: 0.28, back: 0.38, grow: 1, lift: 0.014, ...Object.fromEntries(new URLSearchParams(location.search).get('arms')?.split(',').map((v, i) => [['down', 'back', 'grow', 'lift'][i], parseFloat(v)]).filter(([k, v]) => k && Number.isFinite(v)) ?? []) } as { down: number; back: number; grow: number; lift: number };
 /** How the new arms' bone axes differ from the old ones (bind pose), so a grip authored on one looks the same on the other. */
 export interface Retarget { hand: Record<Side, THREE.Quaternion>; finger: Map<string, THREE.Quaternion> }
 export interface SwapInfo { retarget?: Retarget; hints: Record<Side, THREE.Vector3>; holds: Record<Side, { pos: [number, number, number]; quat: [number, number, number, number] }> }
@@ -114,12 +115,16 @@ export function swapArms(root: THREE.Object3D, arms: THREE.Object3D): SwapInfo {
   holder.updateMatrixWorld(true);
   const nw = {} as Record<Side, { S: THREE.Vector3; E: THREE.Vector3; W: THREE.Vector3 }>;
   for (const s of ['R', 'L'] as Side[]) nw[s] = { S: wp(bone(arms, N[s] + 'Arm')), E: wp(bone(arms, N[s] + 'ForeArm')), W: wp(bone(arms, N[s] + 'Hand')) };
-  const k = (oldReach * ARMS_TUNE.grow) / ((reach(nw.R) + reach(nw.L)) / 2);
+  // standard size: the new hands are scaled to the first model's hand (palm length), arms and all, not to its reach
+  const palmNew = (['R', 'L'] as Side[]).reduce((t, sd) => t + wp(bone(arms, N[sd] + 'Hand')).distanceTo(wp(bone(arms, N[sd] + 'HandMiddle1'))), 0) / 2;
+  const k = handScale(palmNew) * ARMS_TUNE.grow;
+  const reachRatio = (k * (reach(nw.R) + reach(nw.L)) / 2) / oldReach; // the arm is shorter or longer than the old one: bring the shoulders in or out so it still reaches the marker
   const flat = (v: THREE.Vector3) => new THREE.Vector3(v.x, 0, v.z).normalize();
   const oldDir = flat(root.worldToLocal(old.R.S.clone()).sub(root.worldToLocal(old.L.S.clone())));
   const newDir = flat(nw.R.S.clone().sub(nw.L.S));
   const q = new THREE.Quaternion().setFromUnitVectors(newDir, oldDir);
-  const oldMid = root.worldToLocal(old.R.S.clone().add(old.L.S).multiplyScalar(0.5)).add(new THREE.Vector3(0, -ARMS_TUNE.down, ARMS_TUNE.back));
+  const oldS = root.worldToLocal(old.R.S.clone().add(old.L.S).multiplyScalar(0.5)), oldW = root.worldToLocal(old.R.W.clone().add(old.L.W).multiplyScalar(0.5));
+  const oldMid = oldW.clone().add(oldS.sub(oldW).add(new THREE.Vector3(0, -ARMS_TUNE.down, ARMS_TUNE.back)).multiplyScalar(Math.min(1, reachRatio)));
   const newMid = nw.R.S.clone().add(nw.L.S).multiplyScalar(0.5);
   holder.quaternion.copy(q); holder.scale.setScalar(k);
   holder.position.copy(oldMid).sub(newMid.multiplyScalar(k).applyQuaternion(q));
