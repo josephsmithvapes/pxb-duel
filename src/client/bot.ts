@@ -89,8 +89,8 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
   slide: { label: 'SLIDE INTO A CLOSE BUNKER', clip: 'm_slide_light', speed: 1 },
   dive: { label: 'DIVE INTO A FAR BUNKER', clip: 'm_breakout_to_snake', speed: 1 },
   breakout: { label: 'BREAKOUT (AT GO)', clip: 'm_back_breakout', speed: 1, then: 'aim' },
-  breakRunL: { label: 'BREAKOUT RUN LEFT (SHOOTING)', clip: 'run_left', speed: 1 },
-  breakRunR: { label: 'BREAKOUT RUN RIGHT (SHOOTING)', clip: 'run_right', speed: 1 },
+  breakRunL: { label: 'BREAKOUT RUN LEFT (CROUCHED, SHOOTING)', clip: 'walk_crouching_left', speed: 1 },
+  breakRunR: { label: 'BREAKOUT RUN RIGHT (CROUCHED, SHOOTING)', clip: 'walk_crouching_right', speed: 1 },
   out: { label: 'HIT: HAND UP, WALK OFF', clip: 'walk_forward', speed: 1 },
   death: { label: 'DEATH (PRACTICE, NO ROUNDS)', clip: 'death_from_the_front', speed: 1 },
 };
@@ -171,7 +171,7 @@ export interface LegCfg {
   /** ground speeds (m/s): sprint between bunkers, the flank run, the crouched breakout run, the sideways peek step cap, and the walk-off after a hit (0 = at the clip's own pace) */
   sprint: number; flank: number; breakout: number; peek: number; walkoff: number;
 }
-export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6, sprint: 6.5, flank: 5.5, breakout: 6.0, peek: 4.2, walkoff: 0 };
+export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6, sprint: 6.5, flank: 5.0, breakout: 4.5, peek: 4.2, walkoff: 0 };
 export function loadLeg(): LegCfg { try { return { ...LEG_DEFAULT, ...JSON.parse(localStorage.getItem(BOT_LEG_KEY) || '{}') }; } catch { return { ...LEG_DEFAULT }; } }
 export function saveLeg(c: LegCfg) { try { localStorage.setItem(BOT_LEG_KEY, JSON.stringify(c)); } catch { /* ignore */ } }
 export interface SlidePlan { sd: number; V: number; ra: number; ts: number; T: number; v0: number; Ts: number; dur: number }
@@ -1320,6 +1320,7 @@ export class PeekBot implements HitTarget {
     this.newRole(); this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
     const toward = Math.sign(oppZ - this.home.z) || 1;
     this.takeCover(this.home, -toward);
+    this.stance = 'crouch'; // at the start box she's down behind the brick, marker low, head up (pro 1v1 starts)
     this.startPos = new THREE.Vector3(this.home.x, 0, this.home.z + toward * (this.home.hz + 0.55));
     if (this.char) this.char.play(this.moves.tucked.clip, 0, this.moves.tucked.speed);
   }
@@ -1445,7 +1446,9 @@ export class PeekBot implements HitTarget {
   private runPlan(r: { from: THREE.Vector3; to: THREE.Vector3 }, faceX: number, faceZ: number) {
     const p = this.group.position, wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
     const ao = Math.atan2(faceX - p.x, faceZ - p.z), ar = Math.atan2(r.to.x - r.from.x, r.to.z - r.from.z), d = wrap(ar - ao), ad = Math.abs(d);
-    const fast = true; // off the line and between bunkers it's a run (the walk clips are for shuffling behind cover)
+    // a shooting run (breakout, flank, moving with covering fire) is a low crab-run, both hands on, gun on the opponent;
+    // the long-stride run clips are for plain sprints (moves.run), not here
+    const fast = false;
     if (ad < 0.87) return { mv: { clip: fast ? 'm_run_fast_2_inplace' : 'walk_crouching_forward', speed: 1, key: 'breakRunF' }, yaw: ar };
     if (ad > 2.27) return { mv: { clip: fast ? 'run_backward' : 'walk_backward', speed: 1, key: 'breakRunB' }, yaw: wrap(ar + Math.PI) };
     const side = d > 0 ? 'breakRunL' : 'breakRunR';
