@@ -195,7 +195,7 @@ export interface LegCfg {
   /** ground speeds (m/s): sprint between bunkers, the flank run, the crouched breakout run, the sideways peek step cap, and the walk-off after a hit (0 = at the clip's own pace) */
   sprint: number; flank: number; breakout: number; peek: number; walkoff: number;
 }
-export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6, sprint: 6.5, flank: 5.0, breakout: 4.5, peek: 4.2, walkoff: 0 };
+export const LEG_DEFAULT: LegCfg = { slideTravel: 2.0, slideEntry: 6.5, diveTravel: 3.5, diveEntry: 6.5, diveAt: 6, sprint: 6.5, flank: 4.3, breakout: 3.8, peek: 4.2, walkoff: 0 };
 export function loadLeg(): LegCfg { try { return { ...LEG_DEFAULT, ...JSON.parse(localStorage.getItem(BOT_LEG_KEY) || '{}') }; } catch { return { ...LEG_DEFAULT }; } }
 export function saveLeg(c: LegCfg) { try { localStorage.setItem(BOT_LEG_KEY, JSON.stringify(c)); } catch { /* ignore */ } }
 export interface SlidePlan { sd: number; V: number; ra: number; ts: number; T: number; v0: number; Ts: number; dur: number }
@@ -1642,6 +1642,8 @@ export class PeekBot implements HitTarget {
   /** fires only if she's facing the target and her barrel is on it (no shots over her shoulder) */
   private shoot(v: BotView, at?: THREE.Vector3 | null): boolean {
     if (!this.char) return false;
+    // off the box, the first half-second is the swing round: the gun isn't on anyone yet
+    if (this.roundMode && this.roundT < 0.45 + this.eff().reaction * 2) return false;
     const D = this.eff();
     const aim = at ? at.clone() : v.eye.clone().add(new THREE.Vector3(0, -0.15, 0));
     this.char.aimAt = aim;
@@ -1652,15 +1654,24 @@ export class PeekBot implements HitTarget {
     const muzzle = this.char.muzzle();
     const dir = solveLaunch(muzzle, aim);
     // spread: a random tilt within the cone
-    const sp = THREE.MathUtils.degToRad(D.spread) * Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2;
+    // shooting on the run is far looser than from a planted stance (crab-running, the gun bounces with every step)
+    // and a target running across her lane is hard to track: the faster she moves, the wider the group
+    const runMul = (this.run ? 3.2 : 1) * (1 + Math.min(2, this.oppSpeed / 2));
+    const sp = THREE.MathUtils.degToRad(D.spread * runMul) * Math.sqrt(Math.random()), a = Math.random() * Math.PI * 2;
     const ortho = new THREE.Vector3(0, 1, 0).cross(dir).normalize(), up = dir.clone().cross(ortho).normalize();
     dir.addScaledVector(ortho, Math.cos(a) * Math.tan(sp)).addScaledVector(up, Math.sin(a) * Math.tan(sp)).normalize();
     v.paint.fire(muzzle, dir, this.ballColor, this.team, muzzle);
     return true;
   }
 
+  /** how fast the opponent is moving across the ground (m/s, smoothed) */
+  private oppSpeed = 0; private oppPrev: { x: number; z: number } | null = null;
   update(dt: number, faceX: number, faceZ: number, view?: BotView) {
     const D = this.eff();
+    if (view && dt > 0) {
+      if (this.oppPrev) { const sp = Math.hypot(view.x - this.oppPrev.x, view.z - this.oppPrev.z) / dt; this.oppSpeed += (Math.min(sp, 9) - this.oppSpeed) * Math.min(1, dt * 6); }
+      this.oppPrev = { x: view.x, z: view.z };
+    }
     if (!this.frozen && !this.startPos && this.dead <= 0) this.roundT += dt;
     this.flash = Math.max(0, this.flash - dt * 3);
     this.sinceShot += dt;

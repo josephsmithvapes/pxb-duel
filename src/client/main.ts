@@ -890,7 +890,9 @@ if (duel) {
   const camPos = new THREE.Vector3(18, 10, 0), camLook = new THREE.Vector3();
   let orbitA = 0, lastShot = -1, cut = true;
   // ---- observer tools: free camera, photo, record, slow-mo, hide the UI ----
-  type CamMode = 'free' | 'cuts' | 'red' | 'blue' | 'side' | 'above' | 'director';
+  type CamMode = 'free' | 'cuts' | 'red' | 'blue' | 'side' | 'above' | 'director' | 'chase';
+  // a soft key light that rides with the camera (broadcast style) so the players read in the arena lighting
+  const camFill = new THREE.PointLight(0xfff4e8, 18, 9, 2); world.scene.add(camFill);
   let dirT = 0, dirShot = -1, dirSide = 1, dirWho = 0; const DIR_SHOTS = 6;
   let camMode: CamMode = duelParams.has('observe') ? 'free' : 'cuts', speedMul = 1, scaleIdx = 0, frozen = false, hideUi = false, photoReq = false, fov = camera.fov;
   const SCALES = [1, 0.5, 0.25, 0.1];
@@ -903,14 +905,14 @@ if (duel) {
   const toast = document.createElement('div'); toast.style.cssText = 'position:fixed;left:50%;bottom:18%;transform:translateX(-50%);z-index:8;font:700 16px var(--font,system-ui);letter-spacing:.1em;color:#fff;background:#000b;padding:6px 14px;opacity:0;transition:opacity .3s;pointer-events:none';
   document.body.append(help, rec, toast);
   const say2 = (t: string) => { toast.textContent = t; toast.style.opacity = '1'; setTimeout(() => (toast.style.opacity = '0'), 1500); };
-  const showHelp = () => { help.textContent = 'OBSERVER · click view to look around\nWASD fly · E / Q up / down · SHIFT fast · WHEEL speed\nC camera: ' + camMode.toUpperCase() + ' (free / auto cuts / follow red / follow blue / side close-up / above / director)\nP photo · V record · T slow-mo ' + SCALES[scaleIdx] + '× · F freeze' + (frozen ? ' (ON)' : '') + '\nZ / X zoom (fov ' + Math.round(fov) + ') · H hide UI · ESC leave'; };
+  const showHelp = () => { help.textContent = 'OBSERVER · click view to look around\nWASD fly · E / Q up / down · SHIFT fast · WHEEL speed\nC camera: ' + camMode.toUpperCase() + ' (free / auto cuts / follow red / follow blue / side close-up / above / director / chase)\nP photo · V record · T slow-mo ' + SCALES[scaleIdx] + '× · F freeze' + (frozen ? ' (ON)' : '') + '\nZ / X zoom (fov ' + Math.round(fov) + ') · H hide UI · ESC leave'; };
   showHelp();
   let mr: MediaRecorder | null = null; const chunks: Blob[] = [];
   const save = (blob: Blob, name: string) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
   const stamp2 = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   addEventListener('keydown', (e) => {
     if (e.repeat) return; const k = e.key.toLowerCase(); ok.add(k === ' ' ? 'space' : k);
-    if (k === 'c') { const m: CamMode[] = ['free', 'cuts', 'red', 'blue', 'side', 'above', 'director']; camMode = m[(m.indexOf(camMode) + 1) % m.length]; cut = true; if (camMode === 'free') { fp.pos.copy(camera.position); const d = new THREE.Vector3(); camera.getWorldDirection(d); fp.yaw = Math.atan2(d.x, d.z); fp.pitch = Math.asin(d.y); } say2('CAMERA: ' + camMode.toUpperCase()); }
+    if (k === 'c') { const m: CamMode[] = ['free', 'cuts', 'red', 'blue', 'side', 'above', 'director', 'chase']; camMode = m[(m.indexOf(camMode) + 1) % m.length]; cut = true; if (camMode === 'free') { fp.pos.copy(camera.position); const d = new THREE.Vector3(); camera.getWorldDirection(d); fp.yaw = Math.atan2(d.x, d.z); fp.pitch = Math.asin(d.y); } say2('CAMERA: ' + camMode.toUpperCase()); }
     else if (k === 't') { scaleIdx = (scaleIdx + 1) % SCALES.length; say2('SPEED ' + SCALES[scaleIdx] + '×'); }
     else if (k === 'f') { frozen = !frozen; say2(frozen ? 'FROZEN' : 'RUNNING'); }
     else if (k === 'h') { hideUi = !hideUi; for (const n of [help, document.getElementById('duelBar')!, msg]) n.style.visibility = hideUi ? 'hidden' : 'visible'; }
@@ -986,6 +988,14 @@ if (duel) {
       else if (dirShot === 3) { wantPos = them.clone().addScaledVector(to, 2.2).addScaledVector(side, 1.4).setY(1.4); wantLook = me.clone().setY(1.0); } // from the other bunker, at her
       else if (dirShot === 4) { wantPos = mid.clone().setY(16).addScaledVector(side, 4); wantLook = mid.clone().setY(0); } // straight down on the field
       else { wantPos = me.clone().addScaledVector(side, 1.6).addScaledVector(to, 1.8).setY(1.2); wantLook = me.clone().setY(1.1); } // in her face, from in front
+    } else if (camMode === 'chase') {
+      // close behind her gun shoulder, a little out to the side: you see her legs, her gun and what she's running at.
+      // Follows red one round, blue the next.
+      const me = roundN % 2 ? pb : pa, them = roundN % 2 ? pa : pb;
+      const to = them.clone().sub(me).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x);
+      // during the count she's down behind the start brick: look over it from a bit higher
+      wantPos = me.clone().addScaledVector(to, -2.1).addScaledVector(side, 1.35).setY(phase === 'count' ? 2.1 : 1.35);
+      wantLook = me.clone().addScaledVector(to, 2.5).setY(0.85);
     } else if (camMode === 'side') {
       // broadcast close-up: beside red, at chest height, so you can read her body
       const to = pb.clone().sub(pa).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x);
@@ -1013,11 +1023,12 @@ if (duel) {
         wantLook = me.clone().addScaledVector(to, 9).setY(1.0);
       }
     }
-    const k = cut ? 1 : Math.min(1, dt0 * (phase === 'over' ? 2.2 : 3));
+    const k = cut ? 1 : Math.min(1, dt0 * (camMode === 'chase' ? 7 : phase === 'over' ? 2.2 : 3));
     cut = false;
     if (camMode !== 'free') { camPos.lerp(wantPos, k); camLook.lerp(wantLook, k); }
     if (camera.fov !== fov) { camera.fov = fov; camera.updateProjectionMatrix(); }
     camera.position.copy(camPos); camera.up.set(0, 1, 0); camera.lookAt(camLook); camera.updateMatrixWorld();
+    camFill.position.copy(camPos).add(new THREE.Vector3(0, 0.8, 0));
     if (!simOnly) { renderer.clear(); renderer.render(world.scene, camera); }
     if (photoReq) { photoReq = false; canvas.toBlob((b) => { if (b) save(b, 'pxb-photo-' + stamp2() + '.png'); }, 'image/png'); say2('PHOTO SAVED'); }
   };
