@@ -149,7 +149,8 @@ function syncUI() {
 }
 const status = (t: string) => { $('status').textContent = t; setTimeout(() => { if ($('status').textContent === t) $('status').textContent = ''; }, 2500); };
 
-loadNewArms().then((newArms) => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', (gltf) => {
+// the previous arms are the default (the new ones had problems); ?newarms tries them
+(new URLSearchParams(location.search).has('newarms') ? loadNewArms() : Promise.resolve(null)).then((newArms) => new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).load('models/viewmodel.glb', (gltf) => {
   const root = gltf.scene;
   root.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.frustumCulled = false; });
   scene.add(root);
@@ -346,6 +347,62 @@ $('copy').addEventListener('click', () => { navigator.clipboard?.writeText(json(
 $('download').addEventListener('click', () => {
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([json()], { type: 'application/json' })); a.download = 'anchors.json'; a.click();
 });
+
+// ---- HAND GRIP: reset, presets, trigger walk, save/load (marker-space, reused for every gun and character) ----
+{
+  const J = (a: Anchor, k: string, v: [number, number, number]) => { a.joints = a.joints ?? {}; a.joints[k] = v; };
+  const clean = (a: Anchor) => { a.joints = {}; };
+  const show = () => { freeHandSync(); rig?.solve(); syncUI(); };
+  /** the carry hand: heel of the palm on the back strap; ring and pinky wrapped into the far slots; middle and index in the guard */
+  const CARRY = { curl: 38, index: 14, thumb: 18 };
+  const carry = () => {
+    if (!rig) return; const a = rig.anchors.R; clean(a); Object.assign(a, CARRY, { on: true });
+    for (const f of ['Ring', 'Pinky']) { J(a, f + '1', [8, 0, 0]); J(a, f + '2', [10, 0, 0]); J(a, f + '3', [10, 0, 0]); }
+    for (const n of [1, 2, 3]) J(a, 'Middle' + n, [-14 + n * 2, 0, 0]); // looser: sits in the guard, off the trigger
+    J(a, 'Index1', [4, 0, 0]);
+    show();
+  };
+  /** the off hand: four fingers round the front of the foregrip, thumb round the back by the feedneck */
+  const fore = () => {
+    if (!rig) return; const a = rig.anchors.L; clean(a); Object.assign(a, { curl: 48, index: 46, thumb: 30, on: true });
+    J(a, 'Thumb1', [10, 8, 0]); J(a, 'Thumb2', [12, 0, 0]); J(a, 'Thumb3', [10, 0, 0]);
+    show();
+  };
+  $('gResetHands').addEventListener('click', () => {
+    if (!rig) return; rig.setAnchors(null); readHandle('R'); readHandle('L');
+    click2('#bunkerSeg [data-b="any"]'); click2('#actionSeg [data-a="rest"]'); click2('#viewSeg [data-view="orbit"]');
+    const gp = rig.gun.getWorldPosition(new THREE.Vector3()); orbit.target.copy(gp); camera.position.copy(gp).add(new THREE.Vector3(0.45, 0.14, 0.34)); orbit.update();
+    show(); status('Hands reset to the bare hold');
+  });
+  function click2(sel: string) { (document.querySelector(sel) as HTMLElement | null)?.click(); }
+  $('gCarry').addEventListener('click', carry);
+  $('gFore').addEventListener('click', fore);
+  // walk the trigger: index on / middle off, then middle on / index off. Tiny travel, like a micro switch.
+  let walking = 0;
+  $('gWalk').addEventListener('click', () => {
+    if (!rig) return;
+    if (walking) { clearInterval(walking); walking = 0; $('gWalk').textContent = '▶ TRIGGER WALK'; carry(); return; }
+    $('gWalk').textContent = '■ STOP'; let on = 0;
+    walking = window.setInterval(() => {
+      if (!rig) return; const a = rig.anchors.R; on ^= 1;
+      a.index = CARRY.index + (on ? 5 : -2);
+      for (const n of [1, 2, 3]) J(a, 'Middle' + n, [-14 + n * 2 + (on ? 0 : 5), 0, 0]);
+      show();
+    }, 110);
+  });
+  const gripJson = () => JSON.stringify({ version: 1, anchors: rig?.anchors ?? {} }, (_k, v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 : v), 1);
+  $('gSave').addEventListener('click', () => {
+    if (!rig) return; saveAnchors(rig.anchors);
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([gripJson()], { type: 'application/json' })); a.download = 'grip.json'; a.click();
+    status('Grip saved for the game and downloaded as grip.json');
+  });
+  $('gLoad').addEventListener('click', () => $('gFile').click());
+  $('gFile').addEventListener('change', async (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0]; if (!f || !rig) return;
+    try { const d = JSON.parse(await f.text()); rig.setAnchors(d.anchors); readHandle('R'); readHandle('L'); show(); status('Grip loaded'); } catch { status('That file is not a grip'); }
+  });
+  (window as unknown as { __grip: unknown }).__grip = { carry, fore };
+}
 
 // ---- EASY MODE: two poses (tucked, peeking), one save, one preview ----
 {

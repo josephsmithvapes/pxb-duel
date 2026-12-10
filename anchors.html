@@ -58,6 +58,11 @@
     <h1>FIRST PERSON POSES</h1>
     <div class="hint">Set how your marker and arms look when tucked and when peeking. Saved on this device; the game uses it.</div>
     <div id="easy">
+      <h2>HAND GRIP</h2>
+      <div class="hint">Old hands, marker only. RESET clears both hands; the presets set the fingers (pinky and ring in the far slots, middle and index in the guard; off hand wraps the foregrip, thumb to the feedneck). Fine-tune in ADVANCED, then SAVE GRIP once.</div>
+      <div class="btns"><button id="gResetHands" class="primary">RESET HANDS</button><button id="gCarry">CARRY GRIP</button><button id="gFore">FOREGRIP</button></div>
+      <div class="btns"><button id="gWalk">▶ TRIGGER WALK</button><button id="gSave">SAVE GRIP</button><button id="gLoad">LOAD…</button></div>
+      <input type="file" id="gFile" accept="application/json" style="display:none" />
       <h2>1 · WHICH POSE?</h2>
       <div class="seg big" id="stepSeg"><button data-step="tuck" class="on">① TUCKED<small>behind the bunker</small></button><button data-step="peek">② PEEKING<small>out to shoot</small></button></div>
       <div class="hint" id="easyHint"></div>
