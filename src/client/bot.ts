@@ -109,13 +109,20 @@ export const CUTS: Record<string, [string, number, number]> = {
 /** clips a shooting run can use (edge: preference in radians of facing; mirror: also try her other side) */
 const RUN_CANDS: { clip: string; edge: number; mirror: boolean }[] = [
   // the run-and-gun cuts (rg_*) are registered but left out: their legs skate ~2.5 m/s in the mocap itself
-  { clip: 'walk_crouching_left', edge: 0, mirror: false }, { clip: 'walk_crouching_right', edge: 0, mirror: false },
-  { clip: 'walk_crouching_forward', edge: 0, mirror: false }, { clip: 'walk_backward', edge: -0.2, mirror: false },
+  { clip: 'crab_L', edge: 0, mirror: false }, { clip: 'crab_R', edge: 0, mirror: false },
+  { clip: 'crab_F', edge: 0, mirror: false }, { clip: 'walk_backward', edge: -0.2, mirror: false },
 ];
+/** spine, neck, head, shoulders, arms, hands and fingers */
+const UPPER_BONES = /(Spine|Neck|Head|Shoulder|Arm|Hand)/;
+/** shooting runs: crouch-walk legs (clean footwork) under the run-and-gun upper body from the mocap */
+export const COMBOS: Record<string, [string, string]> = {
+  crab_L: ['walk_crouching_left', 'rg_fl'], crab_R: ['walk_crouching_right', 'rg_br'], crab_F: ['walk_crouching_forward', 'rg_fl'],
+};
 export const STRIDE: Record<string, number> = {
   walk_left: 3.36, walk_right: 3.37, walk_forward: 3.35, walk_backward: 3.38,
   walk_crouching_left: 3.61, walk_crouching_right: 3.92, walk_crouching_forward: 3.27,
   m_run_fast_2_inplace: 8.29, m_Running: 5.53, m_Walking: 1.51,
+  crab_L: 3.61, crab_R: 3.92, crab_F: 3.27,
   rg_fl: 3.64, rg_br: 2.6, rg_fl2: 3.64, rg_br2: 2.5, sr_r: 2.67,
   run_forward: 9.36, run_left: 8.96, run_right: 9.2, run_backward: 8.7, sprint_forward: 11.8,
 };
@@ -130,6 +137,7 @@ export const STRIDE_DIR: Record<string, [number, number]> = {
   walk_left: [1, 0], walk_right: [-1, 0], walk_forward: [0, 1], walk_backward: [0, -1],
   walk_crouching_left: [1, 0], walk_crouching_right: [-1, 0], walk_crouching_forward: [0, 1],
   m_run_fast_2_inplace: [0, 1], m_Running: [0, 1], m_Walking: [0, 1],
+  crab_L: [1, 0], crab_R: [-1, 0], crab_F: [0, 1],
   rg_fl: [0.65, 0.76], rg_br: [-0.96, -0.27], rg_fl2: [0.61, 0.79], rg_br2: [-0.97, -0.23], sr_r: [-0.92, -0.38],
   run_forward: [0, 1], run_left: [1, 0], run_right: [-1, 0], run_backward: [0, -1], sprint_forward: [0, 1],
 };
@@ -333,6 +341,7 @@ export class BotBody {
     for (const c of gltf.animations) { this.clips.set(c.name, c); this.actions.set(c.name, this.mixer.clipAction(c)); }
     for (const [n, f] of STANCE_ALIASES) this.aliasClip(n, f);
     for (const [n, [f, a, b]] of Object.entries(CUTS)) this.cutClip(n, f, a, b);
+    for (const [n, [legs, upper]] of Object.entries(COMBOS)) this.comboClip(n, legs, upper);
     this.syncPeekAliases();
     for (const n of ['death_from_the_front', 'death_from_front_headshot', 'death_from_the_back']) {
       const a = this.actions.get(n); if (a) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
@@ -595,6 +604,15 @@ export class BotBody {
     const c = src.clone(); c.name = name;
     for (const t of c.tracks) { t.trim(a, b); t.shift(-a); }
     c.duration = b - a; this.clips.set(name, c); this.actions.set(name, this.mixer.clipAction(c));
+  }
+  /** legs from one clip, upper body from another (stretched to the legs' cycle so the bounce lands on the steps) */
+  comboClip(name: string, legs: string, upper: string) {
+    const L = this.clips.get(legs), U = this.clips.get(upper); if (!L || !U || this.clips.has(name)) return;
+    const isUpper = (t: THREE.KeyframeTrack) => UPPER_BONES.test(t.name.split('.')[0]);
+    const tracks = [...L.tracks.filter((t) => !isUpper(t)).map((t) => t.clone()),
+      ...U.tracks.filter(isUpper).map((t) => t.clone().scale(L.duration / U.duration))];
+    const c = new THREE.AnimationClip(name, L.duration, tracks);
+    this.clips.set(name, c); this.actions.set(name, this.mixer.clipAction(c));
   }
   /** a copy of a clip under a new name, so it can carry its own saved pose and grip */
   aliasClip(name: string, from: string) {
@@ -1349,10 +1367,12 @@ export class PeekBot implements HitTarget {
   /** the swing off the start box at GO: torso round onto the opponent and gone (it takes almost no time) */
   /** the side she last shot from (+1 / -1): she sits tucked tight to that edge */
   private lastSide = 1;
+  /** this snap is a deep squat */
+  private squat = false;
   /** where her feet are planted (same units as offset): a short snap shifts the hips over them */
   private plantX = 0;
   private tuckAt() { return this.lastSide * Math.max(0, this.peekDist - 0.38); }
-  private pickSide() { const s = Math.random() < 0.7 ? this.lastSide : -this.lastSide; this.lastSide = s; return s; }
+  private pickSide() { const s = Math.random() < 0.7 ? this.lastSide : -this.lastSide; this.lastSide = s; this.squat = Math.random() < 0.35; return s; }
   private breakLen() { return Math.min(0.3, this.moveLen('breakout')); }
   private moveLen(k: BotState) { if (!this.char) return 0.8; const m = this.moves[k], [a, b] = this.char.trimOf(m.clip); return (b - a) / Math.max(0.05, m.speed); }
   /** round start: out in the open on the side of her brick facing you, until GO */
@@ -1473,6 +1493,8 @@ export class PeekBot implements HitTarget {
       // her left foot is toward world +x when she faces +z
       const room = (dir: number) => Math.max(0, hx - 0.04 - half - this.offset * dir);
       tl = Math.min(want, room(facingSign)); tr = Math.min(want, room(-facingSign)); td = P.drop;
+      // a squat snap (pro footage, 10:57): out of a crouch she drops deep, feet wider, gun up
+      if (this.squat && this.out && this.visStance === 'crouch') { td += 0.14; tl += 0.08; tr += 0.08; }
     }
     const k = Math.min(1, dt * 9);
     this.legs.L += (tl - this.legs.L) * k; this.legs.R += (tr - this.legs.R) * k; this.legs.drop += (td - this.legs.drop) * k;
