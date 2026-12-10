@@ -697,7 +697,7 @@ function frame(now: number) {
   requestAnimationFrame(frame);
   dbgFrames++;
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  if (duel) { duelFrame(dt); return; }
+  if (duel) { if (!duelHeld) duelFrame(dt); return; }
   if (menuStage) { menuFrame(dt); return; }
   const i = input.read(dt);
   lastLook = { x: i.lookX, y: i.lookY };
@@ -855,6 +855,8 @@ requestAnimationFrame(frame);
 const duelParams = new URLSearchParams(location.search);
 const duel = duelParams.has('botduel');
 let duelFrame: (dt: number) => void = () => {};
+/** filming: the page stops stepping the bot duel so a script can step it frame by frame */
+let duelHeld = false;
 if (duel) {
   started = true;
   document.getElementById('start')!.style.display = 'none';
@@ -872,7 +874,7 @@ if (duel) {
   paint.targets.splice(0, paint.targets.length, bot, botA);
   for (const b of [bot, botA]) { b.difficulty = diff; b.roundMode = true; }
   let simOnly = false;
-  (window as unknown as { __duel: unknown }).__duel = { bots: [bot, botA], step: (dt: number) => duelFrame(dt), set simOnly(v: boolean) { simOnly = v; } };
+  (window as unknown as { __duel: unknown }).__duel = { bots: [bot, botA], step: (dt: number) => duelFrame(dt), set simOnly(v: boolean) { simOnly = v; }, set held(v: boolean) { duelHeld = v; }, set cam(m: CamMode) { camMode = m; cut = true; }, get round() { return roundN; }, get phase() { return phase; } };
   const eye = (b: PeekBot) => b.group.position.clone().add(new THREE.Vector3(0, 1.25, 0));
   let phase: 'count' | 'live' | 'over' = 'count', t = 0, roundN = 1, sA = 0, sB = 0, winner: PeekBot | null = null, loser: PeekBot | null = null;
   const reset = () => {
@@ -888,7 +890,8 @@ if (duel) {
   const camPos = new THREE.Vector3(18, 10, 0), camLook = new THREE.Vector3();
   let orbitA = 0, lastShot = -1, cut = true;
   // ---- observer tools: free camera, photo, record, slow-mo, hide the UI ----
-  type CamMode = 'free' | 'cuts' | 'red' | 'blue' | 'side';
+  type CamMode = 'free' | 'cuts' | 'red' | 'blue' | 'side' | 'above' | 'director';
+  let dirT = 0, dirShot = -1, dirSide = 1, dirWho = 0; const DIR_SHOTS = 6;
   let camMode: CamMode = duelParams.has('observe') ? 'free' : 'cuts', speedMul = 1, scaleIdx = 0, frozen = false, hideUi = false, photoReq = false, fov = camera.fov;
   const SCALES = [1, 0.5, 0.25, 0.1];
   const fp = { pos: new THREE.Vector3(12, 5, -8), yaw: 0, pitch: -0.2 }; // yaw: 0 looks down +z
@@ -900,14 +903,14 @@ if (duel) {
   const toast = document.createElement('div'); toast.style.cssText = 'position:fixed;left:50%;bottom:18%;transform:translateX(-50%);z-index:8;font:700 16px var(--font,system-ui);letter-spacing:.1em;color:#fff;background:#000b;padding:6px 14px;opacity:0;transition:opacity .3s;pointer-events:none';
   document.body.append(help, rec, toast);
   const say2 = (t: string) => { toast.textContent = t; toast.style.opacity = '1'; setTimeout(() => (toast.style.opacity = '0'), 1500); };
-  const showHelp = () => { help.textContent = 'OBSERVER · click view to look around\nWASD fly · E / Q up / down · SHIFT fast · WHEEL speed\nC camera: ' + camMode.toUpperCase() + ' (free / auto cuts / follow red / follow blue / side close-up)\nP photo · V record · T slow-mo ' + SCALES[scaleIdx] + '× · F freeze' + (frozen ? ' (ON)' : '') + '\nZ / X zoom (fov ' + Math.round(fov) + ') · H hide UI · ESC leave'; };
+  const showHelp = () => { help.textContent = 'OBSERVER · click view to look around\nWASD fly · E / Q up / down · SHIFT fast · WHEEL speed\nC camera: ' + camMode.toUpperCase() + ' (free / auto cuts / follow red / follow blue / side close-up / above / director)\nP photo · V record · T slow-mo ' + SCALES[scaleIdx] + '× · F freeze' + (frozen ? ' (ON)' : '') + '\nZ / X zoom (fov ' + Math.round(fov) + ') · H hide UI · ESC leave'; };
   showHelp();
   let mr: MediaRecorder | null = null; const chunks: Blob[] = [];
   const save = (blob: Blob, name: string) => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); };
   const stamp2 = () => new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   addEventListener('keydown', (e) => {
     if (e.repeat) return; const k = e.key.toLowerCase(); ok.add(k === ' ' ? 'space' : k);
-    if (k === 'c') { const m: CamMode[] = ['free', 'cuts', 'red', 'blue', 'side']; camMode = m[(m.indexOf(camMode) + 1) % m.length]; cut = true; if (camMode === 'free') { fp.pos.copy(camera.position); const d = new THREE.Vector3(); camera.getWorldDirection(d); fp.yaw = Math.atan2(d.x, d.z); fp.pitch = Math.asin(d.y); } say2('CAMERA: ' + camMode.toUpperCase()); }
+    if (k === 'c') { const m: CamMode[] = ['free', 'cuts', 'red', 'blue', 'side', 'above', 'director']; camMode = m[(m.indexOf(camMode) + 1) % m.length]; cut = true; if (camMode === 'free') { fp.pos.copy(camera.position); const d = new THREE.Vector3(); camera.getWorldDirection(d); fp.yaw = Math.atan2(d.x, d.z); fp.pitch = Math.asin(d.y); } say2('CAMERA: ' + camMode.toUpperCase()); }
     else if (k === 't') { scaleIdx = (scaleIdx + 1) % SCALES.length; say2('SPEED ' + SCALES[scaleIdx] + '×'); }
     else if (k === 'f') { frozen = !frozen; say2(frozen ? 'FROZEN' : 'RUNNING'); }
     else if (k === 'h') { hideUi = !hideUi; for (const n of [help, document.getElementById('duelBar')!, msg]) n.style.visibility = hideUi ? 'hidden' : 'visible'; }
@@ -967,6 +970,22 @@ if (duel) {
       fp.pos.y = Math.max(0.15, fp.pos.y);
       wantPos = fp.pos.clone(); wantLook = fp.pos.clone().add(fwd);
       camPos.copy(wantPos); camLook.copy(wantLook);
+    } else if (camMode === 'above') {
+      // high above red, looking down at her and out toward blue, so you see her lane and where she's going
+      const to = pb.clone().sub(pa).setY(0).normalize();
+      wantPos = pa.clone().addScaledVector(to, -3.6).setY(7.2); wantLook = pa.clone().addScaledVector(to, 2.5).setY(0);
+    } else if (camMode === 'director') {
+      // a broadcast director: a new shot every few seconds, picked at random from a shot list
+      dirT -= dt0;
+      if (dirT <= 0 || dirShot < 0) { let n = dirShot; while (n === dirShot) n = Math.floor(Math.random() * DIR_SHOTS); dirShot = n; dirT = 2.6 + Math.random() * 2.4; dirSide = Math.random() < 0.5 ? 1 : -1; dirWho = Math.random() < 0.5 ? 0 : 1; cut = true; }
+      const me = dirWho ? pb : pa, them = dirWho ? pa : pb, to = them.clone().sub(me).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x).multiplyScalar(dirSide);
+      const mid = pa.clone().add(pb).multiplyScalar(0.5);
+      if (dirShot === 0) { wantPos = me.clone().addScaledVector(to, -2.4).addScaledVector(side, 0.8).setY(1.7); wantLook = me.clone().addScaledVector(to, 8).setY(1.0); } // over the shoulder
+      else if (dirShot === 1) { wantPos = me.clone().addScaledVector(side, 2.6).addScaledVector(to, 0.6).setY(0.45); wantLook = me.clone().setY(0.8); } // low side, at turf level
+      else if (dirShot === 2) { wantPos = mid.clone().addScaledVector(side, 16).setY(5); wantLook = mid.clone().setY(0.8); } // sideline wide
+      else if (dirShot === 3) { wantPos = them.clone().addScaledVector(to, 2.2).addScaledVector(side, 1.4).setY(1.4); wantLook = me.clone().setY(1.0); } // from the other bunker, at her
+      else if (dirShot === 4) { wantPos = mid.clone().setY(16).addScaledVector(side, 4); wantLook = mid.clone().setY(0); } // straight down on the field
+      else { wantPos = me.clone().addScaledVector(side, 1.6).addScaledVector(to, 1.8).setY(1.2); wantLook = me.clone().setY(1.1); } // in her face, from in front
     } else if (camMode === 'side') {
       // broadcast close-up: beside red, at chest height, so you can read her body
       const to = pb.clone().sub(pa).setY(0).normalize(), side = new THREE.Vector3(-to.z, 0, to.x);
