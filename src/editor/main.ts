@@ -429,22 +429,38 @@ $('download').addEventListener('click', () => {
   const placeArm = () => {
     if (!rig) return;
     if (!aim.parent) { rig.root.add(aim, shoulderH); aim.add(mark(0xffd23f)); shoulderH.add(mark(0xb084ff)); }
+    aim.rotation.set(0, THREE.MathUtils.degToRad(rig.anchors[gs].elbowRoll ?? 0), 0); shoulderH.rotation.set(0, THREE.MathUtils.degToRad(rig.anchors[gs].upperTwist ?? 0), 0);
     aim.position.copy(rig.poleOf(gs)); shoulderH.position.copy(rig.shoulderRest(gs)).add(new THREE.Vector3(...(rig.anchors[gs].shoulder ?? [0, 0, 0])));
   };
   const pickArm = (k: 'elbow' | 'shoulder' | null) => {
     armKind = k; armEdit = !!k; placeArm();
     document.querySelectorAll<HTMLButtonElement>('#armSeg button[data-a]').forEach((b) => b.classList.toggle('on', b.dataset.a === k));
     aim.visible = k === 'elbow'; shoulderH.visible = k === 'shoulder';
-    if (k) { gizmo.detach(); gizmo2.attach(k === 'elbow' ? aim : shoulderH); gizmo2.setMode('translate'); } else gizmo2.detach();
+    if (k) { gizmo.detach(); gizmo2.showX = gizmo2.showZ = gizmo2.mode === 'translate'; gizmo2.attach(k === 'elbow' ? aim : shoulderH); gizmo2.setMode('translate'); } else gizmo2.detach();
   };
   document.querySelectorAll<HTMLButtonElement>('#armSeg button[data-a]').forEach((b) => b.addEventListener('click', () => pickArm(armKind === b.dataset.a ? null : b.dataset.a as 'elbow' | 'shoulder')));
   gizmo2.addEventListener('objectChange', () => {
-    if (!rig || !armKind) return; const a = rig.anchors[gs];
-    if (armKind === 'elbow') a.elbow = [aim.position.x, aim.position.y, aim.position.z];
+    if (!rig || !armKind) return; const a = rig.anchors[gs], rot = gizmo2.mode === 'rotate', deg = (h: THREE.Object3D) => Math.round(THREE.MathUtils.radToDeg(h.rotation.y) * 10) / 10;
+    if (armKind === 'elbow') { if (rot) a.elbowRoll = deg(aim); else a.elbow = [aim.position.x, aim.position.y, aim.position.z]; }
+    else if (rot) a.upperTwist = deg(shoulderH);
     else { const r = rig.shoulderRest(gs); a.shoulder = [shoulderH.position.x - r.x, shoulderH.position.y - r.y, shoulderH.position.z - r.z]; }
-    rig.solve();
+    rig.solve(); status(rot ? (armKind === 'elbow' ? 'Elbow roll ' + a.elbowRoll + '°' : 'Upper arm twist ' + a.upperTwist + '°') : '');
   });
-  $('armReset').addEventListener('click', () => { if (!rig) return; delete rig.anchors[gs].elbow; delete rig.anchors[gs].shoulder; rig.solve(); placeArm(); });
+  /** MOVE / ROTATE for whatever is selected: W or G = move, E or R = rotate (rotate on an elbow / shoulder handle = roll it / twist the arm) */
+  const setMode = (m: 'translate' | 'rotate') => {
+    click2('#modeSeg [data-mode="' + m + '"]'); gizmo2.setMode(m);
+    gizmo2.showX = gizmo2.showZ = m === 'translate'; // arm handles roll about one axis only
+    document.querySelectorAll<HTMLButtonElement>('#easyMode button').forEach((x) => x.classList.toggle('on', x.dataset.m === m));
+    status(m === 'translate' ? 'MOVE (W)' : 'ROTATE (E)');
+  };
+  document.querySelectorAll<HTMLButtonElement>('#modeSeg button').forEach((b) => b.addEventListener('click', () => { const m = b.dataset.mode as 'translate' | 'rotate'; gizmo2.setMode(m); gizmo2.showX = gizmo2.showZ = m === 'translate'; }));
+  addEventListener('keydown', (ev) => {
+    const t = ev.target as HTMLElement; if (ev.ctrlKey || ev.metaKey || ev.altKey || /INPUT|TEXTAREA|SELECT/.test(t.tagName) && (t as HTMLInputElement).type !== 'range') return;
+    const k = ev.key.toLowerCase();
+    if (k === 'w' || k === 'g') setMode('translate'); else if (k === 'e' || k === 'r') setMode('rotate');
+    else if (k === '1') pickArm(armKind === 'elbow' ? null : 'elbow'); else if (k === '2') pickArm(armKind === 'shoulder' ? null : 'shoulder');
+  });
+  $('armReset').addEventListener('click', () => { if (!rig) return; delete rig.anchors[gs].elbow; delete rig.anchors[gs].shoulder; delete rig.anchors[gs].elbowRoll; delete rig.anchors[gs].upperTwist; rig.solve(); placeArm(); });
   document.querySelectorAll<HTMLButtonElement>('#jSide button').forEach((b) => b.addEventListener('click', () => { gs = b.dataset.s as Side; placeArm(); }));
   for (const id of ['sideSeg', 'whatSeg']) $(id).addEventListener('click', () => { if (armKind) { armKind = null; armEdit = false; document.querySelectorAll('#armSeg button').forEach((x) => x.classList.remove('on')); aim.visible = shoulderH.visible = false; gizmo2.detach(); } }, true);
   // ---- every finger joint: bend / spread / twist, either hand ----

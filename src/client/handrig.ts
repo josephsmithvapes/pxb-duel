@@ -26,6 +26,10 @@ export interface Anchor {
   shoulder?: [number, number, number];
   /** which grip this setup is for: one hand on the marker or two */
   grip?: '1h' | '2h';
+  /** degrees the elbow is rolled round the shoulder-to-wrist line (swings it round the arm) */
+  elbowRoll?: number;
+  /** degrees the upper arm is twisted about its own length */
+  upperTwist?: number;
 }
 
 export const FINGER_NAMES = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'] as const;
@@ -248,12 +252,17 @@ export class HandRig {
       const src = fr?.mirrorFrom && fr.mirrorFrom !== side && (fr.mirrorW ?? 1) > 0.5 ? this.poleOf(fr.mirrorFrom).multiply(new THREE.Vector3(-1, 1, 1)) : this.poleOf(side);
       const pole = this.root.localToWorld(src).sub(S);
       pole.sub(dir.clone().multiplyScalar(pole.dot(dir))).normalize();
+      if (a.elbowRoll) pole.applyAxisAngle(dir, THREE.MathUtils.degToRad(a.elbowRoll));
       const along = (L1 * L1 - L2 * L2 + d * d) / (2 * d);
       const h = Math.sqrt(Math.max(0, L1 * L1 - along * along));
       const Enew = S.clone().addScaledVector(dir, along).addScaledVector(pole, h);
       const Tc = S.clone().addScaledVector(dir, d);
 
       this.aim(arm.upper, S, E, Enew);
+      if (a.upperTwist) { // twist the upper arm about its own length; the elbow sits on that line so it stays put
+        const ax = Enew.clone().sub(S).normalize(), uq = arm.upper.getWorldQuaternion(new THREE.Quaternion());
+        this.setWorldQuat(arm.upper, new THREE.Quaternion().setFromAxisAngle(ax, THREE.MathUtils.degToRad(a.upperTwist)).multiply(uq));
+      }
       const E2 = arm.fore.getWorldPosition(new THREE.Vector3()), W2 = arm.hand.getWorldPosition(new THREE.Vector3());
       this.aim(arm.fore, E2, W2, Tc);
       // hand takes the anchor's rotation exactly
