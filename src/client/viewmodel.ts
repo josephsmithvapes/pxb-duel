@@ -39,7 +39,8 @@ export class Viewmodel {
 
   private newArms: THREE.Object3D | null = null;
   async load(url: string) {
-    this.newArms = new URLSearchParams(location.search).has('oldarms') ? null : await loadNewArms(); // ?oldarms = the previous arms, for comparing
+    // the previous arms are the default; ?newarms tries the newer separately modelled arms (they had problems)
+    this.newArms = new URLSearchParams(location.search).has('newarms') ? await loadNewArms() : null;
     const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
     const gltf = await loader.loadAsync(url);
     gltf.scene.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.frustumCulled = false; } });
