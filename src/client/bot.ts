@@ -791,7 +791,10 @@ export class BotBody {
   /** editor: rotate a body bone to this world rotation (stored as an offset from the clip) */
   boneRotated(name: string, worldQuat: THREE.Quaternion) {
     this.levelBake();
-    const bn = this.poseBones[name], base = this.clipLocal[name]; if (!bn || !base) return;
+    const bn = this.poseBones[name]; let base = this.clipLocal[name]; if (!bn || !base) return;
+    // a foot keeps the clip's world rotation when the leg bends to reach it, so its offset is measured from that, not from the clip's local rotation
+    const fs = name === 'RightFoot' ? 'R' : name === 'LeftFoot' ? 'L' : null;
+    if (fs) base = bn.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(this.animFoot[fs].quat);
     const local = bn.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(worldQuat);
     this.g.bones = this.g.bones ?? {};
     this.g.bones[name] = base.clone().invert().multiply(local).toArray();
@@ -1118,7 +1121,10 @@ export class BotBody {
         // knee points the way it does in the clip (forward-ish)
         const knee = k.getWorldPosition(new THREE.Vector3()).addScaledVector(fwd, 0.4);
         reach(u, k, f, P, knee, 1);
-        f.quaternion.copy(f.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(this.animFoot[sd].quat)); f.updateMatrixWorld(true);
+        // the foot keeps the clip's world rotation (flat on the floor) however the leg bent to get there, plus any rotation you set on it
+        f.quaternion.copy(f.parent!.getWorldQuaternion(new THREE.Quaternion()).invert().multiply(this.animFoot[sd].quat));
+        const fo = g.bones?.[S + 'Foot']; if (fo) f.quaternion.multiply(new THREE.Quaternion().fromArray(fo));
+        f.updateMatrixWorld(true);
       }
     }
     const sideW = new THREE.Vector3(1, 0, 0).transformDirection(this.root.matrixWorld); // her left
