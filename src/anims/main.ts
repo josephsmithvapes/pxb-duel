@@ -1035,7 +1035,7 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       ensureSlot(st); showBunker();
       body!.play(stepClip(st), 0, stepSpeed(st)); setPaused(true); body!.seek(body!.trimOf(stepClip(st))[0]);
       showPoses = false; showBtn.textContent = 'SHOW POSES: OFF'; showBtn.classList.remove('on');
-      if (bsel) { orbit.target.set(0, 0.95, 0.55); camera.position.set(3.1, 1.45, 1.6); } else { orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); }
+      if (bsel) { const mid = bsel.hz + 0.65; orbit.target.set(0, 0.8, mid); camera.position.set(6.6, 2.1, mid + 2.1); } else { orbit.target.set(0, 0.95, 0); camera.position.set(0, 1.35, 3.4); }
       orbit.update();
       for (const k of ['tucked', 'aim', 'head'] as const) stepBtn[k].classList.toggle('on', k === st);
       for (const k of STANCES) stnBtn[k].classList.toggle('on', k === stn);
@@ -1102,6 +1102,13 @@ Promise.all([ld.loadAsync(MODELS[loadBotModel()].file), ld.loadAsync('models/mar
       const off = step === 'tucked' ? 0 : (b.hx - 0.05) * (step === 'head' ? 0.45 : 1);
       m.position.set(off, 0, b.hz + 0.45);
       standIn.add(m);
+      // which way is which: she faces the enemy, the bunker is between them. A red arrow points out the enemy side, a green one the friendly side
+      const label = (t: string, col: string) => { const cv = document.createElement('canvas'); cv.width = 256; cv.height = 64; const c = cv.getContext('2d')!; c.font = 'bold 34px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.lineWidth = 6; c.strokeStyle = '#000'; c.strokeText(t, 128, 32); c.fillStyle = col; c.fillText(t, 128, 32); const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cv), depthTest: false, transparent: true })); sp.scale.set(0.9, 0.225, 1); sp.renderOrder = 10; return sp; };
+      const farZ = b.hz * 2 + 0.45, h0 = Math.min(0.5, b.h * 0.5);
+      const en = new THREE.ArrowHelper(new THREE.Vector3(0, 0, 1), new THREE.Vector3(off, h0, farZ + 0.05), 0.9, 0xff4655, 0.28, 0.2); standIn.add(en);
+      const enL = label('ENEMY SIDE', '#ff6b78'); enL.position.set(off, h0 + 0.22, farZ + 1.15); standIn.add(enL);
+      const fr = new THREE.ArrowHelper(new THREE.Vector3(0, 0, -1), new THREE.Vector3(0, h0, -0.35), 0.8, 0x3cff96, 0.28, 0.2); standIn.add(fr);
+      const frL = label('FRIENDLY SIDE', '#6dff9a'); frL.position.set(0, h0 + 0.22, -1.35); standIn.add(frL);
       const top = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.004), new THREE.MeshBasicMaterial({ color: 0xffd23a, side: THREE.DoubleSide })); // a gold line at the bunker's top height beside her
       top.position.set(0.5, b.h, 0); standIn.add(top);
     }
