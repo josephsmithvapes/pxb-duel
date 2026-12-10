@@ -98,10 +98,25 @@ export const BOT_STATES: Record<BotState, { label: string; clip: string; speed: 
  * Ground speed (m/s) each in-place locomotion clip's legs cover at normal playback, measured from the planted foot
  * (stance foot travels back at body speed). The game plays these at (real ground speed / this), so feet never skate.
  */
+/** moves cut from the long mocap takes: name -> [take, start, end] (seconds, left-foot touchdown to touchdown) */
+export const CUTS: Record<string, [string, number, number]> = {
+  rg_fl: ['m_run_and_gun', 1.47, 2.67], // run and gun, diagonally forward to her left, gun up both hands
+  rg_br: ['m_run_and_gun', 5.03, 6.27], // run and gun to her right, drifting back
+  rg_fl2: ['m_run_and_gun', 8.07, 9.27],
+  rg_br2: ['m_run_and_gun', 11.37, 12.57],
+  sr_r: ['m_strafe_run', 3.23, 3.73],   // strafe run to her right
+};
+/** clips a shooting run can use (edge: preference in radians of facing; mirror: also try her other side) */
+const RUN_CANDS: { clip: string; edge: number; mirror: boolean }[] = [
+  // the run-and-gun cuts (rg_*) are registered but left out: their legs skate ~2.5 m/s in the mocap itself
+  { clip: 'walk_crouching_left', edge: 0, mirror: false }, { clip: 'walk_crouching_right', edge: 0, mirror: false },
+  { clip: 'walk_crouching_forward', edge: 0, mirror: false }, { clip: 'walk_backward', edge: -0.2, mirror: false },
+];
 export const STRIDE: Record<string, number> = {
   walk_left: 3.36, walk_right: 3.37, walk_forward: 3.35, walk_backward: 3.38,
   walk_crouching_left: 3.61, walk_crouching_right: 3.92, walk_crouching_forward: 3.27,
   m_run_fast_2_inplace: 8.29, m_Running: 5.53, m_Walking: 1.51,
+  rg_fl: 3.64, rg_br: 2.6, rg_fl2: 3.64, rg_br2: 2.5, sr_r: 2.67,
   run_forward: 9.36, run_left: 8.96, run_right: 9.2, run_backward: 8.7, sprint_forward: 11.8,
 };
 /** per-clip stride speed / direction measured in the editor (MEASURE), layered over the table above */
@@ -115,6 +130,7 @@ export const STRIDE_DIR: Record<string, [number, number]> = {
   walk_left: [1, 0], walk_right: [-1, 0], walk_forward: [0, 1], walk_backward: [0, -1],
   walk_crouching_left: [1, 0], walk_crouching_right: [-1, 0], walk_crouching_forward: [0, 1],
   m_run_fast_2_inplace: [0, 1], m_Running: [0, 1], m_Walking: [0, 1],
+  rg_fl: [0.65, 0.76], rg_br: [-0.96, -0.27], rg_fl2: [0.61, 0.79], rg_br2: [-0.97, -0.23], sr_r: [-0.92, -0.38],
   run_forward: [0, 1], run_left: [1, 0], run_right: [-1, 0], run_backward: [0, -1], sprint_forward: [0, 1],
 };
 /**
@@ -260,6 +276,8 @@ export interface BotGrip { anchor: 'R' | 'L'; gun: PQ; delta: { R: PQ; L: PQ }; 
   feet?: { R: number[]; L: number[] };
   /** per knuckle [bend, spread, twist] in degrees, on top of the curl, e.g. fingers.R['Index2'] */
   fingers?: { R: Record<string, number[]>; L: Record<string, number[]> } }
+/** clips played with the marker in one hand (unless Bot Setup saved a grip for them) */
+export const ONE_HAND_CLIPS = new Set(['m_slide_light', 'm_slide_right', 'm_hip_slide', 'm_breakout_to_snake', 'm_slide_fall']);
 export const FINGER_JOINTS = ['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'].flatMap((f) => [1, 2, 3].map((n) => f + n));
 /** body bones you can pose in Bot Setup */
 export const POSE_BONES = ['Head', 'Neck', 'Spine2', 'Spine1', 'Spine', 'Hips', 'RightShoulder', 'LeftShoulder', 'RightUpLeg', 'LeftUpLeg', 'RightLeg', 'LeftLeg', 'RightFoot', 'LeftFoot'];
@@ -314,6 +332,7 @@ export class BotBody {
     this.mixer = new THREE.AnimationMixer(char);
     for (const c of gltf.animations) { this.clips.set(c.name, c); this.actions.set(c.name, this.mixer.clipAction(c)); }
     for (const [n, f] of STANCE_ALIASES) this.aliasClip(n, f);
+    for (const [n, [f, a, b]] of Object.entries(CUTS)) this.cutClip(n, f, a, b);
     this.syncPeekAliases();
     for (const n of ['death_from_the_front', 'death_from_front_headshot', 'death_from_the_back']) {
       const a = this.actions.get(n); if (a) { a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true; }
@@ -393,6 +412,8 @@ export class BotBody {
   poseBones: Record<string, THREE.Bone> = {};
   /** hit: front-grip hand up (eased) */
   raise = false; private raiseW = 0;
+  /** slide / dive one-handed carry, eased */
+  private oneW = 0;
   /** hit area thickness per body part (metres, kit included), checked against her real mesh */
   static HIT_R = { head: 0.1, torso: 0.15, chest: 0.1, arm: 0.06, fore: 0.05, thigh: 0.1, shin: 0.075 };
   /** her hit areas right now, from her bones (head, torso, arms, legs; sized for the baggy kit). The marker doesn't count. */
@@ -568,6 +589,13 @@ export class BotBody {
     const x = med(vx), z = med(vz), v = Math.hypot(x, z);
     return v < 0.15 ? { v: 0, d: [0, 0], contact: vx.length } : { v: +v.toFixed(2), d: [+(x / v).toFixed(3), +(z / v).toFixed(3)], contact: vx.length };
   }
+  /** one move cut out of a long take (from one left-foot touchdown to another, so it loops without a hitch) */
+  cutClip(name: string, from: string, a: number, b: number) {
+    const src = this.clips.get(from); if (!src || this.clips.has(name)) return;
+    const c = src.clone(); c.name = name;
+    for (const t of c.tracks) { t.trim(a, b); t.shift(-a); }
+    c.duration = b - a; this.clips.set(name, c); this.actions.set(name, this.mixer.clipAction(c));
+  }
   /** a copy of a clip under a new name, so it can carry its own saved pose and grip */
   aliasClip(name: string, from: string) {
     const src = this.clips.get(from); if (!src || this.clips.has(name)) return;
@@ -617,7 +645,11 @@ export class BotBody {
   gripFor(clip: string): BotGrip {
     const own = this.gripSet.clips[clip]; if (own) return cloneGrip(own);
     if (this.isMirror(clip)) return this.mirrorGrip(this.gripFor(this.mirrorName(clip)));
-    return cloneGrip(this.gripSet.all ?? this.auto);
+    const g = cloneGrip(this.gripSet.all ?? this.auto);
+    // slides and dives: the marker rides in the trigger hand alone, the free hand goes where the mocap puts it
+    // (down to the turf to take the landing) so the gun never gets slammed into the ground
+    if (ONE_HAND_CLIPS.has(this.base(clip))) g.other = { on: false, w: 0 };
+    return g;
   }
   /** the same grip on the other side of her body (works with mirrored clips) */
   mirrorGrip(g: BotGrip): BotGrip {
@@ -1193,8 +1225,24 @@ export class BotBody {
       const hp = new THREE.Vector3(), hq = new THREE.Quaternion(); handW.decompose(hp, hq, new THREE.Vector3());
       drive(A, hp, hq, 1);
     }
+    // 1b') slides and dives: the marker in one hand, muzzle to the sky and the hopper clear of the turf
+    //      (eased in and out so the gun swings up off the run and back down onto the opponent after)
+    const oneHand = ONE_HAND_CLIPS.has(this.base(this.currentClip())) && !this.gripSet.clips[this.base(this.currentClip())];
+    this.oneW += ((oneHand ? 1 : 0) - this.oneW) * (dt > 0 ? Math.min(1, dt * 10) : 1);
+    if (this.oneW > 0.01) {
+      this.gun.updateMatrixWorld(true);
+      const fwd = new THREE.Vector3(0, 0, 1).applyQuaternion(rootQ).setY(0).normalize();
+      const up = new THREE.Vector3(0, 1, 0), right = new THREE.Vector3().crossVectors(up, fwd).normalize();
+      const D = fwd.clone().multiplyScalar(0.35).addScaledVector(up, 0.94).normalize();
+      const qDes = new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(right, new THREE.Vector3().crossVectors(D, right), D));
+      const gripW = this.gripPts[A].clone().applyMatrix4(this.gun.matrixWorld);
+      const gunW = new THREE.Matrix4().compose(gripW.clone().sub(this.gripPts[A].clone().applyQuaternion(qDes)), qDes, new THREE.Vector3(1, 1, 1));
+      const handW = gunW.multiply(this.gun.matrix.clone().invert());
+      const hp = new THREE.Vector3(), hq = new THREE.Quaternion(); handW.decompose(hp, hq, new THREE.Vector3());
+      drive(A, hp, hq, this.oneW);
+    }
     // 1c) aiming: turn the trigger hand (about the grip) so the barrel points at the target, up to 30°
-    if (this.aimAt) {
+    if (this.aimAt && this.oneW < 0.5) {
       this.gun.updateMatrixWorld(true);
       const d = new THREE.Vector3(0, 0, 1).transformDirection(this.gun.matrixWorld), m = this.gun.localToWorld(new THREE.Vector3(0, 0.1, 0.32));
       const t = this.aimAt.clone().sub(m).normalize(), ang = d.angleTo(t);
@@ -1443,18 +1491,26 @@ export class PeekBot implements HitTarget {
    * like a player's, so the legs never have to do a diagonal they have no clip for.
    */
   private plan: { mv: { clip: string; speed: number; fade?: number; key?: string }; yaw: number } | null = null;
+  private lastRunClip = '';
   private runPlan(r: { from: THREE.Vector3; to: THREE.Vector3 }, faceX: number, faceZ: number) {
     const p = this.group.position, wrap = (a: number) => Math.atan2(Math.sin(a), Math.cos(a));
-    const ao = Math.atan2(faceX - p.x, faceZ - p.z), ar = Math.atan2(r.to.x - r.from.x, r.to.z - r.from.z), d = wrap(ar - ao), ad = Math.abs(d);
-    // a shooting run (breakout, flank, moving with covering fire) is a low crab-run, both hands on, gun on the opponent;
-    // the long-stride run clips are for plain sprints (moves.run), not here
-    const fast = false;
-    if (ad < 0.87) return { mv: { clip: fast ? 'm_run_fast_2_inplace' : 'walk_crouching_forward', speed: 1, key: 'breakRunF' }, yaw: ar };
-    if (ad > 2.27) return { mv: { clip: fast ? 'run_backward' : 'walk_backward', speed: 1, key: 'breakRunB' }, yaw: wrap(ar + Math.PI) };
-    const side = d > 0 ? 'breakRunL' : 'breakRunR';
-    const m = this.moves[side], slow = d > 0 ? 'walk_crouching_left' : 'walk_crouching_right';
-    // her left is +90 degrees from where she faces: a run to her left faces 90 degrees clockwise of the run
-    return { mv: { ...(fast ? m : { clip: slow, speed: 1 }), key: side }, yaw: wrap(ar - Math.sign(d) * Math.PI / 2) };
+    const ao = Math.atan2(faceX - p.x, faceZ - p.z), ar = Math.atan2(r.to.x - r.from.x, r.to.z - r.from.z), d = wrap(ar - ao);
+    // a shooting run (breakout, flank, moving with covering fire) is a low run, both hands on, gun on the opponent.
+    // Every candidate clip travels a known way relative to her hips; the body turns so the clip's travel is the run,
+    // and the one that leaves her facing the opponent best wins (the spine turns the gun the rest of the way).
+    // The run-and-gun cuts from the mocap get a small edge: they're the real thing.
+    let best: { mv: { clip: string; speed: number; key?: string }; yaw: number } | null = null, bestCost = Infinity;
+    for (const c of RUN_CANDS) {
+      for (const mir of c.mirror ? [false, true] : [false]) {
+        const dir = STRIDE_DIR[c.clip]; if (!dir || !this.char?.hasClip(c.clip)) continue;
+        const ang = Math.atan2(mir ? -dir[0] : dir[0], dir[1]), yaw = wrap(ar - ang);
+        const name = mir ? c.clip + '~M' : c.clip;
+        const cost = Math.abs(wrap(yaw - ao)) - c.edge - (name === this.lastRunClip ? 0.3 : 0); // don't flip clips over a hair
+        if (cost < bestCost) { bestCost = cost; best = { mv: { clip: mir ? c.clip + '~M' : c.clip, speed: 1, key: d > 0 ? 'breakRunL' : 'breakRunR' }, yaw }; }
+      }
+    }
+    if (best) this.lastRunClip = best.mv.clip;
+    return best ?? { mv: { clip: 'walk_crouching_forward', speed: 1, key: 'breakRunF' }, yaw: ar };
   }
   /** turn her body toward a point at a human rate instead of snapping */
   private turnTo(x: number, z: number, dt: number, rate = 11) {
