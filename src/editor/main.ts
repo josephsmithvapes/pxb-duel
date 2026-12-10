@@ -347,7 +347,7 @@ $('save').addEventListener('click', () => {
 });
 const json = () => {
   const custom: GunPoses = {}; for (const [k, v] of Object.entries(poses)) if (v !== defaults[k]) custom[k] = v;
-  return JSON.stringify({ anchors: rig?.anchors ?? {}, poses: custom, cover: coverCfg }, (_k, v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 : v), 1);
+  return JSON.stringify({ anchors: rig?.anchors ?? {}, poses: custom, cover: coverCfg, view: (() => { try { return JSON.parse(localStorage.getItem('pxb.vmtune') ?? 'null'); } catch { return null; } })() }, (_k, v) => (typeof v === 'number' ? Math.round(v * 10000) / 10000 : v), 1);
 };
 $('copy').addEventListener('click', () => { navigator.clipboard?.writeText(json()).then(() => status('JSON copied')).catch(() => status('Copy blocked: use Download')); });
 $('download').addEventListener('click', () => {

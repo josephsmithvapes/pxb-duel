@@ -3,6 +3,9 @@
 // Lookup falls back: "<bunker>.<action>" -> "<action>" -> "rest".
 import * as THREE from 'three';
 import { solveLaunch } from './paint';
+import bundled from './poses-default.json';
+/** Poses and bunker distances committed in the repo (exported from the editor): used on a device that has none saved of its own. */
+const BUNDLED = bundled as unknown as { poses?: GunPoses; cover?: Record<string, { dist: number }> };
 
 export type PoseAction = 'rest' | 'tuck' | 'peekR' | 'peekL' | 'top' | 'lookRin' | 'lookRout' | 'lookLin' | 'lookLout';
 export const LOOK_ACTIONS: PoseAction[] = ['lookRin', 'lookRout', 'lookLin', 'lookLout'];
@@ -28,8 +31,9 @@ export const CONVERGE = 18;
 
 export function loadSavedPoses(): GunPoses | null {
   try {
-    const s = localStorage.getItem(POSE_KEY); if (!s) return null;
-    const p = JSON.parse(s) as GunPoses;
+    const s = localStorage.getItem(POSE_KEY);
+    const p = (s ? JSON.parse(s) : structuredClone(BUNDLED.poses ?? {})) as GunPoses;
+    if (!s && !Object.keys(p).length) return null;
     // retired: palm-on-bunker tucks and the look start/out poses (looks blend toward the peeks now)
     for (const k of Object.keys(p)) if (p[k].hand || /look[RL](in|out)$/.test(k)) delete p[k];
     return p;
@@ -133,7 +137,7 @@ export const DEFAULT_FACE_DIST = 0.38;
 export const REF_FACE_DIST = 0.38;
 export type CoverCfg = Record<string, { dist: number }>;
 export function loadCoverCfg(): CoverCfg {
-  try { const s = localStorage.getItem(COVER_KEY); return s ? JSON.parse(s) : {}; } catch { return {}; }
+  try { const s = localStorage.getItem(COVER_KEY); return s ? JSON.parse(s) : structuredClone(BUNDLED.cover ?? {}); } catch { return structuredClone(BUNDLED.cover ?? {}); }
 }
 export function saveCoverCfg(c: CoverCfg) { try { localStorage.setItem(COVER_KEY, JSON.stringify(c)); } catch { /* ignore */ } }
 export function faceDist(cfg: CoverCfg, bunker: string | null): number {
