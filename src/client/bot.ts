@@ -78,12 +78,16 @@ class PoseFilter {
   /** fastest a bone can really turn (rad/s); anything over it in one frame is a pop */
   static maxW(name: string) { return /Hand[A-Z]|Thumb|Index|Middle|Ring|Pinky/.test(name) ? 30 : /Arm|Leg|Foot|Hand/.test(name) ? 16 : 9; }
   /** sharpest a bone can really change speed (rad/s²): mocap stays under it, a one-frame kick doesn't */
-  static maxA(name: string) { return /Hand[A-Z]|Thumb|Index|Middle|Ring|Pinky/.test(name) ? 1200 : /Arm|Leg|Foot|Hand/.test(name) ? 520 : 260; }
+  static maxA(name: string) { return /Hand[A-Z]|Thumb|Index|Middle|Ring|Pinky/.test(name) ? 1200 : /Leg|Foot/.test(name) ? 520 : /Arm|Hand/.test(name) ? PoseFilter.armA : 260; }
+  /** arms carry the marker: they can't whip about like legs (rad/s²) */
+  static armA = 320;
   /** how long a pop takes to blend out (halflife, s) */
   halflife = 0.06;
   /** hips position: fastest real speed (m/s, in her space) */
   hipsMax = 3.2;
   reset() { this.st.clear(); this.hips = null; }
+  /** set for one frame when the pose under it is known to jump */
+  jump = false;
   apply(bones: THREE.Bone[], hipsBone: THREE.Bone | undefined, unitScale: number, dt: number, touch: (b: THREE.Object3D) => void) {
     if (dt <= 0 || dt > 0.1) { this.reset(); }
     const d = this.tmp;
@@ -94,7 +98,8 @@ class PoseFilter {
       qLog(_lq.copy(tgt).multiply(_lq2.copy(s.prev).invert()), d);
       // what a real body could do: carry on at last frame's speed, changed by no more than it can accelerate,
       // and no faster than it can turn. Anything past that is a pop: it goes into the offset and blends out.
-      const aLim = PoseFilter.maxA(b.name) * dt * dt, vLim = PoseFilter.maxW(b.name) * dt, ok = [0, 0, 0];
+      // a known jump (a looping clip wrapping round): all of it is absorbed, she carries on at the speed she had
+      const aLim = this.jump ? 0 : PoseFilter.maxA(b.name) * dt * dt, vLim = PoseFilter.maxW(b.name) * dt, ok = [0, 0, 0];
       const dd = [d[0] - s.last[0], d[1] - s.last[1], d[2] - s.last[2]], dm = Math.hypot(dd[0], dd[1], dd[2]), ka = dm > aLim ? aLim / dm : 1;
       for (let i = 0; i < 3; i++) ok[i] = s.last[i] + dd[i] * ka;
       const om = Math.hypot(ok[0], ok[1], ok[2]); if (om > vLim) for (let i = 0; i < 3; i++) ok[i] *= vLim / om;
@@ -109,12 +114,13 @@ class PoseFilter {
       if (!this.hips) this.hips = { prev: p.clone(), off: [0, 0, 0], vel: [0, 0, 0] };
       else {
         const h = this.hips, dx = p.x - h.prev.x, dy = p.y - h.prev.y, dz = p.z - h.prev.z, m = Math.hypot(dx, dy, dz), lim = (this.hipsMax / unitScale) * dt;
-        if (m > lim) { const k = 1 - lim / m; h.off[0] -= dx * k; h.off[1] -= dy * k; h.off[2] -= dz * k; }
+        if (m > lim || this.jump) { const k = this.jump ? 1 : 1 - lim / m; h.off[0] -= dx * k; h.off[1] -= dy * k; h.off[2] -= dz * k; }
         h.prev.copy(p);
         cdDecay(h.off, h.vel, this.halflife, dt);
-        if (Math.abs(h.off[0]) + Math.abs(h.off[1]) + Math.abs(h.off[2]) > 1e-6) { p.x += h.off[0]; p.y += h.off[1]; p.z += h.off[2]; return true; }
+        if (Math.abs(h.off[0]) + Math.abs(h.off[1]) + Math.abs(h.off[2]) > 1e-6) { p.x += h.off[0]; p.y += h.off[1]; p.z += h.off[2]; this.jump = false; return true; }
       }
     }
+    this.jump = false;
     return false;
   }
 }
@@ -810,7 +816,11 @@ export class BotBody {
   autoGrip(): BotGrip { return cloneGrip(this.auto); }
   /** switch to a grip: instant, or eased over a few frames (anchor changes are always instant) */
   setGrip(g: BotGrip, instant = false) {
-    if (instant || !this.g || this.g.anchor !== g.anchor) { this.g = cloneGrip(g); this.goal = null; this.syncObjects(); }
+    if (instant || !this.g || this.g.anchor !== g.anchor) {
+      // the marker changes hands in one frame: the pose filter takes the jump and blends both arms across
+      if (this.smoothPose && this.g && this.g.anchor !== g.anchor) this.filter.jump = true;
+      this.g = cloneGrip(g); this.goal = null; this.syncObjects();
+    }
     else this.goal = cloneGrip(g);
   }
   /** pick up saved grip settings (e.g. saved in Bot Setup in another tab) */
@@ -1240,6 +1250,7 @@ export class BotBody {
     for (const [b, q] of this.touched) b.quaternion.copy(q);
     this.touched.clear();
     if (this.hipsPrev) { this.poseBones['Hips']?.position.copy(this.hipsPrev); this.hipsPrev = null; }
+    const wasT = this.cur?.time ?? 0, wasA = this.cur;
     this.mixer.update(dt);
     if (this.cur && this.trimHold) {
       const [t0, t1] = this.trimOf(this.currentClip());
@@ -1248,6 +1259,8 @@ export class BotBody {
         else { this.cur.time = t0 + ((this.cur.time - t1) % (t1 - t0)); this.mixer.update(0); }
       } else if (this.cur.time < t0) { this.cur.time = t0; this.mixer.update(0); }
     }
+    // a looping clip that just wrapped round: its last and first frames rarely match exactly; the pose filter takes the seam out
+    if (this.smoothPose && dt > 0 && this.cur && this.cur === wasA && this.cur.time < wasT - 1e-4 && this.cur.loop !== THREE.LoopOnce) this.filter.jump = true;
     this.applyHold(dt);
     // where the clip puts the hips and feet, before any offsets
     this.root.updateMatrixWorld(true);
@@ -1670,6 +1683,8 @@ export class PeekBot implements HitTarget {
   private yawVel = 0; private yawT = -1;
   /** how far she sits back from her spot behind the bunker, so no part of her or her marker sinks into it (m) */
   private standoff = 0;
+  /** a walking step across behind the bunker, held to the end (which way, mirrored or not) */
+  private stepLock: { mirrored: boolean; dir: number } | null = null;
   /** tucked but seen: 0 = her stance's tuck, 1 = crouched, 2 = down low; time she's been seen at this level */
   private duck = 0; private seenT = 0;
   /** can someone at `eye` see this point past the bunkers? */
@@ -2062,16 +2077,21 @@ export class PeekBot implements HitTarget {
           // her left side: with auto-mirror the marker is in the other hand, so the clips play mirrored.
           // A step plays the clip that really carries her that way (mirrored: the opposite one flipped), never an idle while she travels.
           const herLeft = Math.sign(this.target || this.offset) * facingSign > 0;
-          const mirrored = this.autoMirror && (this.out || moving) && herLeft;
+          let mirrored = this.autoMirror && (this.out || moving) && herLeft;
           const flip = (c: string) => (c.endsWith('~M') ? c.slice(0, -2) : c + '~M');
           const sm = this.stanceMoves();
-          const snap = moving && Math.abs(this.target - this.plantX) <= 0.48;
+          // a walk across behind the bunker is one step from start to finish: it doesn't drop into the snap pose for
+          // the last half metre, or flip to the mirrored clip as she passes the middle (both read as a hitch mid-stride)
+          if (!moving || (this.stepLock && this.stepLock.dir !== dirX)) this.stepLock = null;
+          if (this.smooth && this.stepLock) mirrored = this.stepLock.mirrored;
+          const snap = moving && !(this.smooth && this.stepLock) && Math.abs(this.target - this.plantX) <= 0.48;
           if (snap) {
             // a snap: hips push out over planted feet, upper body already in the pose she's going to
             const pk = this.out ? (this.headPeek ? sm.head : sm.peek) : sm.tucked, key = this.out ? 'aim' : 'tucked';
             mv = mirrored ? { clip: flip(pk.clip), speed: pk.speed, key } : { ...pk, key };
           } else if (moving) {
             this.plantX = this.offset;
+            if (!this.stepLock) this.stepLock = { mirrored, dir: dirX };
             const L = dirX > 0, nat = L ? sm.L : sm.R, opp = L ? sm.R : sm.L, k = L ? 'strafeL' : 'strafeR';
             mv = mirrored ? { clip: flip(opp.clip), speed: opp.speed, key: k } : { ...nat, key: k };
           } else if (this.out) { const pk = this.headPeek ? sm.head : sm.peek; mv = mirrored ? { clip: flip(pk.clip), speed: pk.speed, key: 'aim' } : { ...pk, key: 'aim' }; }
