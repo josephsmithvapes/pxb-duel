@@ -112,6 +112,26 @@ export function resolveCircle(x: number, z: number, r: number): [number, number]
   return [x, z];
 }
 
+/** how bunkers are drawn (tapered superellipsoids: exponents e1, e2 and taper toward the top), see client/bunkers.ts */
+const SHAPE: Partial<Record<BunkerKind, [number, number, number]>> = { temple: [0.22, 0.28, 0.38], dorito: [0.3, 0.3, 0.96], brick: [0.22, 0.2, 0], cube: [0.2, 0.22, 0], maya: [0.2, 0.22, 0], log: [0.25, 0.2, 0], can: [0.3, 1, 0], tree: [0.3, 1, 0] };
+const spow = (v: number, e: number) => Math.pow(Math.abs(v), e);
+/**
+ * Horizontal distance (m) from a point to a bunker's real, drawn surface at that height: negative = inside it.
+ * The drawn shapes are smaller than the collision boxes (doritos are nearly pyramids), so this is what a body
+ * part or a barrel can be seen to sink into. Above the top: the height above it.
+ */
+export function bunkerSurfaceDist(k: Bunker, x: number, y: number, z: number): number {
+  if (y < 0) y = 0;
+  if (k.kind === 'tube' || k.kind === 'snake') { const r = Math.min(k.hx, k.h / 2); return Math.max(Math.hypot(x - k.x, y - r) - r, Math.abs(z - k.z) - k.hz); }
+  if (y > k.h) return y - k.h;
+  const [e1, e2, taper] = SHAPE[k.kind] ?? [0.25, 0.25, 0], b = k.h / 2;
+  const cv = Math.pow(Math.max(0, 1 - spow((y - b) / b, 2 / e1)), e1 / 2), tk = 1 - taper * (y / k.h);
+  const ax = Math.max(1e-6, k.hx * tk * cv), cz = Math.max(1e-6, k.hz * tk * cv), dx = x - k.x, dz = z - k.z, rp = Math.hypot(dx, dz);
+  if (rp < 1e-6) return -Math.min(ax, cz);
+  const F = Math.pow(spow(dx / ax, 2 / e2) + spow(dz / cz, 2 / e2), e2 / 2); // 1 on the outline, scales with distance
+  return rp - rp / Math.max(F, 1e-6);
+}
+
 /** Distance along a horizontal ray (from x,z in dir dx,dz) to the first bunker taller than y, up to maxD. */
 export function rayToCover(x: number, z: number, y: number, dx: number, dz: number, maxD: number): number {
   let best = maxD;
@@ -136,6 +156,17 @@ export function rayToCover(x: number, z: number, y: number, dx: number, dz: numb
   return best;
 }
 
+let STATIC_GRID: Uint8Array | null = null;
+function staticBlocked(x: number, z: number, PAD: number) {
+  const V = VENUE;
+  for (const k of BUNKERS) {
+    if (k.shape === 'cyl') { if (Math.hypot(x - k.x, z - k.z) < k.hx + PAD) return true; }
+    else if (Math.abs(x - k.x) < k.hx + PAD && Math.abs(z - k.z) < k.hz + PAD) return true;
+  }
+  if (Math.abs(Math.abs(x) - V.netX) < 0.35 && Math.abs(z) < V.netZ && !V.doors.some(([a, c]) => z > a + 0.2 && z < c - 0.2)) return true;
+  if (Math.abs(Math.abs(z) - V.netZ) < 0.35 && Math.abs(x) < V.netX) return true;
+  return false;
+}
 /**
  * Walking path from one point to another round the bunkers, the netting (through the gates) and anything
  * else to keep clear of (e.g. the other player): A* on a half-metre grid, then straightened.
@@ -145,18 +176,16 @@ export function planPath(fx: number, fz: number, tx: number, tz: number, avoid: 
   const cx = (x: number) => Math.max(0, Math.min(W - 1, Math.floor((x + V.halfX) / C))), cz = (z: number) => Math.max(0, Math.min(H - 1, Math.floor((z + V.halfZ) / C)));
   const wx = (i: number) => -V.halfX + (i + 0.5) * C, wz = (j: number) => -V.halfZ + (j + 0.5) * C;
   const PAD = PLAYER_RADIUS + 0.25;
-  const blocked = new Uint8Array(W * H);
-  for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
-    const x = wx(i), z = wz(j); let b = false;
-    for (const k of BUNKERS) {
-      if (k.shape === 'cyl') { if (Math.hypot(x - k.x, z - k.z) < k.hx + PAD) { b = true; break; } }
-      else if (Math.abs(x - k.x) < k.hx + PAD && Math.abs(z - k.z) < k.hz + PAD) { b = true; break; }
-    }
-    // netting (side nets open at the gates; end nets closed)
-    if (!b && Math.abs(Math.abs(x) - V.netX) < 0.35 && Math.abs(z) < V.netZ && !V.doors.some(([a, c]) => z > a + 0.2 && z < c - 0.2)) b = true;
-    if (!b && Math.abs(Math.abs(z) - V.netZ) < 0.35 && Math.abs(x) < V.netX) b = true;
-    if (!b) for (const a of avoid) if (Math.hypot(x - a.x, z - a.z) < a.r) { b = true; break; }
-    blocked[j * W + i] = b ? 1 : 0;
+  // bunkers and nets never move: their grid is worked out once; only what's in `avoid` is added per call
+  if (!STATIC_GRID) {
+    STATIC_GRID = new Uint8Array(W * H);
+    for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) STATIC_GRID[j * W + i] = staticBlocked(wx(i), wz(j), PAD) ? 1 : 0;
+  }
+  const blocked = STATIC_GRID.slice();
+  if (avoid.length) for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+    if (blocked[j * W + i]) continue;
+    const x = wx(i), z = wz(j);
+    for (const a of avoid) if (Math.hypot(x - a.x, z - a.z) < a.r) { blocked[j * W + i] = 1; break; }
   }
   const si = cx(fx), sj = cz(fz), gi = cx(tx), gj = cz(tz);
   // free the cells right round the start (she may be tucked in close, inside the padding) and the goal
