@@ -33,7 +33,7 @@ const secs = +process.argv[2] || 60, seed = +process.argv[3] || 1, url = process
       D.step(dt);
       for (const o of out) {
         const inv = o.bot.group.matrixWorld.clone().invert();
-        o.live.push(D.phase === 'live' ? 1 : 0);
+        o.live.push(D.phase === 'live' ? 1 : 0); (o.st = o.st || []).push(o.bot.isDown() ? 'down' : o.bot.run ? (o.bot.run.kind || 'run') : o.bot.out ? 'peek' : (Math.abs(o.bot.target - o.bot.offset) > 0.03 ? 'shuffle' : 'tucked')); (o.sk = o.sk || []).push(o.bot.skate || 0); { const c = o.bot.clipNow; (o.cs = o.cs || []).push(o.lastClip !== undefined && c !== o.lastClip ? 1 : 0); if (o.lastClip !== c) { const st = o.st[o.st.length - 1]; ((window.__sw ??= {})[st] ??= {})[o.lastClip + ' > ' + c] = ((window.__sw[st] ?? {})[o.lastClip + ' > ' + c] ?? 0) + 1; } o.lastClip = c; }
         { const ch = o.ch, g = ch.g; if (g && g.other && g.other.on && g.other.w > 0.9 && !ch.raise && ch.oneW < 0.01) { const O = g.anchor === 'R' ? 'L' : 'R'; const a = ch.hand[O].getWorldPosition(new ch.hand[O].position.constructor()), b2 = ch.targets[O].getWorldPosition(new ch.hand[O].position.constructor()); (o.gap = o.gap || []).push(a.distanceTo(b2) * 1000); } }
         o.yaw.push(o.bot.group.rotation.y);
         o.bones.forEach((bn, k) => {
@@ -62,7 +62,7 @@ const secs = +process.argv[2] || 60, seed = +process.argv[3] || 1, url = process
         // angular velocity magnitude change (approx accel) using angles
         const w1 = angBetween(Q[t], Q[t - 1]) / dt, w0 = angBetween(Q[t - 1], Q[t - 2]) / dt;
         const ac = Math.abs(w1 - w0) / dt; a += ac; acc.push(ac);
-        if (t >= 4 && t < N - 3) { const wv = (u) => angBetween(Q[u], Q[u - 1]) / dt; const wc = wv(t), nb = Math.max(wv(t - 2), wv(t + 2)); if (wc > 4 && wc > 2.5 * nb) { pp++; pops++; if (o.live[t]) popsLive++; } }
+        if (t >= 4 && t < N - 3) { const wv = (u) => angBetween(Q[u], Q[u - 1]) / dt; const wc = wv(t), nb = Math.max(wv(t - 2), wv(t + 2)); if (wc > 4 && wc > 2.5 * nb) { pp++; pops++; if (o.live[t]) popsLive++; const k = o.st[t]; (window.__bySt ??= {})[k] = (window.__bySt[k] ?? 0) + 1; ((window.__byB ??= {})[k] ??= {})[nm] = ((window.__byB[k] ?? {})[nm] ?? 0) + 1; } }
         n++;
       }
       per[nm] = per[nm] || { resid: 0, acc: 0, pops: 0, n: 0 }; per[nm].resid += r; per[nm].acc += a; per[nm].pops += pp; per[nm].n += n;
@@ -71,7 +71,9 @@ const secs = +process.argv[2] || 60, seed = +process.argv[3] || 1, url = process
     let yawJ = 0, yn = 0; for (const o of out) for (let t = 2; t < N; t++) { const w = (x) => Math.atan2(Math.sin(x), Math.cos(x)); const d1 = w(o.yaw[t] - o.yaw[t - 1]), d0 = w(o.yaw[t - 1] - o.yaw[t - 2]); yawJ += Math.abs(d1 - d0) / dt / dt; yn++; }
     const table = Object.fromEntries(Object.entries(per).map(([k, v]) => [k, { residMm: +(v.resid / v.n).toFixed(2), angAcc: Math.round(v.acc / v.n), pops: v.pops }]));
     const gaps = out.flatMap((o) => o.gap || []);
-    return { gapMeanMm: +(gaps.reduce((a, b) => a + b, 0) / gaps.length).toFixed(2), gapP99Mm: +pct(gaps, 0.99).toFixed(1), gapOver2cm: +(gaps.filter((g) => g > 20).length / gaps.length * 100).toFixed(2), rounds: D.round, frames: N, residMeanMm: +(resid.reduce((a, b) => a + b, 0) / resid.length).toFixed(3), residP99Mm: +pct(resid, 0.99).toFixed(2), angAccMean: Math.round(acc.reduce((a, b) => a + b, 0) / acc.length), angAccP99: Math.round(pct(acc, 0.99)), pops, popsLive, yawJerk: Math.round(yawJ / yn), table };
+    const frames = {}, skate = {}, sw = {}; for (const o of out) o.st.forEach((k, t) => { if (!o.live[t]) return; frames[k] = (frames[k] ?? 0) + 1; skate[k] = (skate[k] ?? 0) + o.sk[t]; sw[k] = (sw[k] ?? 0) + o.cs[t]; });
+    const byState = Object.fromEntries(Object.keys(frames).map((k) => [k, { frames: frames[k], popsPerSec: +(((window.__bySt ?? {})[k] ?? 0) / frames[k] * 60).toFixed(1), skateMs: +(skate[k] / frames[k]).toFixed(2), clipSwapsPerSec: +(sw[k] / frames[k] * 60).toFixed(2), topSwaps: Object.entries((window.__sw ?? {})[k] ?? {}).sort((a, b) => b[1] - a[1]).slice(0, 5) }]));
+    return { byBone: window.__byB, byState, gapMeanMm: +(gaps.reduce((a, b) => a + b, 0) / gaps.length).toFixed(2), gapP99Mm: +pct(gaps, 0.99).toFixed(1), gapOver2cm: +(gaps.filter((g) => g > 20).length / gaps.length * 100).toFixed(2), rounds: D.round, frames: N, residMeanMm: +(resid.reduce((a, b) => a + b, 0) / resid.length).toFixed(3), residP99Mm: +pct(resid, 0.99).toFixed(2), angAccMean: Math.round(acc.reduce((a, b) => a + b, 0) / acc.length), angAccP99: Math.round(pct(acc, 0.99)), pops, popsLive, yawJerk: Math.round(yawJ / yn), table };
   });
   console.log(JSON.stringify(res, null, 1));
   await b.close();
