@@ -20,17 +20,96 @@ function aimBone(bone: THREE.Object3D, tip: THREE.Vector3, want: THREE.Vector3, 
   const pq = bone.parent!.getWorldQuaternion(new THREE.Quaternion()).invert();
   bone.quaternion.copy(pq.multiply(_q2)); bone.updateMatrixWorld(true);
 }
+/** where soft reach starts, as a fraction of the limb's length (1 = off; the game's bots turn it on, the editors leave it off) */
+let IK_SOFT = 1;
+export function setSoftIk(on: boolean) { IK_SOFT = on ? 0.97 : 1; }
 /** Two-bone IK: shoulder fixed, elbow toward the pole, wrist to the target; w blends with the animation. */
 function reach(upper: THREE.Bone, fore: THREE.Bone, hand: THREE.Bone, target: THREE.Vector3, pole: THREE.Vector3, w = 1) {
   const S = upper.getWorldPosition(new THREE.Vector3()), E = fore.getWorldPosition(new THREE.Vector3()), W = hand.getWorldPosition(new THREE.Vector3());
   const L1 = S.distanceTo(E), L2 = E.distanceTo(W);
   const goal = W.clone().lerp(target, w);
-  const toT = goal.clone().sub(S); const d = Math.max(Math.abs(L1 - L2) + 1e-3, Math.min(L1 + L2 - 1e-3, toT.length()));
+  // soft reach: from 97% of full length the limb straightens on an easing curve instead of locking straight with a pop
+  // (near full extension a millimetre at the hand is degrees at the elbow); it gets within ~1% of the target at most
+  const toT = goal.clone().sub(S), L = L1 + L2, ds = L * IK_SOFT, raw = toT.length();
+  const dSoft = raw > ds && L > ds ? ds + (L - ds) * (1 - Math.exp(-(raw - ds) / (L - ds))) : raw;
+  const d = Math.max(Math.abs(L1 - L2) + 1e-3, Math.min(L - 1e-3, dSoft));
   const dir = toT.normalize();
   const pl = pole.clone().sub(S); pl.sub(dir.clone().multiplyScalar(pl.dot(dir))).normalize();
   const along = (L1 * L1 - L2 * L2 + d * d) / (2 * d), h = Math.sqrt(Math.max(0, L1 * L1 - along * along));
   aimBone(upper, E, S.clone().addScaledVector(dir, along).addScaledVector(pl, h));
   aimBone(fore, hand.getWorldPosition(new THREE.Vector3()), S.clone().addScaledVector(dir, d));
+}
+
+/** halflife (s) -> damping for a critically damped spring */
+const hlDamp = (hl: number) => (4 * Math.LN2) / Math.max(1e-4, hl) / 2;
+/** one critically damped spring step of x (with velocity v) toward 0; writes back into x and v (arrays of n) */
+function cdDecay(x: number[], v: number[], hl: number, dt: number) {
+  const y = hlDamp(hl), e = Math.exp(-y * dt);
+  for (let i = 0; i < x.length; i++) { const j1 = v[i] + x[i] * y; x[i] = e * (x[i] + j1 * dt); v[i] = e * (v[i] - j1 * y * dt); }
+}
+const _lq = new THREE.Quaternion(), _lq2 = new THREE.Quaternion();
+/** rotation vector (axis * angle) of a unit quaternion, shortest way round */
+function qLog(q: THREE.Quaternion, out: number[]) {
+  let { x, y, z, w } = q; if (w < 0) { x = -x; y = -y; z = -z; w = -w; }
+  const s = Math.hypot(x, y, z); const k = s < 1e-8 ? 2 : (2 * Math.atan2(s, w)) / s;
+  out[0] = x * k; out[1] = y * k; out[2] = z * k; return out;
+}
+function qExp(r: number[], out: THREE.Quaternion) {
+  const a = Math.hypot(r[0], r[1], r[2]); if (a < 1e-8) return out.set(r[0] / 2, r[1] / 2, r[2] / 2, 1).normalize();
+  const s = Math.sin(a / 2) / a; return out.set(r[0] * s, r[1] * s, r[2] * s, Math.cos(a / 2));
+}
+/**
+ * Final-pose smoothing (inertialization, AAA style): runs on the finished pose after every clip, blend and IK layer.
+ * Steady motion passes straight through, so there's no lag; a jump faster than a body part can really move (a clip
+ * swap, a mirror flip, an IK target toggling on, a constraint popping) is taken out and fed back in with a critically
+ * damped spring, so the bone glides there with continuous velocity instead of snapping in one frame.
+ */
+class PoseFilter {
+  private st = new Map<THREE.Bone, { prev: THREE.Quaternion; off: number[]; vel: number[]; last: number[] }>();
+  private hips: { prev: THREE.Vector3; off: number[]; vel: number[] } | null = null;
+  private tmp = [0, 0, 0];
+  /** fastest a bone can really turn (rad/s); anything over it in one frame is a pop */
+  static maxW(name: string) { return /Hand[A-Z]|Thumb|Index|Middle|Ring|Pinky/.test(name) ? 30 : /Arm|Leg|Foot|Hand/.test(name) ? 16 : 9; }
+  /** sharpest a bone can really change speed (rad/s²): mocap stays under it, a one-frame kick doesn't */
+  static maxA(name: string) { return /Hand[A-Z]|Thumb|Index|Middle|Ring|Pinky/.test(name) ? 1200 : /Arm|Leg|Foot|Hand/.test(name) ? 520 : 260; }
+  /** how long a pop takes to blend out (halflife, s) */
+  halflife = 0.06;
+  /** hips position: fastest real speed (m/s, in her space) */
+  hipsMax = 3.2;
+  reset() { this.st.clear(); this.hips = null; }
+  apply(bones: THREE.Bone[], hipsBone: THREE.Bone | undefined, unitScale: number, dt: number, touch: (b: THREE.Object3D) => void) {
+    if (dt <= 0 || dt > 0.1) { this.reset(); }
+    const d = this.tmp;
+    for (const b of bones) {
+      const tgt = b.quaternion; let s = this.st.get(b);
+      if (!s) { this.st.set(b, { prev: tgt.clone(), off: [0, 0, 0], vel: [0, 0, 0], last: [0, 0, 0] }); continue; }
+      // how far the pose under us moved this frame
+      qLog(_lq.copy(tgt).multiply(_lq2.copy(s.prev).invert()), d);
+      // what a real body could do: carry on at last frame's speed, changed by no more than it can accelerate,
+      // and no faster than it can turn. Anything past that is a pop: it goes into the offset and blends out.
+      const aLim = PoseFilter.maxA(b.name) * dt * dt, vLim = PoseFilter.maxW(b.name) * dt, ok = [0, 0, 0];
+      const dd = [d[0] - s.last[0], d[1] - s.last[1], d[2] - s.last[2]], dm = Math.hypot(dd[0], dd[1], dd[2]), ka = dm > aLim ? aLim / dm : 1;
+      for (let i = 0; i < 3; i++) ok[i] = s.last[i] + dd[i] * ka;
+      const om = Math.hypot(ok[0], ok[1], ok[2]); if (om > vLim) for (let i = 0; i < 3; i++) ok[i] *= vLim / om;
+      for (let i = 0; i < 3; i++) { s.off[i] -= d[i] - ok[i]; s.last[i] = ok[i]; }
+      s.prev.copy(tgt);
+      cdDecay(s.off, s.vel, this.halflife, dt);
+      if (Math.hypot(s.off[0], s.off[1], s.off[2]) < 1e-5 && Math.hypot(s.vel[0], s.vel[1], s.vel[2]) < 1e-4) continue;
+      touch(b); b.quaternion.premultiply(qExp(s.off, _lq));
+    }
+    if (hipsBone) {
+      const p = hipsBone.position;
+      if (!this.hips) this.hips = { prev: p.clone(), off: [0, 0, 0], vel: [0, 0, 0] };
+      else {
+        const h = this.hips, dx = p.x - h.prev.x, dy = p.y - h.prev.y, dz = p.z - h.prev.z, m = Math.hypot(dx, dy, dz), lim = (this.hipsMax / unitScale) * dt;
+        if (m > lim) { const k = 1 - lim / m; h.off[0] -= dx * k; h.off[1] -= dy * k; h.off[2] -= dz * k; }
+        h.prev.copy(p);
+        cdDecay(h.off, h.vel, this.halflife, dt);
+        if (Math.abs(h.off[0]) + Math.abs(h.off[1]) + Math.abs(h.off[2]) > 1e-6) { p.x += h.off[0]; p.y += h.off[1]; p.z += h.off[2]; return true; }
+      }
+    }
+    return false;
+  }
 }
 
 /** Damped spring on a loose-fabric bone: the tail lags, swings and settles; animations never key these bones. */
@@ -439,6 +518,15 @@ export class BotBody {
   }
   /** when set, her trigger hand turns (up to 30°) so the barrel points here */
   aimAt: THREE.Vector3 | null = null;
+  /** final-pose smoothing on (the game's bots); off in the editors so posing stays exact */
+  smoothPose = false;
+  private filter = new PoseFilter();
+  /** snap the smoothing (a teleport, a new round) */
+  snapPose() { this.filter.reset(); this.aimS = null; this.aimW = 0; }
+  /** where the gun is really aiming (the aim point, spring-damped so the gun swings onto a target instead of snapping) */
+  private aimS: THREE.Vector3 | null = null; private aimV = new THREE.Vector3(); private aimW = 0;
+  /** halflife (s) of the aim swing */
+  aimHalflife = 0.07;
   /** muzzle and barrel direction right now */
   muzzle(out = new THREE.Vector3()) { return this.gun.localToWorld(out.set(0, 0.1, 0.32)); }
   barrelDir(out = new THREE.Vector3()) { this.gun.updateMatrixWorld(true); return out.set(0, 0, 1).transformDirection(this.gun.matrixWorld); }
@@ -1262,12 +1350,27 @@ export class BotBody {
       drive(A, hp, hq, this.oneW);
     }
     // 1c) aiming: turn the trigger hand (about the grip) so the barrel points at the target, up to 30°
-    if (this.aimAt && this.oneW < 0.5) {
+    //     the aim point swings onto the target (critically damped) and the aim fades in and out, so the gun never snaps
+    if (this.aimAt) {
+      // nothing to swing from (aim was off, or no time passed): start on the target
+      if (!this.aimS || dt <= 0 || this.aimW < 0.01) { this.aimS = this.aimAt.clone(); this.aimV.set(0, 0, 0); }
+      else {
+        const y = hlDamp(this.aimHalflife), e = Math.exp(-y * dt);
+        const x = this.aimS.clone().sub(this.aimAt), j1 = this.aimV.clone().addScaledVector(x, y);
+        this.aimS.copy(this.aimAt).add(x.add(j1.clone().multiplyScalar(dt)).multiplyScalar(e));
+        this.aimV.sub(j1.multiplyScalar(y * dt)).multiplyScalar(e);
+      }
+    }
+    const aimWant = this.aimAt ? Math.max(0, Math.min(1, (0.6 - this.oneW) / 0.2)) : 0;
+    this.aimW += (aimWant - this.aimW) * (dt > 0 ? 1 - Math.exp(-dt / (this.smoothPose ? 0.08 : 1e-4)) : 1);
+    if (this.aimS && this.aimW > 0.01) {
       this.gun.updateMatrixWorld(true);
       const d = new THREE.Vector3(0, 0, 1).transformDirection(this.gun.matrixWorld), m = this.gun.localToWorld(new THREE.Vector3(0, 0.1, 0.32));
-      const t = this.aimAt.clone().sub(m).normalize(), ang = d.angleTo(t);
+      const t = (this.smoothPose ? this.aimS : this.aimAt ?? this.aimS).clone().sub(m).normalize(), ang = d.angleTo(t) * this.aimW;
       if (ang > 0.002) {
-        const q = new THREE.Quaternion().setFromUnitVectors(d, t); if (ang > 0.52) q.slerp(new THREE.Quaternion(), 1 - 0.52 / ang);
+        const q = new THREE.Quaternion().setFromUnitVectors(d, t); if (this.aimW < 1) q.slerp(new THREE.Quaternion(), 1 - this.aimW);
+        // past 30° the hand stops turning, softly (no hard edge for the gun to bump into)
+        if (ang > 0.4) q.slerp(new THREE.Quaternion(), 1 - (0.4 + 0.12 * Math.tanh((ang - 0.4) / 0.12)) / ang);
         const hand = this.hand[A], hp = hand.getWorldPosition(new THREE.Vector3()), hq = hand.getWorldQuaternion(new THREE.Quaternion());
         const gp = this.gripPts[A].clone().applyMatrix4(this.gun.matrixWorld);
         drive(A, gp.clone().add(hp.sub(gp).applyQuaternion(q)), q.multiply(hq), 1);
@@ -1322,6 +1425,19 @@ export class BotBody {
     if (this.spine && flinch > 0) this.touch(this.spine);
     if (this.spine && flinch > 0) this.spine.quaternion.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(-flinch * 0.35, 0, 0)));
     for (const m of this.mats) m.emissive.setRGB(flash, flash * 0.3, flash * 0.6);
+    // final-pose smoothing: pops from clip swaps, mirror flips and IK switching glide out instead of snapping
+    if (this.smoothPose) {
+      const hips = this.poseBones['Hips'], had = hips ? hips.position.clone() : null;
+      this.root.updateMatrixWorld(true);
+      const unit = hips?.parent ? hips.parent.getWorldScale(new THREE.Vector3()).x || 1 : 1;
+      if (this.filter.apply(this.bonesList(), hips, unit, dt, (b) => this.touch(b)) && had && !this.hipsPrev) this.hipsPrev = had;
+      // hands are constraints, not animation: the front hand goes back onto its grip on the (smoothed) marker
+      this.root.updateMatrixWorld(true);
+      if (g.other.on && g.other.w > 0.001 && this.raiseW < 0.99) {
+        const t = this.targets[O];
+        drive(O, t.getWorldPosition(new THREE.Vector3()), t.getWorldQuaternion(new THREE.Quaternion()), g.other.w * (1 - this.raiseW));
+      }
+    }
     // loose fabric last, after everything that moves the body
     if (dt > 0) { this.root.updateMatrixWorld(true); for (const sp of this.springs) sp.step(dt, this.fabric.stiff, this.fabric.damp, this.fabric.grav); }
   }
@@ -1386,7 +1502,7 @@ export class PeekBot implements HitTarget {
   roundMode = true;
   /** new round: alive, tucked behind her starting bunker */
   resetRound(oppZ: number) {
-    this.walkOff = null; if (this.char) { this.char.raise = false; this.char.clearPaint(); }
+    this.walkOff = null; this.yawVel = 0; if (this.char) { this.char.raise = false; this.char.clearPaint(); this.char.snapPose(); }
     this.newRole(); this.dead = 0; this.run = null; this.peeks = 0; this.flash = 0; this.flinch = 0; this.lean = 0; this.timer = 0.6 + Math.random() * 0.6;
     const toward = Math.sign(oppZ - this.home.z) || 1;
     this.takeCover(this.home, -toward);
@@ -1424,6 +1540,8 @@ export class PeekBot implements HitTarget {
     const ld = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
     Promise.all([ld.loadAsync(MODELS[model].file), ld.loadAsync('models/marker_tp.glb')]).then(([c, m]) => {
       this.char = new BotBody(c, m.scene);
+      // ?nosmooth turns the AAA smoothing off, to compare
+      this.char.smoothPose = this.smooth = !new URLSearchParams(location.search).has('nosmooth'); setSoftIk(this.smooth);
       sanitizeMoves(this.moves, (n) => this.char!.hasClip(n));
       applyKit(c.scene, this.kit);
       for (const o of [this.body, mask, hopper]) o.visible = false;
@@ -1513,9 +1631,19 @@ export class PeekBot implements HitTarget {
   private yaw() { const f = new THREE.Vector3(0, 0, 1).applyQuaternion(this.group.quaternion); return Math.atan2(f.x, f.z); }
   /** turn to a heading at a human rate */
   private turnYaw(want: number, dt: number, rate = 11) {
-    const cur = this.yaw();
-    this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * rate), 0);
+    const cur = this.yaw(), err = Math.atan2(Math.sin(want - cur), Math.cos(want - cur));
+    if (!this.smooth || dt <= 0) { this.group.rotation.set(0, cur + err * Math.min(1, dt * rate), 0); return; }
+    // a body has mass: the turn speeds up and settles (critically damped, same settle time as before) instead of
+    // starting at full speed, and keeps its speed from one frame to the next. No faster than a person can spin.
+    if (this.time - this.yawT > dt * 1.5) this.yawVel = 0;
+    this.yawT = this.time;
+    const w = rate * 1.6, x = -err, j1 = this.yawVel + w * x, e = Math.exp(-w * dt);
+    const nx = e * (x + j1 * dt); this.yawVel = Math.max(-12, Math.min(12, e * (this.yawVel - j1 * w * dt)));
+    this.group.rotation.set(0, cur + Math.max(-12 * dt, Math.min(12 * dt, nx - x)), 0);
   }
+  private yawVel = 0; private yawT = -1;
+  /** AAA smoothing on (pose filter, aim swing, turn inertia); ?nosmooth turns it off */
+  private smooth = true;
   /**
    * Running while facing her opponent: which clip really carries her along this leg (forward / sideways / backward, by the angle
    * between where she's going and where she's looking) and which way to face. Mostly-forward runs turn the body toward the run,
@@ -1546,8 +1674,7 @@ export class PeekBot implements HitTarget {
   /** turn her body toward a point at a human rate instead of snapping */
   private turnTo(x: number, z: number, dt: number, rate = 11) {
     const dx = x - this.group.position.x, dz = z - this.group.position.z; if (Math.hypot(dx, dz) < 1e-3) return;
-    const cur = this.yaw(), want = Math.atan2(dx, dz);
-    this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * rate), 0);
+    this.turnYaw(Math.atan2(dx, dz), dt, rate);
   }
   /** fraction of a leg covered after t of dur: eases up to speed and back down (nobody starts at a sprint) */
   private static prof(t: number, dur: number) {
@@ -1700,8 +1827,7 @@ export class PeekBot implements HitTarget {
           if (d > 1e-3) {
             p.x += dx / d * step; p.z += dz / d * step;
             // turn toward where she's walking, not snap
-            const want = Math.atan2(dx, dz), cur = this.yaw();
-            this.group.rotation.set(0, cur + Math.atan2(Math.sin(want - cur), Math.cos(want - cur)) * Math.min(1, dt * 9), 0);
+            this.turnYaw(Math.atan2(dx, dz), dt, 9);
           }
           if (d < 0.15) this.walkOff.shift();
         }
